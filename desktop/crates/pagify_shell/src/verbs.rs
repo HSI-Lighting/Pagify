@@ -505,6 +505,11 @@ pub enum Verb {
     /// exist.
     Paste,
 
+    /// Put the last copy down on the current page at exactly the place it had
+    /// on the page it was copied from — see the right-click menu's own
+    /// **Paste in place** and Ctrl+Shift+V.
+    PasteInPlace,
+
     /// Read the page with OCR and write what it finds back as an invisible
     /// text layer, so it can be selected, searched and copied.
     ///
@@ -1286,6 +1291,7 @@ fn parse_document_edits(head: &str, rest: &[&str], tail: &str) -> Option<Result<
     Some(match head {
         "copy" | "copytext" => Ok(Verb::CopyText),
         "paste" => Ok(Verb::Paste),
+        "pasteinplace" => Ok(Verb::PasteInPlace),
         "reversepages" => Ok(Verb::ReversePages),
         "thumbnails" => Ok(Verb::Thumbnails),
         "appearance" => Ok(Verb::ToggleAppearance),

@@ -220,6 +220,8 @@ pub enum Effect {
     CopyText,
     /// Paste with the frame's own precedence (page, then object).
     Paste,
+    /// Paste where the copy sat on the page it came from.
+    PasteInPlace,
     /// Open the run editor on the words under the pointer.
     EditText,
     /// Add the given words, or open the type-first flow when empty.
@@ -406,6 +408,7 @@ pub fn plan(verb: &Verb, env: &CommandEnv) -> Option<Vec<Effect>> {
         Verb::Pointer(mode) => vec![Effect::SetPointer(*mode)],
         Verb::CopyText => vec![Effect::CopyText],
         Verb::Paste => vec![Effect::Paste],
+        Verb::PasteInPlace => vec![Effect::PasteInPlace],
         Verb::EditText => vec![Effect::EditText],
         Verb::AddText(text) => vec![Effect::AddText(text.clone())],
         Verb::AddImage(path) => vec![Effect::AddImage(path.clone())],
@@ -667,6 +670,7 @@ mod tests {
             (Verb::Pointer(PointerMode::Pan), vec![Effect::SetPointer(PointerMode::Pan)]),
             (Verb::CopyText, vec![Effect::CopyText]),
             (Verb::Paste, vec![Effect::Paste]),
+            (Verb::PasteInPlace, vec![Effect::PasteInPlace]),
             (Verb::EditText, vec![Effect::EditText]),
             (Verb::AddText("hi".into()), vec![Effect::AddText("hi".into())]),
             (Verb::AddImage(None), vec![Effect::AddImage(None)]),

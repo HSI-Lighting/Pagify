@@ -522,6 +522,10 @@ impl crate::PagifyApp {
                     self.paste_object_selection();
                 }
             }
+            Effect::PasteInPlace => {
+                let page = self.tab().view_state.page;
+                self.paste_in_place(page);
+            }
             Effect::EditText => self.edit_text(),
             Effect::AddText(text) => self.add_text(text),
             Effect::AddImage(path) => match path {

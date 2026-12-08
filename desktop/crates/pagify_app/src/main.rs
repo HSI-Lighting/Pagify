@@ -1147,6 +1147,9 @@ struct ClipboardState {
     /// ([`Self::copy_selection`]/⌘C). Not the system clipboard itself —
     /// these are structured page objects, not text.
     object_clipboard: Option<ObjectClipboard>,
+    /// Where that copy was on its page, for **Paste in place** — see
+    /// [`PasteSource`]. Shared across tabs and windows with the content.
+    paste_source: Option<PasteSource>,
     /// How many times `paste` has run since the clipboard was last filled —
     /// see [`Self::PASTE_STEP`].
     paste_count: u32,
@@ -2495,6 +2498,22 @@ enum ObjectClipboard {
     Lifted { pdf: std::sync::Arc<Vec<u8>>, rect: pdf_core::document::Rect, picture: Box<ObjectClipboard> },
 }
 
+/// Where the last copied thing sat on its page, for **Paste in place**: the
+/// point the placement path takes as `at`, and the box it covered, both in page
+/// points from the displayed page's top-left — what the reader saw. Shared with
+/// the clipboard, so a copy in one window can be put in place in another.
+#[derive(Clone, Copy)]
+struct PasteSource {
+    /// The point `place_clipboard_content` (or `put_shapes_down`) takes.
+    at: AppPoint,
+    /// The copied thing's box there, for keeping it on a smaller page.
+    rect: pdf_core::document::Rect,
+    /// The source page's displayed height, because drawn shapes are held in
+    /// kernel space, whose origin is the page's bottom — a target page of a
+    /// different height needs that difference made up.
+    height: f32,
+}
+
 /// Every [`ObjectClipboard::Lifted`] in `content` replaced by its picture —
 /// what a paste falls back to when the page refuses the lines.
 fn as_pictures(content: ObjectClipboard) -> ObjectClipboard {
@@ -3577,6 +3596,11 @@ impl PagifyApp {
             // system clipboard for exactly this reason, so the ⌘V that
             // follows a ⌘C always has *something* there to trigger this.
             paste: i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+            // egui-winit sends the same `Event::Paste` for Ctrl+Shift+V and
+            // never a `Key::V`, so the shift is read from the modifiers beside it.
+            paste_in_place: i.modifiers.command
+                && i.modifiers.shift
+                && i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
             find_next: i.key_pressed(egui::Key::Enter) && i.modifiers.command,
             open: i.modifiers.command && i.key_pressed(egui::Key::O),
             save: i.modifiers.command && i.key_pressed(egui::Key::S),
@@ -3782,7 +3806,10 @@ impl PagifyApp {
         // then paste a picture.
         let picture_paste = ctx.input(|i| self.clipboard_state.paste_key.frame(&i.events, i.time));
         let may_paste = focus.allows_clipboard_keys(command_id) && self.tab_mut().doc.is_some();
-        if keys.paste && may_paste {
+        if keys.paste_in_place && may_paste {
+            let page = self.tab().view_state.page;
+            self.paste_in_place(page);
+        } else if keys.paste && may_paste {
             let pasted = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::Paste(text) => Some(text.clone()),
@@ -4991,7 +5018,7 @@ impl PagifyApp {
             prefs_state: PrefsState { ortho: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
             ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, },
-            clipboard_state: ClipboardState { object_clipboard: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
+            clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
                     "pagify-clipboard-test-{}-{}",
@@ -9247,7 +9274,8 @@ impl PagifyApp {
                 .and_then(|marks| marks.into_iter().find(|m| m.index == sel.index));
             let Some(mark) = mark else { return false };
             let content = ObjectClipboard::Image { rgba: mark.rgba, width: mark.width, height: mark.height, rect: mark.rect };
-            self.put_on_clipboard(content, "picture copied — `paste` puts a copy down.".into());
+            let source = Some(PasteSource { at: rect_centre(mark.rect), rect: mark.rect, height: view_height(self, page) as f32 });
+            self.put_on_clipboard(content, source, "picture copied — `paste` puts a copy down.".into());
             return true;
         }
         if let Some(layer) = self.tab_mut().markup.existing(page) {
@@ -9268,8 +9296,10 @@ impl PagifyApp {
                     .collect();
                 if !objects.is_empty() {
                     let n = objects.len();
+                    let source = Some(shapes_source(&objects, view_height(self, page)));
                     self.put_on_clipboard(
                         ObjectClipboard::Shapes(objects),
+                        source,
                         format!(
                             "{n} shape{} copied — `paste` puts {} down.",
                             if n == 1 { "" } else { "s" },
@@ -9363,8 +9393,14 @@ impl PagifyApp {
                 return false;
             }
             let n = items.len();
+            let source = Some(PasteSource {
+                at: AppPoint::new(cx as f64, cy as f64),
+                rect: bounds,
+                height: view_height(self, page) as f32,
+            });
             self.put_on_clipboard(
                 ObjectClipboard::Group(items),
+                source,
                 format!("{n} things copied — Ctrl+V picks them up, a click puts them down."),
             );
             return true;
@@ -9378,7 +9414,7 @@ impl PagifyApp {
 
     /// Fill the clipboard from a copy that is not text, and say how to put it
     /// down.
-    fn put_on_clipboard(&mut self, content: ObjectClipboard, said: String) {
+    fn put_on_clipboard(&mut self, content: ObjectClipboard, source: Option<PasteSource>, said: String) {
         // Full detail (the actual text, size, face, rect — never shown in
         // `said`, which stays short for the command bar) goes only to the
         // session log, so a "doesn't look like what I copied" report is
@@ -9394,6 +9430,7 @@ impl PagifyApp {
             said
         };
         self.clipboard_state.object_clipboard = Some(content);
+        self.clipboard_state.paste_source = source;
         self.clipboard_state.paste_count = 0;
         self.clipboard_state.clipboard_mirror_wanted = true;
         self.forget_copied_pages();
@@ -9420,8 +9457,34 @@ impl PagifyApp {
         // same words a pixel apart.
         self.recording_state.session_log.record("copy-source", &format!("what={} object={} rect={:?}", sel.what, sel.object, sel.rect));
         let what = sel.what.strip_prefix("the ").unwrap_or(sel.what);
-        self.put_on_clipboard(content, format!("{what} copied — Ctrl+V picks it up, a click puts it down."));
+        let source = self.source_of(&content, sel);
+        self.put_on_clipboard(content, source, format!("{what} copied — Ctrl+V picks it up, a click puts it down."));
         true
+    }
+
+    /// Where `content`, copied from `sel`, sat on its page — for Paste in place.
+    /// Words place from their first baseline, so their `at` is that baseline
+    /// less the size the placement path adds back; a picture, drawing or group
+    /// is placed centred, so its `at` is the middle of its box.
+    fn source_of(&self, content: &ObjectClipboard, sel: &Selected) -> Option<PasteSource> {
+        let height = view_height(self, sel.page) as f32;
+        match content {
+            ObjectClipboard::Lifted { rect, .. } | ObjectClipboard::Image { rect, .. } =>
+                Some(PasteSource { at: rect_centre(*rect), rect: *rect, height }),
+            ObjectClipboard::Text { size, .. } => {
+                let run = self
+                    .tab()
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.session.text_run_at(sel.page, sel.object).ok().flatten());
+                run.map(|run| PasteSource {
+                    at: AppPoint::new(run.origin.x as f64, run.origin.y as f64 - *size as f64 * 0.8),
+                    rect: run.rect,
+                    height,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// The clipboard content for one thing Edit Object has picked — the part
@@ -9545,9 +9608,10 @@ impl PagifyApp {
             return false;
         }
         let lines: Vec<String> = edit.buffer.split('\n').map(|line| line.trim_end().to_string()).collect();
+        let size = edit.style.size.or(edit.was.size).unwrap_or(12.0);
         let content = ObjectClipboard::Text {
             lines,
-            size: edit.style.size.or(edit.was.size).unwrap_or(12.0),
+            size,
             color: edit.style.color.or(edit.was.color).unwrap_or(pdf_core::document::Color { r: 0, g: 0, b: 0, a: 255 }),
             face: self.registered_face_of(&edit),
             // No single source rect to measure a correction against — the
@@ -9555,7 +9619,18 @@ impl PagifyApp {
             // page run with its own original width.
             track: 1.0,
         };
-        self.put_on_clipboard(content, "text copied — Ctrl+V picks it up, a click puts it down.".into());
+        // The run the editor was opened on still knows where the words sat.
+        let source = self
+            .tab()
+            .doc
+            .as_ref()
+            .and_then(|d| d.session.text_run_at(edit.page, edit.object).ok().flatten())
+            .map(|run| PasteSource {
+                at: AppPoint::new(run.origin.x as f64, run.origin.y as f64 - size as f64 * 0.8),
+                rect: run.rect,
+                height: view_height(self, edit.page) as f32,
+            });
+        self.put_on_clipboard(content, source, "text copied — Ctrl+V picks it up, a click puts it down.".into());
         true
     }
 
@@ -9932,6 +10007,48 @@ impl PagifyApp {
                     Err(e) => self.say_error(format!("{e}")),
                 }
             }
+        }
+    }
+
+    /// Ctrl+Shift+V / `pasteinplace`: put the last copy down on `page` exactly
+    /// where it sat on the page it came from — in page points from the
+    /// displayed page's top-left, so a turned page shows it where it showed.
+    /// Anything that would fall off a smaller page is moved in by the least
+    /// distance that keeps it on, and the info line says so.
+    fn paste_in_place(&mut self, page: usize) {
+        let Some(clip) = self.clipboard_state.object_clipboard.clone() else {
+            self.say_info("nothing to paste in place — copy something first.");
+            return;
+        };
+        let Some(source) = self.clipboard_state.paste_source else {
+            self.say_info("nothing was copied from a page, so there is no place to paste it in.");
+            return;
+        };
+        let Some((page_w, page_h)) = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(page)) else {
+            self.say_error("nothing open.");
+            return;
+        };
+        let (dx, dy) = keep_on_page(source.rect, page_w, page_h);
+        let at = AppPoint { x: source.at.x + dx, y: source.at.y + dy };
+        let done = match clip {
+            ObjectClipboard::Shapes(objects) => {
+                self.recording_state
+                    .session_log
+                    .record("paste-in-place", &format!("at=({:.1},{:.1}) {} drawn shape(s)", at.x, at.y, objects.len()));
+                // Kernel space counts upwards from the page's bottom, so the
+                // target page's own height and the down-page shift both show up
+                // as a negative y move here.
+                let by = cad_kernel::Vec2::new(dx, (page_h as f64 - source.height as f64) - dy);
+                self.put_shapes_down(page, &objects, by);
+                true
+            }
+            content => self.place_clipboard_content(page, at, content),
+        };
+        if done && (dx != 0.0 || dy != 0.0) {
+            self.say_info(format!(
+                "pasted in place — moved in by ({:.1}, {:.1}) points so it stays on the page.",
+                dx, dy
+            ));
         }
     }
 
@@ -18105,6 +18222,56 @@ fn view_height(app: &PagifyApp, page: usize) -> f64 {
         .unwrap_or(792.0)
 }
 
+/// The middle of `rect`, in page points from the top-left.
+fn rect_centre(rect: pdf_core::document::Rect) -> AppPoint {
+    AppPoint::new(
+        ((rect.left + rect.right) / 2.0) as f64,
+        ((rect.top + rect.bottom) / 2.0) as f64,
+    )
+}
+
+/// The least move, in points, that keeps `rect` on a page of this size — zero
+/// when it already is. A box larger than the page is put against the top-left.
+fn keep_on_page(rect: pdf_core::document::Rect, page_w: f32, page_h: f32) -> (f64, f64) {
+    let dx = if rect.left < 0.0 {
+        -rect.left as f64
+    } else if rect.right > page_w {
+        (page_w - rect.right) as f64
+    } else {
+        0.0
+    };
+    let dy = if rect.top < 0.0 {
+        -rect.top as f64
+    } else if rect.bottom > page_h {
+        (page_h - rect.bottom) as f64
+    } else {
+        0.0
+    };
+    (dx, dy)
+}
+
+/// Where copied drawn shapes sat, for Paste in place: their box and centre in
+/// app space, taken from the kernel box through the page's own height.
+fn shapes_source(objects: &[(cad_kernel::DObject, bool)], height: f64) -> PasteSource {
+    let (mut min, mut max) = (cad_kernel::Vec2::new(f64::MAX, f64::MAX), cad_kernel::Vec2::new(f64::MIN, f64::MIN));
+    for (object, _) in objects {
+        let (lo, hi) = object.bbox();
+        min = cad_kernel::Vec2::new(min.x.min(lo.x), min.y.min(lo.y));
+        max = cad_kernel::Vec2::new(max.x.max(hi.x), max.y.max(hi.y));
+    }
+    let space = pagify_shell::page_space::PageSpace::new(height);
+    PasteSource {
+        at: space.from_kernel(cad_kernel::Vec2::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0)),
+        rect: pdf_core::document::Rect {
+            left: min.x as f32,
+            top: (height - max.y) as f32,
+            right: max.x as f32,
+            bottom: (height - min.y) as f32,
+        },
+        height: height as f32,
+    }
+}
+
 /// The middle of the box round `objects`, in page space — what a paste of
 /// shapes is centred on the pointer by.
 fn shapes_centre(objects: &[(cad_kernel::DObject, bool)], layer: &pagify_shell::markup::Layer) -> AppPoint {
@@ -18546,6 +18713,7 @@ struct Keys {
     delete: bool,
     copy: bool,
     paste: bool,
+    paste_in_place: bool,
     find_next: bool,
     open: bool,
     save: bool,
@@ -18868,6 +19036,9 @@ mod exact_text_tests;
 
 #[cfg(test)]
 mod copy_group_tests;
+
+#[cfg(test)]
+mod paste_in_place_tests;
 
 #[cfg(test)]
 mod save_size_tests;

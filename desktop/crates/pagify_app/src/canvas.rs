@@ -2311,6 +2311,21 @@ impl crate::PagifyApp {
         // being there.
         if self.tab_mut().doc.is_some() {
             response.context_menu(|ui| {
+                // **Paste in place sits right after Paste**, where a reader
+                // looks for both. Paste keeps its old meaning (a step away, or
+                // a ghost for words); Paste in place puts the copy exactly
+                // where it was on the page it came from.
+                let copied = self.clipboard_state.object_clipboard.is_some();
+                let placed = copied && self.clipboard_state.paste_source.is_some();
+                if ui.add_enabled(copied, egui::Button::new("Paste")).clicked() {
+                    self.paste_object_selection();
+                    ui.close();
+                }
+                if ui.add_enabled(placed, egui::Button::new("Paste in place")).clicked() {
+                    self.paste_in_place(page);
+                    ui.close();
+                }
+                ui.separator();
                 // A link under the right-click gets its own two actions,
                 // ahead of everything else here — asking whether to follow
                 // it or take it off is what a link's own menu is for, and
