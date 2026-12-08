@@ -2318,7 +2318,7 @@ impl crate::PagifyApp {
                 let copied = self.clipboard_state.object_clipboard.is_some();
                 let placed = copied && self.clipboard_state.paste_source.is_some();
                 if ui.add_enabled(copied, egui::Button::new("Paste")).clicked() {
-                    self.paste_object_selection();
+                    self.paste_object_selection_on(page);
                     ui.close();
                 }
                 if ui.add_enabled(placed, egui::Button::new("Paste in place")).clicked() {

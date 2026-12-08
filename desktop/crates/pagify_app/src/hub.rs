@@ -1027,10 +1027,15 @@ impl eframe::App for Hub {
     /// `instance`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.note_focus(ctx);
-        for claimed in self.handover.take() {
+        let (claimed, noticed) = self.handover.take();
+        for claimed in claimed {
             self.accept(claimed, ctx);
         }
-        self.log_handover_results();
+        // **No look in the inbox unless the watcher saw something.** Reading
+        // the launches' results every frame was a `read_dir` every frame.
+        if noticed {
+            self.log_handover_results();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

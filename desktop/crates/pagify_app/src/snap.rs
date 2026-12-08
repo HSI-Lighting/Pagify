@@ -9,8 +9,9 @@
 //! This subclasses each window so that the one point Windows needs to know
 //! about — the rectangle the maximise/restore button was drawn in last frame —
 //! answers `HTMAXBUTTON`, and Windows draws the flyout on the hover itself.
-//! **Every other point answers what it answers now** (`HTCLIENT`), so the
-//! resize edges, the drag area, minimise and close keep going through egui.
+//! **Every other point keeps Windows' own answer** — the resize edges, the
+//! 1 px non-client row eframe's shadow makes, the drag area, minimise and
+//! close all still reach egui or Windows exactly as they did.
 //!
 //! The click on the button cannot stay with egui once the point is non-client:
 //! the subclass swallows the press and toggles maximised on the release, the
@@ -54,14 +55,11 @@ pub(crate) fn screen_rect(inner: Rect, button: Rect, pixels_per_point: f32) -> B
     ButtonRect { left, top, right, bottom }
 }
 
-/// The answer `WM_NCHITTEST` gives for `at`: `HTMAXBUTTON` only over the
-/// maximise/restore button, `HTCLIENT` everywhere else — which is what every
-/// point answers today.
-pub(crate) fn hit_test(at: (i32, i32), button: Option<ButtonRect>) -> i32 {
-    match button {
-        Some(button) if button.contains(at) => HTMAXBUTTON,
-        _ => HTCLIENT,
-    }
+/// Whether `at` is over the maximise/restore button. This is the one place
+/// that answers `HTMAXBUTTON`; everywhere else Windows answers its own hit
+/// test, so its shadow row and resize edges keep working.
+pub(crate) fn over_button(at: (i32, i32), button: Option<ButtonRect>) -> bool {
+    button.is_some_and(|button| button.contains(at))
 }
 
 /// One message the subclass cares about.
@@ -69,6 +67,7 @@ pub(crate) fn hit_test(at: (i32, i32), button: Option<ButtonRect>) -> i32 {
 pub(crate) enum Message {
     HitTest { at: (i32, i32) },
     ButtonDown { hit: i32 },
+    ButtonDoubleClick { hit: i32 },
     ButtonUp { hit: i32 },
     MouseMove { at: (i32, i32) },
     MouseLeave,
@@ -94,8 +93,23 @@ pub(crate) enum Outcome {
 /// sets hover and a leave clears it. Anything else is passed on.
 pub(crate) fn handle(message: Message, button: Option<ButtonRect>, hovered: &mut bool) -> Outcome {
     match message {
-        Message::HitTest { at } => Outcome::HitTest(hit_test(at, button)),
+        Message::HitTest { at } => {
+            if over_button(at, button) {
+                Outcome::HitTest(HTMAXBUTTON)
+            } else {
+                // **Not ours to answer.** `DefSubclassProc`'s own answer is
+                // what keeps the shadow row, the resize edges and the drag area.
+                Outcome::Pass
+            }
+        }
         Message::ButtonDown { hit } => {
+            if hit == HTMAXBUTTON {
+                Outcome::Swallow
+            } else {
+                Outcome::Pass
+            }
+        }
+        Message::ButtonDoubleClick { hit } => {
             if hit == HTMAXBUTTON {
                 Outcome::Swallow
             } else {
@@ -110,7 +124,7 @@ pub(crate) fn handle(message: Message, button: Option<ButtonRect>, hovered: &mut
             }
         }
         Message::MouseMove { at } => {
-            let on = hit_test(at, button) == HTMAXBUTTON;
+            let on = over_button(at, button);
             if on == *hovered {
                 Outcome::Pass
             } else {
@@ -127,6 +141,12 @@ pub(crate) fn handle(message: Message, button: Option<ButtonRect>, hovered: &mut
             }
         }
     }
+}
+
+/// Remove a window's entry when Windows says it is being destroyed, so a
+/// recycled handle is subclassed again rather than treated as already done.
+pub(crate) fn forget_in<T>(live: &mut std::collections::HashMap<usize, T>, hwnd: usize) -> bool {
+    live.remove(&hwnd).is_some()
 }
 
 // -- the subclass itself ------------------------------------------------------
@@ -233,21 +253,37 @@ unsafe extern "system" fn proc_(
     _data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
-    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, ShowWindow, SW_MAXIMIZE, SW_RESTORE};
 
+    const WM_NCDESTROY: u32 = 0x0082;
     const WM_NCHITTEST: u32 = 0x0084;
     const WM_NCMOUSEMOVE: u32 = 0x00A0;
     const WM_NCLBUTTONDOWN: u32 = 0x00A1;
     const WM_NCLBUTTONUP: u32 = 0x00A2;
+    const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
     const WM_NCMOUSELEAVE: u32 = 0x02A2;
 
     let key = hwnd.0 as usize;
+
+    // **A destroyed window is forgotten**, or Windows giving that handle to the
+    // next window would be told it is already subclassed and it never would be.
+    if message == WM_NCDESTROY {
+        if let Ok(mut live) = live().lock() {
+            forget_in(&mut live, key);
+        }
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(proc_), SUBCLASS_ID);
+        }
+        return DefSubclassProc(hwnd, message, wparam, lparam);
+    }
+
     let at = point_from(lparam.0);
     let Some(ours) = (match message {
         WM_NCHITTEST => Some(Message::HitTest { at }),
         WM_NCMOUSEMOVE => Some(Message::MouseMove { at }),
         WM_NCLBUTTONDOWN => Some(Message::ButtonDown { hit: wparam.0 as i32 }),
+        WM_NCLBUTTONDBLCLK => Some(Message::ButtonDoubleClick { hit: wparam.0 as i32 }),
         WM_NCLBUTTONUP => Some(Message::ButtonUp { hit: wparam.0 as i32 }),
         WM_NCMOUSELEAVE => Some(Message::MouseLeave),
         _ => None,
@@ -306,20 +342,73 @@ mod tests {
         assert_eq!(screen_rect(inner, drawn, 1.5), ButtonRect { left: 1200, top: 90, right: 1269, bottom: 150 });
     }
 
-    /// **A point in the maximise rectangle gives `HTMAXBUTTON`; points in close,
-    /// minimise, the drag area and the resize band give what they give now.**
+    /// **Only the maximise rectangle is over the button**; close, minimise,
+    /// the drag area and the resize band are not.
     #[test]
-    fn the_hit_test_says_max_button_only_where_the_maximise_button_is() {
-        assert_eq!(hit_test((1200, 90), button()), HTMAXBUTTON);
-        assert_eq!(hit_test((1268, 149), button()), HTMAXBUTTON);
-        assert_eq!(hit_test((1269, 149), button()), HTCLIENT, "one pixel past the right edge");
-        assert_eq!(hit_test((1199, 90), button()), HTCLIENT, "one pixel past the left edge");
-        // Close and minimise are further right; the drag area is the rest of the
-        // bar; a resize band is the window's edge. All were client and stay so.
-        assert_eq!(hit_test((1300, 120), button()), HTCLIENT, "close");
-        assert_eq!(hit_test((1100, 120), button()), HTCLIENT, "minimise or drag");
-        assert_eq!(hit_test((2, 2), button()), HTCLIENT, "the resize band");
-        assert_eq!(hit_test((1200, 90), None), HTCLIENT, "no button seen yet");
+    fn only_the_maximise_rectangle_is_over_the_button() {
+        assert!(over_button((1200, 90), button()));
+        assert!(over_button((1268, 149), button()));
+        assert!(!over_button((1269, 149), button()), "one pixel past the right edge");
+        assert!(!over_button((1199, 90), button()), "one pixel past the left edge");
+        assert!(!over_button((1300, 120), button()), "close");
+        assert!(!over_button((1100, 120), button()), "minimise or drag");
+        assert!(!over_button((2, 2), button()), "the resize band");
+        assert!(!over_button((1200, 90), None), "no button seen yet");
+    }
+
+    /// **A point off the button is not ours to answer.** Windows' own hit test
+    /// decides it — the 1 px non-client row eframe's shadow makes, the resize
+    /// edges, the drag area — and a whole answer of `HTCLIENT` would remove them.
+    #[test]
+    fn points_outside_the_button_go_back_to_windows_own_hit_test() {
+        let mut hovered = false;
+        assert_eq!(
+            handle(Message::HitTest { at: (1200, 90) }, button(), &mut hovered),
+            Outcome::HitTest(HTMAXBUTTON),
+            "the button itself is ours"
+        );
+        assert_eq!(
+            handle(Message::HitTest { at: (2, 2) }, button(), &mut hovered),
+            Outcome::Pass,
+            "the 1 px shadow row and the resize edges must keep Windows' answer"
+        );
+        assert_eq!(
+            handle(Message::HitTest { at: (1300, 120) }, button(), &mut hovered),
+            Outcome::Pass,
+            "close is not ours to answer"
+        );
+        assert_eq!(
+            handle(Message::HitTest { at: (1200, 90) }, None, &mut hovered),
+            Outcome::Pass,
+            "no button seen yet: Windows decides"
+        );
+    }
+
+    /// **A double-click is swallowed like the press it follows**, so the second
+    /// release toggles again: down, up (maximise), double-click (swallowed), up
+    /// (restore) — the same two toggles egui's button made.
+    #[test]
+    fn a_double_click_on_the_button_is_swallowed_like_the_press() {
+        let mut hovered = false;
+        assert_eq!(
+            handle(Message::ButtonDoubleClick { hit: HTMAXBUTTON }, button(), &mut hovered),
+            Outcome::Swallow
+        );
+        assert_eq!(
+            handle(Message::ButtonDoubleClick { hit: HTCLIENT }, button(), &mut hovered),
+            Outcome::Pass
+        );
+    }
+
+    /// **A destroyed window's entry is gone**, so the next window given that
+    /// `HWND` is subclassed rather than skipped.
+    #[test]
+    fn a_destroyed_window_is_forgotten() {
+        let mut live = std::collections::HashMap::new();
+        live.insert(7usize, 0u8);
+        assert!(forget_in(&mut live, 7), "the entry was not reported as removed");
+        assert!(!live.contains_key(&7), "the entry is still there");
+        assert!(!forget_in(&mut live, 7), "forgetting a second time said it removed something");
     }
 
     /// A press is swallowed, a release toggles maximised, a move sets hover and

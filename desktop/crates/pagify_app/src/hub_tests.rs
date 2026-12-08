@@ -546,10 +546,24 @@ fn the_launchs_results_reach_the_session_log() {
 
     let result = crate::instance::LaunchResult { hwnd: 4271, minimised: true, show_window: 1, foreground: 0 };
     std::fs::write(inbox.join("0001.result"), result.encode()).expect("the launch's result");
-    hub.log_handover_results();
 
-    let text = std::fs::read_to_string(log).expect("the session log");
-    assert!(text.contains("\"kind\":\"handover\""), "{text}");
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // **No flag, no read.** A frame with nothing noticed must not even look in
+    // the inbox, so a launch's result still lying there stays there.
+    hub.logic(&ctx, &mut frame);
+    let text = std::fs::read_to_string(&log).expect("the session log");
+    assert!(!text.contains("\"kind\":\"handover\""), "a result was logged with no flag: {text}");
+    assert!(inbox.join("0001.result").exists(), "a result was read with no flag");
+
+    // Flagged, it is read and logged once; a later frame does not log it again.
+    hub.handover.note_waiting();
+    hub.logic(&ctx, &mut frame);
+    hub.logic(&ctx, &mut frame);
+
+    let text = std::fs::read_to_string(&log).expect("the session log");
+    assert_eq!(text.matches("\"kind\":\"handover\"").count(), 1, "{text}");
     assert!(text.contains("hwnd=4271"), "the log does not name the window: {text}");
     assert!(text.contains("minimised=true"), "the log does not say it was minimised: {text}");
     assert!(text.contains("foreground=0"), "the log does not say what SetForegroundWindow returned: {text}");

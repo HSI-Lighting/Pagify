@@ -694,21 +694,29 @@ impl Handover {
         }
     }
 
-    /// Everything handed over since this was last asked.
-    pub(crate) fn take(&self) -> Vec<Claimed> {
-        let Some(inbox) = &self.inbox else { return Vec::new() };
+    /// Everything handed over since this was last asked, and whether the
+    /// watcher had noticed anything at all. A frame told nothing does not look
+    /// in the inbox — not for requests, and not for the launches' results.
+    pub(crate) fn take(&self) -> (Vec<Claimed>, bool) {
+        let Some(inbox) = &self.inbox else { return (Vec::new(), false) };
         // Cleared **before** looking, so a request written while this runs sets
         // it again and is found on the next frame rather than lost.
         if !self.waiting.swap(false, Ordering::AcqRel) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
-        claim_all(inbox)
+        (claim_all(inbox), true)
     }
 
     /// What launches said happened when they raised the answered windows, for
     /// the session log. Taken once each; the files are removed.
     pub(crate) fn take_results(&self) -> Vec<LaunchResult> {
         self.inbox.as_deref().map(take_results_in).unwrap_or_default()
+    }
+
+    /// Stand in for the inbox watcher having seen something.
+    #[cfg(test)]
+    pub(crate) fn note_waiting(&self) {
+        self.waiting.store(true, Ordering::Release);
     }
 
     /// A hand-over pointing at `inbox` but not answering it — for the tests
@@ -743,7 +751,7 @@ impl PagifyApp {
         if ctx.input(|i| i.viewport().focused) == Some(true) {
             self.hub_state.handover.note_focus(ctx.viewport_id());
         }
-        for claimed in self.hub_state.handover.take() {
+        for claimed in self.hub_state.handover.take().0 {
             // No `Hub` here to name a window: an answer of zero lets the
             // launch go at once instead of waiting out its clock.
             write_answer(&claimed.path, 0);

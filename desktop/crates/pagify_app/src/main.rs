@@ -9952,13 +9952,20 @@ impl PagifyApp {
 
     /// ⌘V for whatever `copy` last took — see [`Self::copy_object_selection`].
     fn paste_object_selection(&mut self) {
+        let page = self.tab().view_state.page;
+        self.paste_object_selection_on(page);
+    }
+
+    /// Paste on `page`, which is the page that was right-clicked when it came
+    /// from the page's own menu. The view is not moved: the copy lands on the
+    /// page the reader pointed at, not the one that happened to be showing.
+    fn paste_object_selection_on(&mut self, page: usize) {
         let Some(clip) = self.clipboard_state.object_clipboard.clone() else {
             self.say_info("nothing to paste — `copy` a shape or picture first.");
             return;
         };
         self.clipboard_state.paste_count += 1;
         let step = Self::PASTE_STEP * self.clipboard_state.paste_count as f64;
-        let page = self.tab_mut().view_state.page;
 
         match clip {
             // Words have no place of their own to be copied beside: they are

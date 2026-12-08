@@ -86,6 +86,29 @@ fn shapes_copied_on_one_page_paste_in_place_on_another_at_the_same_coordinates()
     assert!(rect_close(pasted, source), "pasted at {pasted:?}, copied from {source:?}");
 }
 
+/// **Drawn shapes on a page of another height.** Every other shape test moves
+/// between pages 400 points tall, where dropping the height term still works;
+/// the turned second page is shown 400 x 250, so the term is what keeps the
+/// box where the reader saw it.
+#[test]
+fn drawn_shapes_on_a_turned_short_page_keep_their_box() {
+    let mut app = ladder();
+    go_to(&mut app, 0);
+    app.submit("l 40,300 140,380");
+    let source = shape_box(&app, 0, 0);
+    app.submit("all");
+    assert!(app.copy_object_selection(), "the shape was not copied");
+
+    app.submit("rotatepages 2 1");
+    assert_eq!(app.tab().doc.as_ref().unwrap().session.page_size(1).unwrap().height_pt as i32, 250);
+
+    app.paste_in_place(1);
+
+    assert_eq!(marks(&app, 1), 1, "the shape did not land on the turned page: {}", last_info(&app));
+    let pasted = shape_box(&app, 1, 0);
+    assert!(rect_close(pasted, source), "pasted at {pasted:?}, copied from {source:?}");
+}
+
 #[test]
 fn a_lifted_object_pastes_in_place() {
     let mut app = PagifyApp::new(Some(&fixture("pictures.pdf")));
@@ -264,6 +287,55 @@ fn context_menu_has(label: &str) -> Option<bool> {
         .next()
         .map(|node| !node.accesskit_node().is_disabled());
     found
+}
+
+/// **Paste on the page right-clicked, not the one showing.** The menu is built
+/// for the page under the pointer; a copy pasted there must land there and must
+/// not turn the view to it.
+#[test]
+fn the_right_click_paste_on_another_page_pastes_there_without_turning_the_page() {
+    let mut app = ladder();
+    go_to(&mut app, 0);
+    app.submit("l 40,60 140,160");
+    let source_marks = marks(&app, 0);
+    assert_eq!(source_marks, 1, "setup: the source page should hold one shape");
+    app.submit("all");
+    assert!(app.copy_object_selection(), "the shape was not copied");
+    app.tab_mut().view_state.zoom = ZoomMode::Factor(0.7);
+    let mut h = crate::ui_tests::harness_from(app);
+
+    // Both pages fit, page 1 (index 0) is current, and page 2 sits below it.
+    let at = {
+        let app = h.state();
+        assert_eq!(app.tab().view_state.page, 0, "setup: the wrong page is showing");
+        let view = app.tab().view_state.last_view.expect("the page was drawn");
+        let doc = app.tab().doc.as_ref().expect("open");
+        let (left0, top0) = (doc.strip.left_of(0).expect("page 1"), doc.strip.top_of(0).expect("page 1"));
+        let (left1, top1) = (doc.strip.left_of(1).expect("page 2"), doc.strip.top_of(1).expect("page 2"));
+        egui::pos2(
+            view.origin.x + (left1 - left0 + 60.0) * view.scale,
+            view.origin.y + (top1 - top0 + 80.0) * view.scale,
+        )
+    };
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    h.run_steps(2);
+    h.get_by_label("Paste").click();
+    h.run_steps(2);
+
+    assert_eq!(marks(h.state(), 1), 1, "Paste did not land on the right-clicked page: {}", last_info(h.state()));
+    assert_eq!(
+        marks(h.state(), 0),
+        source_marks,
+        "Paste landed on the page that was showing as well as the one clicked"
+    );
+    assert_eq!(h.state().tab().view_state.page, 0, "Paste turned the view to the other page");
 }
 
 #[test]
