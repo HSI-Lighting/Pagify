@@ -2537,7 +2537,16 @@ enum ObjectClipboard {
     /// (page points). `picture` is the copy as a picture of the page, as before
     /// lines could be copied — drawn as the paste ghost, and put down instead
     /// when a page refuses the lines.
-    Lifted { pdf: std::sync::Arc<Vec<u8>>, rect: pdf_core::document::Rect, picture: Box<ObjectClipboard> },
+    Lifted {
+        pdf: std::sync::Arc<Vec<u8>>,
+        rect: pdf_core::document::Rect,
+        picture: Box<ObjectClipboard>,
+        /// How many selected page objects were runs of words. The lift carries
+        /// them as their own operators, not as typed text; the session log
+        /// says how many so a "words still look wrong" report can tell whether
+        /// the lift or the fallback was used.
+        words: usize,
+    },
 }
 
 /// Where the last copied thing sat on its page, for **Paste in place**: the
@@ -2636,7 +2645,7 @@ fn describe_clipboard(content: &ObjectClipboard) -> String {
             format!("image {width}x{height}px rect={rect:?}")
         }
         ObjectClipboard::Shapes(objects) => format!("{} drawn shape(s)", objects.len()),
-        ObjectClipboard::Lifted { pdf, rect, .. } => format!("lifted bytes={} rect={rect:?}", pdf.len()),
+        ObjectClipboard::Lifted { pdf, rect, words, .. } => format!("lifted words={words} bytes={} rect={rect:?}", pdf.len()),
         ObjectClipboard::Group(items) => {
             let parts: Vec<String> =
                 items.iter().map(|(c, dx, dy)| format!("[offset {dx:.1},{dy:.1}] {}", describe_clipboard(c))).collect();
@@ -9451,20 +9460,31 @@ impl PagifyApp {
             // words. Where the page cannot be followed, pictures and shapes
             // that overlap are copied as one picture of the page over their
             // joint box, as before — see [`merge_overlapping`].
-            let (words, rest): (Vec<Selected>, Vec<Selected>) =
-                members.into_iter().partition(Selected::is_text);
             // Placed pictures are annotations, not page objects: lifting one
             // would send its mark index to `lift_objects` as an object number.
             // They are copied as pictures in their own right, whether or not
             // the page's drawing can be followed.
-            let (placed, drawn): (Vec<Selected>, Vec<Selected>) =
-                rest.into_iter().partition(|s| s.placed_index().is_some());
-            let lifted = if drawn.is_empty() { None } else { self.lift_members(page, &drawn) };
-            let mut members = match lifted {
-                Some(_) => words,
-                None => merge_overlapping(words.into_iter().chain(drawn).collect()),
+            let (placed, page_members): (Vec<Selected>, Vec<Selected>) =
+                members.into_iter().partition(|s| s.placed_index().is_some());
+            // **Words go with the drawing first.** Lifting their own operators
+            // keeps font, spacing and turn, which typing them again cannot.
+            let lifted_all = if page_members.is_empty() { None } else { self.lift_members(page, &page_members) };
+            let (lifted, members) = match lifted_all {
+                Some(lines) => (Some(lines), placed),
+                None => {
+                    // The page cannot be followed: fall back to typing the
+                    // words and lifting the drawing alone, as before.
+                    let (words, drawn): (Vec<Selected>, Vec<Selected>) =
+                        page_members.into_iter().partition(Selected::is_text);
+                    let lifted = if drawn.is_empty() { None } else { self.lift_members(page, &drawn) };
+                    let mut rest = match lifted {
+                        Some(_) => words,
+                        None => merge_overlapping(words.into_iter().chain(drawn).collect()),
+                    };
+                    rest.extend(placed);
+                    (lifted, rest)
+                }
             };
-            members.extend(placed);
             // The drawing first, so the words pasted with it land on top of it.
             let mut items: Vec<(ObjectClipboard, f32, f32)> = lifted
                 .map(|lines| {
@@ -9718,7 +9738,7 @@ impl PagifyApp {
             "lift",
             &format!("selected={} objects={} bytes={} ms={ms}", objects.len(), lifted.objects, lifted.pdf.len()),
         );
-        Some(ObjectClipboard::Lifted { pdf: std::sync::Arc::new(lifted.pdf), rect: lifted.rect, picture: Box::new(picture) })
+        Some(ObjectClipboard::Lifted { pdf: std::sync::Arc::new(lifted.pdf), rect: lifted.rect, picture: Box::new(picture), words: members.iter().filter(|s| s.is_text()).count() })
     }
 
     /// How much narrower (or wider) a run's own words were actually drawn
@@ -10147,12 +10167,12 @@ impl PagifyApp {
                 self.put_shapes_down(page, &objects, cad_kernel::Vec2::new(step, -step));
             }
             // Beside where it was copied, as a picture is.
-            ObjectClipboard::Lifted { pdf, rect, picture } => {
+            ObjectClipboard::Lifted { pdf, rect, picture, words } => {
                 let at = AppPoint {
                     x: ((rect.left + rect.right) / 2.0) as f64 + step,
                     y: ((rect.top + rect.bottom) / 2.0) as f64 + step,
                 };
-                self.place_clipboard_content(page, at, ObjectClipboard::Lifted { pdf, rect, picture });
+                self.place_clipboard_content(page, at, ObjectClipboard::Lifted { pdf, rect, picture, words });
             }
             ObjectClipboard::Image { rgba, width, height, rect } => {
                 let Some(doc) = &self.tab_mut().doc else {

@@ -501,7 +501,7 @@ fn a_paste_the_page_refuses_falls_back_to_a_picture_in_the_same_click() {
     let rect = pdf_core::document::Rect { left: 72.0, top: 142.0, right: 122.0, bottom: 192.0 };
     let picture = ObjectClipboard::Image { rgba: [255u8, 0, 0, 255].repeat(4), width: 2, height: 2, rect };
     app.clipboard_state.object_clipboard =
-        Some(ObjectClipboard::Lifted { pdf: std::sync::Arc::new(broken), rect, picture: Box::new(picture) });
+        Some(ObjectClipboard::Lifted { pdf: std::sync::Arc::new(broken), rect, picture: Box::new(picture), words: 0 });
     let before = placed(&app);
 
     app.paste_object_selection();
@@ -883,9 +883,9 @@ fn a_pasted_letter_opens_in_edit_text_as_text() {
 
 /// **The break:** the same fault in the group copy, where a marquee over letters
 /// sent them down the picture path with the shapes. Every letter of the group is
-/// copied as text.
+/// copied as words, with its own operators.
 #[test]
-fn letters_picked_together_are_copied_as_text() {
+fn letters_picked_together_are_lifted_as_words() {
     let mut h = page_of_letters(b"BT /F1 24 Tf 100 700 Td (A) Tj ET BT /F1 24 Tf 160 700 Td (B) Tj ET");
     let letters = text_of(&h);
     assert_eq!(letters.len(), 2, "setup: {letters:?}");
@@ -897,16 +897,20 @@ fn letters_picked_together_are_copied_as_text() {
     let Some(ObjectClipboard::Group(items)) = &h.state().clipboard_state.object_clipboard else {
         panic!("a group was not copied: {}", said(h.state()));
     };
-    let texts: Vec<&Vec<String>> = items.iter().filter_map(|(c, ..)| if let ObjectClipboard::Text { lines, .. } = c { Some(lines) } else { None }).collect();
-    assert_eq!(texts.len(), 2, "the letters were not both copied as text: {} of {}", texts.len(), items.len());
+    assert!(
+        items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { words: 2, .. })),
+        "the letters were not both lifted as words: {} of {}",
+        items.iter().filter(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })).count(),
+        items.len()
+    );
+    assert!(!items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "a letter was typed again");
 }
 
 /// **The break:** a letter picked with a picture dragging the picture down with it.
-/// Words in a group are set apart before the rest is lifted as lines; with the
-/// letter counted among the drawings, the lift was refused for all of them
-/// ("words are copied as words") and the picture was copied as pixels.
+/// Now both go into one lift: the picture keeps its lines and the letter keeps
+/// its own operators, so neither is typed or turned into pixels on its own.
 #[test]
-fn a_letter_picked_with_a_picture_does_not_stop_the_picture_being_lifted() {
+fn a_letter_picked_with_a_picture_is_lifted_with_it() {
     let image = b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n\xff\x00\x00\nendstream".to_vec();
     let bytes = crate::g4_edit_error_tests::page_with(
         b"q 80 0 0 80 300 600 cm /Im Do Q BT /F1 24 Tf 100 700 Td (Q) Tj ET",
@@ -933,8 +937,12 @@ fn a_letter_picked_with_a_picture_does_not_stop_the_picture_being_lifted() {
     let Some(ObjectClipboard::Group(items)) = &h.state().clipboard_state.object_clipboard else {
         panic!("a group was not copied: {}", said(h.state()));
     };
-    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { .. })), "the picture was not lifted as lines: {}", said(h.state()));
-    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { lines, .. } if lines == &["Q".to_string()])), "the letter was not copied as text");
+    assert!(
+        items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { words: 1, .. })),
+        "the picture and letter were not lifted together: {}",
+        said(h.state())
+    );
+    assert!(!items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "the letter was typed again");
 }
 
 /// **Your file, your click.** The session log of 2026-10-14: on the VIVO datasheet
@@ -982,7 +990,7 @@ fn the_vivo_headers_letter_is_copied_as_text_and_edits_when_pasted() {
 /// the way touching shapes are — so that all but one were lost from the copy. A
 /// marquee over part of a word is exactly this selection.
 #[test]
-fn touching_letters_picked_together_are_all_copied() {
+fn touching_letters_picked_together_are_all_lifted() {
     let mut h = page_of_letters(b"BT /F1 24 Tf 100 700 Td (A) Tj ET BT /F1 24 Tf 116 700 Td (B) Tj ET");
     let letters = text_of(&h);
     assert_eq!(letters.len(), 2, "setup: {letters:?}");
@@ -1003,8 +1011,11 @@ fn touching_letters_picked_together_are_all_copied() {
     let Some(ObjectClipboard::Group(items)) = &h.state().clipboard_state.object_clipboard else {
         panic!("a group was not copied: {}", said(h.state()));
     };
-    let texts: Vec<String> = items.iter().filter_map(|(c, ..)| if let ObjectClipboard::Text { lines, .. } = c { Some(lines.concat()) } else { None }).collect();
-    assert_eq!(texts.len(), 2, "letters were merged away: {texts:?}");
+    assert!(
+        items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { words: 2, .. })),
+        "letters were merged away: {}",
+        said(h.state())
+    );
 }
 
 /// **The break:** a sideways letter (size 0, so copied as a picture) pasted with
@@ -1256,4 +1267,310 @@ fn cutting_a_group_with_a_placed_picture_removes_it_and_one_undo_restores_it() {
     assert_eq!(text_runs(app).len(), 1, "one undo did not bring the words back: {}", said(app));
     assert_eq!(drawings(app), 1, "one undo did not bring the shape back: {}", said(app));
     assert_eq!(placed(app), 1, "one undo did not bring the placed picture back: {}", said(app));
+}
+// ---- words lifted with the drawing (Task 19) ----
+
+fn pdf_from_objects(objects: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF",
+        objects.len() + 1
+    ).as_bytes());
+    out
+}
+
+/// A page whose `/F2` is the bundled Montserrat program, embedded — not one of
+/// the standard 14, so a typed-again paste would fall back to Helvetica.
+fn page_with_an_embedded_font(content: &[u8]) -> Vec<u8> {
+    let font = BUNDLED_OUTLINED_FONTS[0];
+    let widths = vec!["600"; 95].join(" ");
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".to_vec(),
+        [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /Montserrat /FirstChar 32 /LastChar 126 /Widths [{widths}] /FontDescriptor 7 0 R /Encoding /WinAnsiEncoding >>").into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /Montserrat /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>".to_vec(),
+        [format!("<< /Length {} /Length1 {} >>\nstream\n", font.len(), font.len()).as_bytes(), font, b"\nendstream"].concat(),
+    ];
+    pdf_from_objects(&objects)
+}
+
+fn opened_bytes(name: &str, bytes: Vec<u8>) -> PagifyApp {
+    let dir = std::env::temp_dir().join(format!("pagify-text-lift-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("a scratch pdf");
+    let mut app = PagifyApp::new(Some(path.to_str().expect("a utf-8 path")));
+    app.submit("editobject");
+    app
+}
+
+const LIFT_FIXTURE: &[u8] = b"BT /F1 8 Tf 72 700 Td [(D) 1800 (D) 1800 (R)] TJ ET\n\
+BT /F1 10 Tf 0 1 -1 0 320 680 Tm (SIDE) Tj ET\n\
+BT /F2 12 Tf 72 640 Td (Montserrat) Tj ET\n\
+1 0 0 rg 72 520 50 50 re f";
+
+/// **The main fix.** A group with a widely spaced run, a sideways run, an
+/// embedded-font run and a shape is copied, deleted, and put back in place:
+/// every run is its own operators, in its own font and at its own place.
+#[test]
+fn a_group_with_wide_sideways_and_embedded_words_is_lifted_whole() {
+    let mut app = opened_bytes("lift-words.pdf", page_with_an_embedded_font(LIFT_FIXTURE));
+    let before = text_runs(&app);
+    assert_eq!(before.len(), 3, "setup: {before:?}");
+    let styles = app.tab().doc.as_ref().unwrap().session.run_styles(0).expect("styles");
+    let embedded = before.iter().find(|r| r.text.trim() == "Montserrat").expect("the embedded run");
+    let embedded_style = styles[&embedded.object];
+    let placed_before = placed(&app);
+    let shape_before = shapes(&app).into_iter().next().expect("shape").rect;
+
+    app.select_group_in(0, AppPoint { x: 40.0, y: 60.0 }, AppPoint { x: 500.0, y: 360.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 4, "the box should take three runs and the shape");
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = &app.clipboard_state.object_clipboard else { panic!("not a group") };
+    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { words: 3, .. })), "nothing was lifted, or the lifted word count is not 3");
+    assert!(!items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "a word was typed again");
+
+    app.delete_selection();
+    assert!(text_runs(&app).is_empty(), "the originals were not all deleted");
+    app.paste_in_place(0);
+
+    let after = text_runs(&app);
+    assert_eq!(after.len(), 3, "the runs were split or typed again: {after:?}");
+    for original in &before {
+        let pasted = after.iter().find(|r| r.text.trim() == original.text.trim())
+            .unwrap_or_else(|| panic!("{:?} did not come back", original.text));
+        assert!(rect_within(pasted.rect, original.rect), "{:?} at {:?}, not {:?}", original.text, pasted.rect, original.rect);
+    }
+    let spaced = after.iter().find(|r| r.text.contains('D')).expect("the spaced run");
+    assert!(
+        ((spaced.rect.right - spaced.rect.left) - (before[0].rect.right - before[0].rect.left)).abs() < 0.5,
+        "the spaced run came back {:.1} wide, not {:.1}",
+        spaced.rect.right - spaced.rect.left,
+        before[0].rect.right - before[0].rect.left
+    );
+    assert_eq!(placed(&app), placed_before, "the sideways run came back as a placed picture");
+    let sideways = after.iter().find(|r| r.text.trim() == "SIDE").expect("the sideways run is not text");
+    assert!(rect_within(sideways.rect, before.iter().find(|r| r.text.trim() == "SIDE").unwrap().rect), "the sideways run moved");
+
+    let after_styles = app.tab().doc.as_ref().unwrap().session.run_styles(0).expect("styles");
+    let pasted_embedded = after_styles.get(&after.iter().find(|r| r.text.trim() == "Montserrat").unwrap().object).expect("style");
+    assert_eq!(pasted_embedded.stem_milli_em, embedded_style.stem_milli_em, "the embedded font's weight changed");
+    assert_eq!(pasted_embedded.axis, embedded_style.axis, "the embedded font's direction changed");
+
+    let pasted_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    assert!(rect_within(pasted_shape, shape_before), "the shape moved: {pasted_shape:?} not {shape_before:?}");
+}
+/// A box over the lifted paste deletes every word, shape and picture it put
+/// down, and one undo brings the copy back.
+#[test]
+fn a_box_over_the_lifted_paste_deletes_everything_it_put_down() {
+    let mut app = opened_bytes("lift-words-delete.pdf", page_with_an_embedded_font(LIFT_FIXTURE));
+    app.select_group_in(0, AppPoint { x: 40.0, y: 60.0 }, AppPoint { x: 500.0, y: 360.0 }, false);
+    assert!(app.copy_object_selection());
+    app.delete_selection();
+    app.paste_in_place(0);
+    assert_eq!(text_runs(&app).len(), 3, "setup: the lift did not paste");
+
+    app.select_group_in(0, AppPoint { x: 40.0, y: 60.0 }, AppPoint { x: 500.0, y: 360.0 }, false);
+    assert!(app.tab().selection.group.len() >= 4, "the box should take the pasted runs and shape");
+    app.delete_selection();
+    assert!(text_runs(&app).is_empty(), "a pasted run was left: {}", said(&app));
+    assert_eq!(drawings(&app), 0, "a pasted shape was left: {}", said(&app));
+    assert_eq!(placed(&app), 0, "a pasted picture was left: {}", said(&app));
+
+    app.submit("undo");
+    assert_eq!(text_runs(&app).len(), 3, "one undo did not bring the runs back");
+    assert_eq!(drawings(&app), 1, "one undo did not bring the shape back");
+}
+
+/// Ordinary Paste at a point keeps every member's offset: the lifted block
+/// moves as one, while the originals stay where they were.
+#[test]
+fn an_ordinary_paste_of_lifted_words_keeps_their_offsets() {
+    let mut app = opened_bytes("lift-words-at-a-point.pdf", page_with_an_embedded_font(LIFT_FIXTURE));
+    let before = text_runs(&app);
+    let before_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    let originals: std::collections::HashSet<usize> =
+        before.iter().map(|r| r.object).chain(std::iter::once(shapes(&app)[0].object)).collect();
+    app.select_group_in(0, AppPoint { x: 40.0, y: 60.0 }, AppPoint { x: 500.0, y: 360.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 4, "setup: the box should take three runs and the shape");
+    assert!(app.copy_object_selection());
+
+    app.paste_object_selection();
+    app.place_paste_ghost(0, AppPoint { x: 300.0, y: 500.0 });
+
+    let after_shape = shapes(&app).into_iter().find(|d| !originals.contains(&d.object)).expect("the shape did not paste").rect;
+    let (dx, dy) = (after_shape.left - before_shape.left, after_shape.top - before_shape.top);
+    let after = text_runs(&app);
+    for original in &before {
+        let pasted = after.iter().find(|r| !originals.contains(&r.object) && r.text.trim() == original.text.trim())
+            .unwrap_or_else(|| panic!("{:?} did not come back", original.text));
+        let wanted = pdf_core::document::Rect {
+            left: original.rect.left + dx,
+            top: original.rect.top + dy,
+            right: original.rect.right + dx,
+            bottom: original.rect.bottom + dy,
+        };
+        assert!(rect_within(pasted.rect, wanted), "{:?} at {:?}, not {wanted:?}", original.text, pasted.rect);
+    }
+}
+
+/// A run the lift must refuse — render mode 7 adds to the clip — falls back to
+/// typed words, and Task 17's baseline anchor still puts them in place.
+#[test]
+fn a_refused_text_lift_falls_back_to_words_that_land_in_place() {
+    let mut app = opened(
+        "render-mode-7.pdf",
+        b"BT /F1 4 Tf 7 Tr 72 700 Td (Hi) Tj ET 1 0 0 rg 72 600 50 50 re f",
+        "",
+        &[],
+    );
+    let before = text_runs(&app);
+    let before_ink = ink_box(&app, before[0].rect);
+    let before_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    app.select_group_in(0, AppPoint { x: 60.0, y: 60.0 }, AppPoint { x: 200.0, y: 250.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 2, "setup: the box should take the run and the shape");
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = &app.clipboard_state.object_clipboard else { panic!("not a group") };
+    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "the refused words were not typed again");
+    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { .. })), "the shape was not lifted");
+
+    app.delete_selection();
+    app.paste_in_place(0);
+    let after = word_boxes(&text_runs(&app), &std::collections::HashSet::new());
+    let pasted = after.iter().find(|(text, _)| text.trim() == before[0].text.trim()).expect("the fallback words did not come back");
+    let got = ink_box(&app, pasted.1);
+    assert!(rect_within(got, before_ink), "the fallback words landed at {got:?}, not {before_ink:?}");
+    let after_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    assert!(rect_within(after_shape, before_shape), "the shape moved: {after_shape:?} not {before_shape:?}");
+}
+fn runs_on(app: &PagifyApp, page: usize) -> Vec<pdf_core::document::TextRun> {
+    app.tab().doc.as_ref().expect("open").session.text_runs(page).expect("runs")
+}
+
+fn inside(rect: pdf_core::document::Rect, area: pdf_core::document::Rect) -> bool {
+    let (l, t, r, b) = (rect.left.min(rect.right), rect.top.min(rect.bottom), rect.left.max(rect.right), rect.top.max(rect.bottom));
+    let (al, at, ar, ab) = (area.left.min(area.right), area.top.min(area.bottom), area.left.max(area.right), area.top.max(area.bottom));
+    al <= l && ar >= r && at <= t && ab >= b
+}
+
+/// **The owner's page 5, as reported.** Box `(200,400)–(580,470)`, copy, delete
+/// the originals, paste in place: all 69 runs come back with the same words at
+/// the same places, no placed pictures are added, and a box Delete leaves the
+/// box empty. Ignored because it opens the real file, always through a temp copy.
+#[test]
+#[ignore = "opens the owner's real PDF; run alone with --ignored"]
+fn the_owners_page_5_text_copy_keeps_every_run_and_deletes_cleanly() {
+    let source = std::path::Path::new(r"C:\Users\hsili\Downloads\TEST PDF\TECHNICAL DATASHEET.pdf");
+    if !source.exists() {
+        eprintln!("skipped: the owner's PDF is not at {}", source.display());
+        return;
+    }
+    let copy = std::env::temp_dir().join(format!("pagify-owner-text-copy-{}.pdf", std::process::id()));
+    std::fs::copy(source, &copy).expect("copy the owner's PDF to a temp file");
+    let mut app = PagifyApp::new(Some(copy.to_str().expect("path")));
+    app.submit("editobject");
+    app.tab_mut().view_state.page = 4;
+
+    let area = pdf_core::document::Rect { left: 200.0, top: 400.0, right: 580.0, bottom: 470.0 };
+    let before: Vec<_> = runs_on(&app, 4).into_iter().filter(|r| inside(r.rect, area)).collect();
+    eprintln!("owner page 5: {} runs in the box", before.len());
+    assert_eq!(before.len(), 69, "the report's box held 69 runs");
+
+    let session = app.tab().doc.as_ref().expect("open").session.clone();
+    let paper = session.render_page_region(4, area, 2.0).expect("before render");
+    app.select_group_in(4, AppPoint { x: 200.0, y: 400.0 }, AppPoint { x: 580.0, y: 470.0 }, true);
+    assert!(!app.tab().selection.group.is_empty(), "the box selected nothing");
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = &app.clipboard_state.object_clipboard else { panic!("not a group") };
+    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { .. })), "the box was not lifted");
+    assert!(!items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "a word was typed again");
+
+    let placed_before = session.placed_image_marks(4).expect("marks").len();
+    app.delete_selection();
+    app.paste_in_place(4);
+
+    let after: Vec<_> = runs_on(&app, 4).into_iter().filter(|r| inside(r.rect, area)).collect();
+    eprintln!("after paste: runs={} all={} placed={} said={}", after.len(), runs_on(&app, 4).len(), session.placed_image_marks(4).map(|m| m.len()).unwrap_or(0), said(&app));
+    assert_eq!(after.len(), before.len(), "the paste has {} runs in the box, not {}", after.len(), before.len());
+    for (was, now) in before.iter().zip(&after) {
+        assert_eq!(was.text.trim(), now.text.trim(), "a run's words changed");
+        assert!(rect_within(now.rect, was.rect), "{:?} moved from {:?} to {:?}", was.text, was.rect, now.rect);
+    }
+    assert_eq!(session.placed_image_marks(4).expect("marks").len(), placed_before, "the paste added a placed picture");
+
+    let ink = session.render_page_region(4, area, 2.0).expect("after render");
+    assert_eq!((paper.width, paper.height), (ink.width, ink.height), "the render changed size");
+    let different = paper.pixels.chunks_exact(4).zip(ink.pixels.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 30))
+        .count();
+    eprintln!("owner page 5: {different} of {} pixels differ in the region", paper.width as usize * paper.height as usize);
+    assert!(different * 100 < paper.width as usize * paper.height as usize, "the paste changed more than 1% of the region: {different}");
+
+    app.select_group_in(4, AppPoint { x: 200.0, y: 400.0 }, AppPoint { x: 580.0, y: 470.0 }, true);
+    assert!(!app.tab().selection.group.is_empty(), "the pasted copy could not be boxed");
+    app.delete_selection();
+    assert!(runs_on(&app, 4).iter().all(|r| !inside(r.rect, area)), "a word was left in the box");
+    let drawn = app.tab().doc.as_ref().unwrap().session.drawn_objects(4).expect("drawn");
+    // A zero-area Words object draws nothing and is not a run — PDFium leaves
+    // one where a line ended with a space. It was there before the copy and is
+    // not selectable, so "empty" means no visible page object.
+    let empty_words = |d: &pdf_core::document::DrawnObject| {
+        d.kind == pdf_core::document::DrawnKind::Words
+            && (d.rect.right - d.rect.left).abs() < 0.01
+            && (d.rect.bottom - d.rect.top).abs() < 0.01
+    };
+    assert!(drawn.iter().all(|d| !inside(d.rect, area) || empty_words(d)), "a page object was left in the box");
+    assert!(session.placed_image_marks(4).expect("marks").iter().all(|m| !inside(m.rect, area)), "a placed picture was left in the box");
+    let _ = std::fs::remove_file(&copy);
+}
+/// **The fallback's offsets, after Task 17 and Task 19.** Words whose lift is
+/// refused are typed again; each one's offset is its paste point — the run's
+/// origin, less the 0.8 of its size the placement path adds back — not its
+/// box's left or top.
+#[test]
+fn fallback_text_group_offsets_are_the_run_origin_and_size_above_the_baseline() {
+    let mut app = opened(
+        "fallback-offsets.pdf",
+        b"BT /F1 7 Tf 7 Tr 72 700 Td (AA) Tj ET BT /F1 2.5 Tf 7 Tr 220 700 Td (BB) Tj ET",
+        "",
+        &[],
+    );
+    let mut runs = text_runs(&app);
+    assert_eq!(runs.len(), 2, "setup: {runs:?}");
+    runs.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+    app.tab_mut().selection.group = runs.iter().map(|run| Selected {
+        kind: SelectedKind::Object,
+        page: 0,
+        object: run.object,
+        rect: run.rect,
+        what: "the words",
+    }).collect();
+    let bounds = app.group_bounds(0).expect("bounds");
+    let (cx, cy) = ((bounds.left + bounds.right) / 2.0, (bounds.top + bounds.bottom) / 2.0);
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = &app.clipboard_state.object_clipboard else { panic!("not a group") };
+    assert_eq!(items.len(), 2);
+    for (run, (content, dx, dy)) in runs.iter().zip(items) {
+        assert!(matches!(content, ObjectClipboard::Text { size, .. } if (*size - run.size).abs() < 0.01), "expected typed text at the same size");
+        let want_x = run.origin.x - cx;
+        let want_y = run.origin.y - run.size * 0.8 - cy;
+        assert!((*dx - want_x).abs() < 0.01, "offset {dx} is not the run's origin x {want_x}");
+        assert!((*dy - want_y).abs() < 0.01, "offset {dy} is not its paste point y {want_y}");
+    }
 }

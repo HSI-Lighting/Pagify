@@ -9,7 +9,7 @@
 //! pasted, came back visibly softer, because a copy was a picture of the page.
 
 mod harness;
-use harness::{hand_built_pdf, hand_built_pdf_with, serial, skip_without_pdfium, HandPage};
+use harness::{hand_built_pdf, hand_built_pdf_with, helvetica_page, serial, skip_without_pdfium, HandPage};
 
 use pdf_core::command::{Command, CommandHistory};
 use pdf_core::document::pdfium_doc::PdfiumDocument;
@@ -222,22 +222,6 @@ fn a_framed_picture_brings_its_frame_and_still_verifies() {
     let picture = doc.images_on(0).expect("images")[0].object;
     let lifted = doc.lift_objects(0, &[picture]).expect("lift");
     assert!(lifted.objects > 1, "only the picture came: {}", lifted.objects);
-}
-
-#[test]
-fn words_are_not_lifted() {
-    let Some(()) = skip_without_pdfium() else { return };
-    let _lock = serial();
-    let doc = open(hand_built_pdf(
-        &[HandPage {
-            content: "BT /F1 12 Tf 72 700 Td (Words) Tj ET",
-            resources: "<< /Font << /F1 5 0 R >> >>",
-            extra: "",
-        }],
-        &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
-    ));
-    let run = doc.text_runs(0).expect("runs")[0].object;
-    assert!(matches!(doc.lift_objects(0, &[run]), Err(PdfError::Unsupported(_))));
 }
 
 #[test]
@@ -812,4 +796,66 @@ fn a_pasted_resource_named_like_one_on_the_page_is_renamed_not_confused() {
     assert_eq!(centre_colour(&target, 0, pasted), [0, 0, 0], "the paste drew the page's own /Im0");
     let names = xobject_names(&target, 0);
     assert_eq!(names.len(), 2, "{names:?}");
+}
+
+// ---- Task 19: the counting assumption behind lifting words ----
+
+/// PDFium makes one text object per show-text operator that draws a glyph.
+/// The lift matches the nth of one to the nth of the other, so this must hold
+/// on any page whose words are to be lifted.
+#[test]
+fn one_text_object_per_show_operator_on_a_hand_built_page() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let doc = open(helvetica_page(
+        b"BT /F1 12 Tf 72 700 Td (one) Tj [(T) 20 (wo)] TJ 0 -14 Td (three) ' 1 2 (four) \" ET",
+    ));
+    let operations = pdf_core::pdf::content::parse(&doc.page_stream(0).expect("stream")).expect("parse");
+    let shows = operations.iter().filter(|op| op.draws_glyphs()).count();
+    let text_objects = doc.drawn_objects(0).expect("drawn").into_iter()
+        .filter(|d| d.depth == 0 && d.kind == DrawnKind::Words).count();
+    eprintln!("hand-built page: {shows} show-text operators, {text_objects} text objects");
+    assert_eq!(shows, text_objects, "one text object per show operator is the lift's assumption");
+}
+
+/// The owner's page 5 (index 4). Ignored because it opens the real file, and
+/// only ever through a temp copy; skipped when the file is not on this PC.
+#[test]
+#[ignore = "opens the owner's real PDF; run alone with --ignored"]
+fn the_owners_page_has_one_text_object_per_show_operator() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let source = std::path::Path::new(r"C:\Users\hsili\Downloads\TEST PDF\TECHNICAL DATASHEET.pdf");
+    if !source.exists() {
+        eprintln!("skipped: the owner's PDF is not at {}", source.display());
+        return;
+    }
+    let copy = std::env::temp_dir().join(format!("pagify-owner-lift-probe-{}.pdf", std::process::id()));
+    std::fs::copy(source, &copy).expect("copy the owner's PDF to a temp file");
+    let doc = PdfiumDocument::open_path(copy.to_str().expect("path"), None).expect("open the copy");
+    let operations = pdf_core::pdf::content::parse(&doc.page_stream(4).expect("page stream")).expect("parse");
+    let shows = operations.iter().filter(|op| op.draws_glyphs()).count();
+    let all = doc.drawn_objects(4).expect("drawn");
+    let top = all.iter().filter(|d| d.depth == 0 && d.kind == DrawnKind::Words).count();
+    let any_depth = all.iter().filter(|d| d.kind == DrawnKind::Words).count();
+    let runs = doc.text_runs(4).expect("runs").len();
+    eprintln!("owner page 5: {shows} show-text operators, {top} top-level text objects, {any_depth} at any depth, {runs} runs");
+    let _ = std::fs::remove_file(&copy);
+    assert_eq!(shows, top, "one text object per show operator is the lift's assumption");
+}
+/// **The main change.** A run of words is lifted with the drawing, as its own
+/// operators: no typing, no font substitution.
+#[test]
+fn words_are_lifted_as_words_with_their_own_operators() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let doc = open(helvetica_page(b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET 1 0 0 rg 72 600 50 50 re f"));
+    let words = top_level(&doc, 0).into_iter().find(|d| d.kind == DrawnKind::Words).expect("words");
+    let lifted = doc.lift_objects(0, &[words.object]).expect("lift the words");
+    let clip = open(lifted.pdf.clone());
+    let runs = clip.text_runs(0).expect("clip runs");
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].text.trim(), "Hello");
+    assert!(near(runs[0].rect, words.rect, 0.5), "{:?} for {:?}", runs[0].rect, words.rect);
+    assert_eq!(runs[0].size, 12.0);
 }

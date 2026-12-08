@@ -461,7 +461,7 @@ fn a_group_paste_preview_shows_its_drawing() {
     h.run_steps(1);
     let rect = pdf_core::document::Rect { left: 0.0, top: 0.0, right: 40.0, bottom: 40.0 };
     let picture = ObjectClipboard::Image { rgba: [255u8, 0, 0, 255].repeat(4), width: 2, height: 2, rect };
-    let drawing = ObjectClipboard::Lifted { pdf: std::sync::Arc::new(Vec::new()), rect, picture: Box::new(picture) };
+    let drawing = ObjectClipboard::Lifted { pdf: std::sync::Arc::new(Vec::new()), rect, picture: Box::new(picture), words: 0 };
     let words = ObjectClipboard::Text {
         lines: vec!["Label".into()],
         size: 12.0,

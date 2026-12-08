@@ -81,26 +81,76 @@ impl PdfiumDocument {
         let states = content::states(&operations);
         let spans = drawing_spans(&census, &operations, &self.image_names(&file, &page)?);
 
+        let fonts = self.page_fonts(&file, &page).unwrap_or_default();
+        let (to_user, _) = self.page_to_user(page_index)?;
+        let origins: std::collections::BTreeMap<usize, (f32, f32)> = self
+            .text_runs(page_index)?
+            .into_iter()
+            .map(|run| (run.object, (run.origin.x, run.origin.y)))
+            .collect();
         let mut chosen = Vec::with_capacity(objects.len());
         for &object in objects {
             let drawn = census
                 .get(object)
                 .ok_or_else(|| PdfError::InvalidArgument("that object is not on this page".into()))?;
-            if drawn.kind as u32 == pdfium_render::prelude::FPDF_PAGEOBJ_TEXT {
-                return Err(PdfError::Unsupported("words are copied as words, not as lines"));
-            }
-            chosen.push(spans[object].ok_or(PdfError::Unsupported(
+            let (first, last, self_clips) = spans[object].ok_or(PdfError::Unsupported(
                 "this is drawn in a way this cannot follow through the drawing order",
-            ))?);
+            ))?;
+            let words = drawn.kind as u32 == pdfium_render::prelude::FPDF_PAGEOBJ_TEXT;
+            let mut text_override = None;
+            if words {
+                let state = &states[first];
+                if (4..=7).contains(&state.render_mode) {
+                    return Err(PdfError::Unsupported(
+                        "words drawn in a render mode that adds to the clip cannot be lifted",
+                    ));
+                }
+                let font = state
+                    .font
+                    .as_ref()
+                    .ok_or(PdfError::Unsupported("words drawn with no font in force"))?;
+                // Type 3 glyphs are little content streams of their own; the
+                // lift would copy the `Tf` but not the program's own drawing.
+                let type3 = fonts
+                    .get(font)
+                    .and_then(|entry| file.resolve(entry).ok())
+                    .and_then(|font| font.as_dict().cloned())
+                    .and_then(|font| font.get(b"Subtype").and_then(crate::pdf::Object::as_name).map(|s| s == b"Type3"))
+                    .unwrap_or(false);
+                if type3 {
+                    return Err(PdfError::Unsupported("words in a Type 3 font cannot be lifted"));
+                }
+                // A show operator after another show on the same line has no
+                // matrix of its own; the walk's `text` is still at the line's
+                // start. Put this object's own baseline where PDFium reports
+                // it, keeping the matrix's rotation and scale.
+                if let Some(&(x, y)) = origins.get(&object) {
+                    // `TextRun::origin` includes text rise; the `Ts` carried
+                    // by the block will add it again, so put the matrix at the
+                    // baseline without rise.
+                    let at = matrices(state.text, state.ctm);
+                    let (ux, uy) = (
+                        to_user[0] * x + to_user[2] * y + to_user[4] - at[2] * state.rise,
+                        to_user[1] * x + to_user[3] * y + to_user[5] - at[3] * state.rise,
+                    );
+                    let back = inverse(state.ctm)
+                        .ok_or(PdfError::Unsupported("the words' transform cannot be inverted"))?;
+                    let mut matrix = state.text;
+                    matrix[4] = back[0] * ux + back[2] * uy + back[4];
+                    matrix[5] = back[1] * ux + back[3] * uy + back[5];
+                    text_override = Some(matrix);
+                }
+            }
+            chosen.push((first, last, self_clips, words, text_override));
         }
         // In stream order, outermost first, and one inside another only once:
         // a picture's placeholder chosen with the picture is already in its unit.
-        chosen.sort_by_key(|&(first, last, _)| (first, std::cmp::Reverse(last)));
-        let mut kept: Vec<(usize, usize, bool)> = Vec::with_capacity(chosen.len());
+        chosen.sort_by_key(|&(first, last, _, _, _)| (first, std::cmp::Reverse(last)));
+        let mut kept: Vec<(usize, usize, bool, bool, Option<[f32; 6]>)> = Vec::with_capacity(chosen.len());
         for span in chosen {
             match kept.last() {
-                Some(&(_, end, _)) if span.0 <= end && span.1 <= end => {}
-                Some(&(_, end, _)) if span.0 <= end => {
+                Some(&(_, end, _, _, _)) if span.0 <= end && span.1 <= end => {}
+                Some(&(_, end, _, _, _)) if span.0 <= end => {
                     return Err(PdfError::Unsupported("two of these are drawn into one another"));
                 }
                 _ => kept.push(span),
@@ -108,12 +158,15 @@ impl PdfiumDocument {
         }
 
         let mut blocks = Vec::new();
-        for &(first, last, self_clips) in &kept {
-            blocks.extend(self.carried_block(
-                &stream, &operations, &states, first, last, false, self_clips, IDENTITY_MATRIX,
-            )?);
+        for &(first, last, self_clips, words, text_override) in &kept {
+            let block = self.carried_block(
+                &stream, &operations, &states, first, last, words, self_clips, IDENTITY_MATRIX, text_override,
+            )?;
+            // Words need the text state the block carries; a shape does not,
+            // and keeping a `Tf` there would copy a whole font per square.
+            blocks.extend(if words { block } else { lift::without_text_state(&block)? });
         }
-        let blocks = lift::without_text_state(&lift::without_marked_content(&blocks)?)?;
+        let blocks = lift::without_marked_content(&blocks)?;
 
         let resources = self
             .inherited(&file, &page, b"Resources")?
@@ -127,10 +180,11 @@ impl PdfiumDocument {
         // one of the lifted spans, so a picture brings its frame.
         let expected: Vec<usize> = (0..census.len())
             .filter(|&i| {
-                spans[i].is_some_and(|(f, l, _)| kept.iter().any(|&(first, last, _)| first <= f && l <= last))
+                spans[i].is_some_and(|(f, l, _)| kept.iter().any(|&(first, last, _, _, _)| first <= f && l <= last))
             })
             .collect();
-        let drawn = Self::open_bytes(pdf.clone(), None)?.object_census(0)?;
+        let clip = Self::open_bytes(pdf.clone(), None)?;
+        let drawn = clip.object_census(0)?;
         let near = |a: Rect, b: Rect| {
             [(a.left, b.left), (a.top, b.top), (a.right, b.right), (a.bottom, b.bottom)]
                 .iter()
@@ -143,6 +197,19 @@ impl PdfiumDocument {
             });
         if !same {
             return Err(PdfError::Unsupported("the copied lines would not draw what was selected"));
+        }
+        // The words must be the words, in order. A text object with no area
+        // has no run on either page, so both lists leave it out alike.
+        let chosen_runs: std::collections::BTreeMap<usize, String> =
+            self.text_runs(page_index)?.into_iter().map(|run| (run.object, run.text)).collect();
+        let want_text: Vec<String> = expected
+            .iter()
+            .filter(|&&i| census[i].kind as u32 == pdfium_render::prelude::FPDF_PAGEOBJ_TEXT)
+            .filter_map(|&i| chosen_runs.get(&i).cloned())
+            .collect();
+        let got_text: Vec<String> = clip.text_runs(0)?.into_iter().map(|run| run.text).collect();
+        if got_text != want_text {
+            return Err(PdfError::Unsupported("the copied words would not read as the ones selected"));
         }
 
         let rect = expected.iter().map(|&i| census[i].rect).reduce(|a, b| Rect {
@@ -159,19 +226,23 @@ impl PdfiumDocument {
     }
 }
 
-/// Where each picture, shape, group and shading of a page is drawn, as first
-/// and last operation inclusive and whether a shape also sets a clip; `None`
-/// for words and for any kind whose count in the stream is not PDFium's.
+/// Where each picture, shape, group, shading and run of words is drawn, as
+/// first and last operation inclusive and whether a shape also sets a clip;
+/// `None` for any kind whose count in the stream is not PDFium's.
 ///
 /// The *n*th of a kind in the stream is the *n*th of that kind PDFium lists,
-/// once the counts agree — as `object_spans` matches them, without its words.
+/// once the counts agree. For words that is one text object per show-text
+/// operator that draws a glyph — checked on a hand-built page and on the
+/// owner's page 5 (1098 operators, 1098 objects).
 pub(super) fn drawing_spans(
     census: &[Drawn],
     operations: &[crate::pdf::content::Operation],
     images: &std::collections::BTreeSet<Vec<u8>>,
 ) -> Vec<Option<(usize, usize, bool)>> {
     use crate::pdf::Object;
-    use pdfium_render::prelude::{FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH, FPDF_PAGEOBJ_SHADING};
+    use pdfium_render::prelude::{
+        FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH, FPDF_PAGEOBJ_SHADING, FPDF_PAGEOBJ_TEXT,
+    };
 
     fn by_kind(census: &[Drawn], spans: &mut [Option<(usize, usize, bool)>], kind: u32, found: Vec<(usize, usize, bool)>) {
         let members: Vec<usize> = (0..census.len()).filter(|&i| census[i].kind as u32 == kind).collect();
@@ -186,6 +257,13 @@ pub(super) fn drawing_spans(
     };
 
     let mut spans = vec![None; census.len()];
+    let texts = operations
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| op.draws_glyphs())
+        .map(|(i, _)| (i, i, false))
+        .collect();
+    by_kind(census, &mut spans, FPDF_PAGEOBJ_TEXT, texts);
     let pictures = image_operators(operations, images)
         .into_iter()
         .map(|at| picture_unit(operations, at))
@@ -206,7 +284,7 @@ pub(super) fn drawing_spans(
 /// they are drawn after everything else on the page, and a page that ends
 /// with `1 1 1 rg` or half opacity at its top level would paint a shape that
 /// relied on the default black white, or faded.
-const RESET: &[u8] = b"0 g 0 G 1 w 0 J 0 j 10 M [] 0 d\n";
+const RESET: &[u8] = b"0 g 0 G 1 w 0 J 0 j 10 M [] 0 d 0 Tr 0 Tc 0 Tw 100 Tz 0 TL 0 Ts\n";
 
 impl PdfiumDocument {
     /// See [`crate::document::DocumentMut::paste_lifted_mut`].
@@ -256,6 +334,11 @@ impl PdfiumDocument {
         let expected: Vec<Drawn> = drawn
             .iter()
             .map(|d| Drawn { kind: d.kind, rect: landed(d.rect, rect, turns, at), fill: d.fill, stroke: d.stroke })
+            .collect();
+        let expected_text: Vec<(String, Rect)> = clip
+            .text_runs(0)?
+            .into_iter()
+            .map(|run| (run.text, landed(run.rect, rect, turns, at)))
             .collect();
         let area = landed(rect, rect, turns, at);
 
@@ -364,7 +447,7 @@ impl PdfiumDocument {
         let alone = Self::open_bytes(lift::one_page_file(&clip_file, own, inherited, &alone, &resources)?, None)?;
 
         let after = Self::open_bytes(rewritten.clone(), None)?;
-        if let Some(reason) = self.paste_harm(&after, &alone, page_index, &expected, area)? {
+        if let Some(reason) = self.paste_harm(&after, &alone, page_index, &expected, &expected_text, area)? {
             return Err(PdfError::Unsupported(reason));
         }
         self.adopt_edit(&base, rewritten, was_secured, plus, permissions)
@@ -402,6 +485,7 @@ impl PdfiumDocument {
         alone: &PdfiumDocument,
         page_index: usize,
         expected: &[Drawn],
+        expected_text: &[(String, Rect)],
         area: Rect,
     ) -> Result<Option<&'static str>> {
         if after.page_count != self.page_count {
@@ -425,8 +509,22 @@ impl PdfiumDocument {
         if !now[was.len()..].iter().zip(expected).all(|(a, b)| same(a, b, 1.0)) {
             return Ok(Some("the lines would not land where they were put"));
         }
-        if self.text_runs(page_index)? != after.text_runs(page_index)? {
+        // Words already on the page must be untouched; the only new ones are
+        // the clip's own, in order, where the same matrix put them down.
+        let before_text = self.text_runs(page_index)?;
+        let after_text = after.text_runs(page_index)?;
+        if after_text.len() != before_text.len() + expected_text.len()
+            || after_text[..before_text.len()] != before_text[..]
+        {
             return Ok(Some("pasting here would change words on the page"));
+        }
+        for (run, (text, rect)) in after_text[before_text.len()..].iter().zip(expected_text) {
+            // PDFium adds a separator space to a run that now has a text
+            // object beside it; the clip's own run had none. The words and the
+            // place are what the paste must preserve.
+            if run.text.trim_end() != text.trim_end() || !near(run.rect, *rect, 1.0) {
+                return Ok(Some("the pasted words would not land where they were put"));
+            }
         }
         if changed_outside(self, after, page_index, area)?.is_some() {
             return Ok(Some("pasting here would change the page outside the paste"));

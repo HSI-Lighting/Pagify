@@ -3049,6 +3049,7 @@ impl Document for PdfiumDocument {
             words,
             self_clips,
             landing_ctm,
+            None,
         )?;
 
         // What stays behind. Ordinarily nothing; for a shape that also set a
@@ -9363,6 +9364,7 @@ fn font_to_unicode(
         words: bool,
         self_clips: bool,
         landing_ctm: [f32; 6],
+        text_override: Option<[f32; 6]>,
     ) -> Result<Vec<u8>> {
         let step = |from: [f32; 6], to: [f32; 6]| -> Result<[f32; 6]> {
             inverse(from).map(|back| matrices(to, back)).ok_or(PdfError::Unsupported(
@@ -9407,7 +9409,11 @@ fn font_to_unicode(
 
         if words {
             block.extend_from_slice(b"BT\n");
-            block.extend_from_slice(&text_matrix(&states[first].text)?);
+            // A later show operator on the same line has no `Tm` of its own:
+            // the walk's text matrix is still where the line began. The lift
+            // passes the matrix that puts this object's own baseline where
+            // PDFium reports it; a move keeps the matrix it had.
+            block.extend_from_slice(&text_matrix(&text_override.unwrap_or(states[first].text))?);
             block.push(b'\n');
         }
         for operation in operations.iter().take(last + 1).skip(first) {
@@ -9415,6 +9421,20 @@ fn font_to_unicode(
             // caller — so its `W` does not travel.
             if self_clips && matches!(operation.operator.as_slice(), b"W" | b"W*") {
                 continue;
+            }
+            // `'` and `"` move to the next line before drawing. The `Tm`
+            // above is already the matrix after that move, so replaying the
+            // operator would move twice; its settings are in `state_in_force`,
+            // and only the string is left to show.
+            if words && matches!(operation.operator.as_slice(), b"'" | b"\"") {
+                if let Some(string) = operation.operands.last() {
+                    let mut bytes = Vec::new();
+                    crate::pdf::write_object(&mut bytes, string);
+                    bytes.extend_from_slice(b" Tj");
+                    block.extend_from_slice(&bytes);
+                    block.push(b'\n');
+                    continue;
+                }
             }
             block.extend_from_slice(&stream[operation.span.clone()]);
             block.push(b'\n');

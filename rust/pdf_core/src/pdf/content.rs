@@ -299,6 +299,10 @@ pub struct State {
     pub rise: f32,
     /// Which line of text this belongs to — see [`Placed::line`].
     pub line_number: usize,
+    /// Text rendering mode from `Tr`: 0 fill, 1 stroke, 2 fill+stroke, 3
+    /// invisible, 4–7 add to the clip. Lifting refuses 4–7 — a clip set by
+    /// text is not a state a copied run can carry on its own.
+    pub render_mode: i32,
 }
 
 /// Whether a show-text operator has already drawn on the line `at` belongs to.
@@ -333,6 +337,7 @@ pub fn states(operations: &[Operation]) -> Vec<State> {
     let mut leading = 0.0f32;
     let (mut font, mut size) = (None::<Vec<u8>>, 0.0f32);
     let (mut horizontal_scale, mut rise) = (1.0f32, 0.0f32);
+    let mut render_mode = 0i32;
     let mut ext_gstate: Option<Vec<u8>> = None;
     // Bumped by everything that starts a new line of text, so operators that
     // continue one another share a number.
@@ -406,6 +411,11 @@ pub fn states(operations: &[Operation]) -> Vec<State> {
                     rise = n[0];
                 }
             }
+            b"Tr" => {
+                if let Some(n) = numbers(&operation.operands, 1) {
+                    render_mode = n[0] as i32;
+                }
+            }
             b"Td" => {
                 if let Some(n) = numbers(&operation.operands, 2) {
                     line = multiply([1.0, 0.0, 0.0, 1.0, n[0], n[1]], line);
@@ -464,6 +474,7 @@ pub fn states(operations: &[Operation]) -> Vec<State> {
             word_spacing,
             rise,
             line_number,
+            render_mode,
         });
     }
     out
