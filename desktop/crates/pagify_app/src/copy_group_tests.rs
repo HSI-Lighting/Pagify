@@ -250,6 +250,129 @@ fn opened(name: &str, content: &[u8], resources: &str, extra: &[Vec<u8>]) -> Pag
     app
 }
 
+const TWO_SIZES_AND_A_SHAPE: &[u8] =
+    b"BT /F1 7 Tf 72 700 Td (AA) Tj ET BT /F1 2.5 Tf 220 700 Td (BB) Tj ET 1 0 0 rg 360 600 40 40 re f";
+
+fn text_runs(app: &PagifyApp) -> Vec<pdf_core::document::TextRun> {
+    app.tab().doc.as_ref().expect("open").session.text_runs(0).expect("runs")
+}
+
+fn shapes(app: &PagifyApp) -> Vec<pdf_core::document::DrawnObject> {
+    app.tab().doc.as_ref().expect("open").session.drawn_objects(0).expect("drawn").into_iter()
+        .filter(|d| d.depth == 0 && d.kind == pdf_core::document::DrawnKind::Shape)
+        .collect()
+}
+
+fn within(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.5
+}
+
+fn rect_within(a: pdf_core::document::Rect, b: pdf_core::document::Rect) -> bool {
+    within(a.left, b.left) && within(a.top, b.top) && within(a.right, b.right) && within(a.bottom, b.bottom)
+}
+
+/// What a reader sees of the words in `area`, with the trailing space PDFium
+/// appends to every run left out. A copied run is trimmed, so its box cannot be
+/// compared with the untrimmed one.
+fn ink_box(app: &PagifyApp, area: pdf_core::document::Rect) -> pdf_core::document::Rect {
+    let characters = app.tab().doc.as_ref().expect("open").session.characters(0).expect("characters");
+    characters.ink_in((area.left - 1.0, area.top - 1.0, area.right + 1.0, area.bottom + 1.0)).expect("ink")
+}
+
+/// Pasted words are written a letter to a text object, so put the letters of
+/// each word back together — by the same gaps a reader sees — before comparing
+/// a pasted word with the one run it was copied from.
+fn word_boxes(runs: &[pdf_core::document::TextRun], skip: &std::collections::HashSet<usize>) -> Vec<(String, pdf_core::document::Rect)> {
+    let mut runs: Vec<_> = runs.iter().filter(|r| !skip.contains(&r.object)).cloned().collect();
+    runs.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+    let mut words: Vec<(String, pdf_core::document::Rect)> = Vec::new();
+    for run in runs {
+        if let Some((text, rect)) = words.last_mut() {
+            if run.rect.left - rect.right <= 5.0 {
+                text.push_str(&run.text);
+                rect.left = rect.left.min(run.rect.left);
+                rect.top = rect.top.min(run.rect.top);
+                rect.right = rect.right.max(run.rect.right);
+                rect.bottom = rect.bottom.max(run.rect.bottom);
+                continue;
+            }
+        }
+        words.push((run.text, run.rect));
+    }
+    words
+}
+
+/// **The report's first fault, in place.** A group of two Helvetica runs and a
+/// shape is copied and put down exactly where it was: each run must come back
+/// on its own baseline, not 0.8 of its size lower.
+#[test]
+fn words_in_a_group_pasted_in_place_land_on_their_own_baseline() {
+    let mut app = opened("two-sizes-in-place.pdf", TWO_SIZES_AND_A_SHAPE, "", &[]);
+    app.select_group_in(0, AppPoint { x: 60.0, y: 60.0 }, AppPoint { x: 430.0, y: 220.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 3, "the box should take both runs and the shape");
+    let before: Vec<_> = text_runs(&app).into_iter()
+        .map(|run| (run.text.trim().to_string(), ink_box(&app, run.rect)))
+        .collect();
+    assert_eq!(before.len(), 2, "setup: {before:?}");
+    assert!(app.copy_object_selection());
+    app.delete_selection();
+    assert!(text_runs(&app).is_empty(), "the originals were not all deleted");
+
+    app.paste_in_place(0);
+
+    let after = word_boxes(&text_runs(&app), &std::collections::HashSet::new());
+    for (text, original) in &before {
+        let pasted = after.iter().find(|(word, _)| word.trim() == text)
+            .unwrap_or_else(|| panic!("{text:?} did not come back: {}", said(&app)));
+        let got = ink_box(&app, pasted.1);
+        assert!(
+            rect_within(got, *original),
+            "{text:?} came back at {got:?}, not {original:?}; {}",
+            said(&app)
+        );
+    }
+}
+
+/// **The same fault when the group is put down at a point.** The runs must keep
+/// their offsets to each other and to the shape, not each drop by its own size.
+#[test]
+fn words_in_a_group_pasted_at_a_point_keep_their_offsets_to_each_other_and_the_shape() {
+    let mut app = opened("two-sizes-at-a-point.pdf", TWO_SIZES_AND_A_SHAPE, "", &[]);
+    app.select_group_in(0, AppPoint { x: 60.0, y: 60.0 }, AppPoint { x: 430.0, y: 220.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 3, "the box should take both runs and the shape");
+    let before_runs = text_runs(&app);
+    let before: Vec<_> = before_runs.iter()
+        .map(|run| (run.text.trim().to_string(), ink_box(&app, run.rect)))
+        .collect();
+    let before_shape = shapes(&app).into_iter().next().expect("the shape");
+    let originals: std::collections::HashSet<usize> =
+        before_runs.iter().map(|r| r.object).chain(std::iter::once(before_shape.object)).collect();
+    assert!(app.copy_object_selection());
+
+    app.paste_object_selection();
+    app.place_paste_ghost(0, AppPoint { x: 300.0, y: 400.0 });
+
+    let after_shape = shapes(&app).into_iter().find(|d| !originals.contains(&d.object)).expect("the shape did not paste");
+    let (dx, dy) = (after_shape.rect.left - before_shape.rect.left, after_shape.rect.top - before_shape.rect.top);
+    let after = word_boxes(&text_runs(&app), &originals);
+    for (text, original) in &before {
+        let pasted = after.iter().find(|(word, _)| word.trim() == text)
+            .unwrap_or_else(|| panic!("{text:?} did not come back: {}", said(&app)));
+        let got = ink_box(&app, pasted.1);
+        let wanted = pdf_core::document::Rect {
+            left: original.left + dx,
+            top: original.top + dy,
+            right: original.right + dx,
+            bottom: original.bottom + dy,
+        };
+        assert!(
+            rect_within(got, wanted),
+            "{text:?} is at {got:?}; the shape moved by ({dx:.1}, {dy:.1}), so it should be at {wanted:?}; {}",
+            said(&app)
+        );
+    }
+}
+
 /// How many pictures and shapes the page itself draws (not words, not what is
 /// inside a group) — each pasted line is one more.
 fn drawings(app: &PagifyApp) -> usize {

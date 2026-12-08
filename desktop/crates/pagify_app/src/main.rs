@@ -9382,23 +9382,23 @@ impl PagifyApp {
                     // vertical offset between fragments, so the pasted copy
                     // visibly raised "ipt" above its neighbours — reported
                     // from use as the pasted word looking "scrambled" even
-                    // alone on a blank page, nothing to overlap with. The
-                    // true, shared reference is each run's own baseline
-                    // origin (`TextRun::origin`, already documented as "not
-                    // the top-left of `rect`" for exactly this reason).
-                    let ay = match &content {
-                        ObjectClipboard::Text { .. } => self
-                            .tab()
-                            .doc
-                            .as_ref()
-                            .and_then(|d| d.session.text_run_at(page, sel.object).ok().flatten())
-                            .map(|run| run.origin.y)
-                            .unwrap_or(sel.rect.top),
-                        _ => (sel.rect.top + sel.rect.bottom) / 2.0,
-                    };
-                    let ax = match &content {
-                        ObjectClipboard::Text { .. } => sel.rect.left,
-                        _ => (sel.rect.left + sel.rect.right) / 2.0,
+                    // alone on a blank page, nothing to overlap with.
+                    //
+                    // **The anchor is the paste point, not the baseline.** The
+                    // placement path adds 0.8 of the size back to the baseline,
+                    // so the point carried here must be 0.8 of the size *above*
+                    // it. Taking `origin.y` itself put every group-copied run
+                    // that much lower — the report's first fault. Shared with
+                    // `source_of` so the single and group paths cannot drift.
+                    let (ax, ay) = match &content {
+                        ObjectClipboard::Text { size, .. } => {
+                            let at = self.text_source_on(page, sel.object, *size, sel.rect).0;
+                            (at.x as f32, at.y as f32)
+                        }
+                        _ => (
+                            (sel.rect.left + sel.rect.right) / 2.0,
+                            (sel.rect.top + sel.rect.bottom) / 2.0,
+                        ),
                     };
                     Some((content, ax - cx, ay - cy))
                 }));
@@ -9485,18 +9485,36 @@ impl PagifyApp {
             ObjectClipboard::Lifted { rect, .. } | ObjectClipboard::Image { rect, .. } =>
                 Some(PasteSource { at: rect_centre(*rect), rect: *rect, height }),
             ObjectClipboard::Text { size, .. } => {
-                let run = self
-                    .tab()
-                    .doc
-                    .as_ref()
-                    .and_then(|d| d.session.text_run_at(sel.page, sel.object).ok().flatten());
-                run.map(|run| PasteSource {
-                    at: AppPoint::new(run.origin.x as f64, run.origin.y as f64 - *size as f64 * 0.8),
-                    rect: run.rect,
-                    height,
-                })
+                let (at, rect) = self.text_source_on(sel.page, sel.object, *size, sel.rect);
+                Some(PasteSource { at, rect, height })
             }
             _ => None,
+        }
+    }
+
+    /// Where a run of words is placed from: its own baseline origin, less the
+    /// 0.8 of its size the placement path adds back. `fallback` is the run's
+    /// selection box when the page can no longer name the run — the same
+    /// top-left the placement path would treat as a baseline otherwise. Shared
+    /// by [`Self::source_of`] and the group copy's anchor so they cannot drift.
+    fn text_source_on(
+        &self,
+        page: usize,
+        object: usize,
+        size: f32,
+        fallback: pdf_core::document::Rect,
+    ) -> (AppPoint, pdf_core::document::Rect) {
+        let run = self
+            .tab()
+            .doc
+            .as_ref()
+            .and_then(|d| d.session.text_run_at(page, object).ok().flatten());
+        match run {
+            Some(run) => (
+                AppPoint::new(run.origin.x as f64, run.origin.y as f64 - size as f64 * 0.8),
+                run.rect,
+            ),
+            None => (AppPoint::new(fallback.left as f64, fallback.top as f64), fallback),
         }
     }
 
