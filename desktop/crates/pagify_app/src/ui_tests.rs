@@ -937,13 +937,12 @@ fn organize_grid_frames(
     }
     h.run_steps(20);
     h.state_mut().toggle_organize_grid();
-    let panel = egui::Id::new(ORGANIZE_GRID_PANEL);
     (0..frames)
         .map(|_| {
             h.run_steps(1);
             GridFrame {
                 images: h.get_all_by_role(egui::accesskit::Role::Image).map(|n| n.rect()).collect(),
-                panel: egui::PanelState::load(&h.ctx, panel).expect("the grid's panel").outer_rect,
+                panel: egui::PanelState::load(&h.ctx, h.state().panel_id(ORGANIZE_GRID_PANEL)).expect("the grid's panel").outer_rect,
             }
         })
         .collect()
@@ -1152,7 +1151,7 @@ fn the_organize_grid_scrolls_a_long_document_down_and_not_sideways() {
 fn closing_the_organize_grid_leaves_the_pages_rail_as_wide_as_it_was() {
     let mut h = harness_60fps(&fixture("single-page.pdf"), false);
     let rail = |h: &Harness<'static, PagifyApp>| {
-        egui::PanelState::load(&h.ctx, egui::Id::new("thumbs")).expect("the rail's panel").outer_rect.width()
+        egui::PanelState::load(&h.ctx, h.state().panel_id("thumbs")).expect("the rail's panel").outer_rect.width()
     };
     let before = rail(&h);
     h.state_mut().toggle_organize_grid();

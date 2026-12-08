@@ -1154,7 +1154,7 @@ fn a_click_on_the_drawn_letters_themselves_still_gets_the_typeface_advice() {
 // ---- the Properties panel keeps the width it is given ----
 
 fn properties_width(h: &Harness<'static, PagifyApp>) -> f32 {
-    egui::PanelState::load(&h.ctx, egui::Id::new("properties_panel"))
+    egui::PanelState::load(&h.ctx, h.state().panel_id("properties_panel"))
         .expect("the properties panel")
         .outer_rect
         .width()
@@ -1184,7 +1184,7 @@ fn the_properties_panel_does_not_grow_by_itself() {
 fn the_colour_button_is_the_size_the_row_was_laid_out_for_and_inside_the_panel() {
     let mut h = editing_first_thing_of(WORDS);
     h.run_steps(5);
-    let panel = egui::PanelState::load(&h.ctx, egui::Id::new("properties_panel")).unwrap().outer_rect;
+    let panel = egui::PanelState::load(&h.ctx, h.state().panel_id("properties_panel")).unwrap().outer_rect;
     let colour = h
         .get_all_by_role(egui::accesskit::Role::ColorWell)
         .map(|node| node.rect())
@@ -1214,7 +1214,7 @@ fn a_width_dragged_to_stays() {
     let start = properties_width(&h);
     let edge_y = 500.0;
     let edge = |h: &Harness<'static, PagifyApp>| {
-        egui::PanelState::load(&h.ctx, egui::Id::new("properties_panel")).unwrap().outer_rect.left()
+        egui::PanelState::load(&h.ctx, h.state().panel_id("properties_panel")).unwrap().outer_rect.left()
     };
 
     let from = egui::pos2(edge(&h), edge_y);
