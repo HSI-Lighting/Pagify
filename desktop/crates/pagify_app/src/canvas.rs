@@ -950,7 +950,7 @@ impl crate::PagifyApp {
         // One scroll state per document. With a shared one, switching tabs kept
         // the other document's pixel offset under this one's pages.
         let scroll_id = self.tab().doc.as_ref().map_or(0, |d| d.id);
-        let mut area =
+        let area =
             egui::ScrollArea::both().id_salt(("pages", scroll_id)).auto_shrink([false, false]);
         // Whether this frame dictated the offset rather than observing it.
         let (area, forced) =
@@ -2262,7 +2262,7 @@ impl crate::PagifyApp {
     /// is why it is declared before `interact`'s own early return.
     fn show_page_context_menu(
         &mut self,
-        ui: &mut egui::Ui,
+        _ui: &mut egui::Ui,
         response: &egui::Response,
         page: usize,
         view: PageView,

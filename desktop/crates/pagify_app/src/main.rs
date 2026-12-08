@@ -65,21 +65,24 @@ use std::path::PathBuf;
 
 use focus::Focus;
 use overlay::PageView;
-use pagify_shell::block_input::{self, looks_rotated, PageBlocks, PickPath, PickTrace};
+use pagify_shell::block_input::{self, PageBlocks, PickPath, PickTrace};
+#[cfg(test)]
+use pagify_shell::block_input::looks_rotated;
 use pagify_shell::command::{CommandBox, Dispatch, Escaped, Kind, Submit};
 use pagify_shell::markup::{Markup, HIT_TOLERANCE_PT};
-use pagify_shell::measure::{self, Calibration};
+use pagify_shell::measure::Calibration;
 use pagify_shell::page_space::AppPoint;
-use pagify_shell::reader::{prefetch_targets, Strip, PAGE_GAP_PT};
+use pagify_shell::reader::{Strip, PAGE_GAP_PT};
 use pagify_shell::recent::Recent;
 use pagify_shell::tools::{self, SnapSet};
-use pagify_shell::verbs::{self, MeasureKind, PageTarget, SignatureAction, Verb, ZoomTarget};
+use pagify_shell::verbs::{PageTarget, Verb, ZoomTarget};
+#[cfg(test)]
+use pagify_shell::verbs::MeasureKind;
 use pagify_shell::{PageRaster, Session};
 use pagify_shell::line_styles::{in_place_pieces, line_ranges, line_spans, range_looks_differ};
 use pagify_shell::paragraph_lines::{
-    asks_for_width, check_lines_up, commands_for, count_of, ends_at_one_margin, line_edits_with_pieces,
-    paragraph_applied_message, plan_log_line, plan_paragraph_edit, plan_paragraph_edit_with, recolour_targets,
-    removed_pieces, LineSpans, STRETCH_JUSTIFIED_LINES,
+    check_lines_up, commands_for, count_of, line_edits_with_pieces, plan_log_line, plan_paragraph_edit,
+    plan_paragraph_edit_with, recolour_targets, LineSpans, STRETCH_JUSTIFIED_LINES,
 };
 use pdf_core::document::Color;
 use pdf_core::error::PdfError;
@@ -91,8 +94,10 @@ use pdf_core::Rotation;
 pub(crate) use ribbon::{
     doc_tab_button, doc_tab_height, doc_tab_width, fit_tab_label, history_toggle, more_tools_button, ribbon_click,
     ribbon_overflow_at, tab_button, tab_menu_button, tabs_that_fit, tool_button, RibbonClick, Tab, DOC_TAB_FONT,
-    DOC_TAB_MAX_TEXT, DOC_TAB_MENU_WIDTH, DOC_TAB_PADDING, RIBBON_MARGIN_X, RIBBON_MARGIN_Y, TOOL_HEIGHT, TOOL_WIDTH,
+    DOC_TAB_MAX_TEXT, DOC_TAB_MENU_WIDTH, DOC_TAB_PADDING, RIBBON_MARGIN_X, RIBBON_MARGIN_Y, TOOL_WIDTH,
 };
+#[cfg(test)]
+pub(crate) use ribbon::TOOL_HEIGHT;
 pub(crate) use tool::{
     ArmedTool, DrawKind, LastMeasure, MatchPropertiesSample, PendingArticleBox, PendingLink, Tool,
     ToolEffect, ToolId, ToolKey,
@@ -103,10 +108,14 @@ pub(crate) use tool::{
 // `paragraph_lines::X` call and test import keeps resolving.
 pub(crate) use pagify_shell::spelling;
 pub(crate) use pagify_shell::paragraph_lines::{
-    self, fix_extracted_text, hyphens_before_drawn_lines, is_hyphen_mark, join_paragraph_lines, justify_gaps,
-    majority_look, paragraph_should_justify, wrap_hyphen_marks, LineEnd,
+    self, fix_extracted_text, hyphens_before_drawn_lines, join_paragraph_lines, justify_gaps, majority_look,
+    wrap_hyphen_marks, LineEnd,
 };
-pub(crate) use pagify_shell::reader::{reveal_axis, REVEAL_AIR_PX, STRIP_PAD_PX};
+#[cfg(test)]
+pub(crate) use pagify_shell::paragraph_lines::{is_hyphen_mark, paragraph_should_justify};
+pub(crate) use pagify_shell::reader::reveal_axis;
+#[cfg(test)]
+pub(crate) use pagify_shell::reader::{REVEAL_AIR_PX, STRIP_PAD_PX};
 // The run editor's own arithmetic — size fallbacks, box growth, face
 // sectioning, background quantisation — moved to `pagify_shell::editor`
 // (design review Phase 4a): all of it is a function of numbers and text, and
@@ -2159,6 +2168,7 @@ struct NewTextBox {
 
 impl NewTextBox {
     /// The size the box's typing starts at — its first character's.
+    #[cfg(test)]
     fn size(&self) -> f32 {
         self.rich.look_at(0).size
     }
@@ -5296,6 +5306,7 @@ impl PagifyApp {
     /// straight into a numeric runtime — a corrupted one is a crash and a
     /// substituted one is arbitrary behaviour inside the process reading the
     /// user's documents.
+    #[cfg(test)]
     fn model_directory() -> Option<std::path::PathBuf> {
         pagify_shell::models::find().ok()
     }
@@ -8113,6 +8124,7 @@ impl PagifyApp {
     }
 
     /// Pick something up and put it down somewhere else.
+    #[cfg(test)]
     fn move_thing(
         &mut self,
         page: usize,
@@ -10960,6 +10972,7 @@ impl PagifyApp {
     /// the engine and nothing else — not the command history, which is visible,
     /// and not the undo stack, where it would outlive the moment it was typed.
     /// Hide one rectangle — a dragged area, which is a list of one shape.
+    #[cfg(test)]
     fn lock_area(
         &mut self,
         page: usize,
@@ -12018,6 +12031,7 @@ impl PagifyApp {
     }
 
     /// The path a document is waiting on a password for, if any.
+    #[cfg(test)]
     fn awaiting_open(&self) -> Option<String> {
         match &self.tab().secure_state.awaiting_password {
             Some(Awaiting::Open(path)) => Some(path.clone()),
@@ -13387,6 +13401,7 @@ impl PagifyApp {
     /// Also reads which characters the face has ink for
     /// (`editor_face_coverage`), once per new face, so the editor can draw the
     /// rest in the program's own font instead of as blanks.
+    #[cfg(test)]
     fn want_document_face(&mut self, page: usize, object: usize) {
         self.want_document_face_for(page, object, None);
     }

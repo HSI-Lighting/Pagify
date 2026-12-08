@@ -50,7 +50,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -480,6 +480,18 @@ fn wait_for_answer(request: &Path, deadline: Instant) -> Option<Answer> {
     None
 }
 
+/// **The one `SetForegroundWindow` declaration.** `user32` takes the handle as
+/// `isize`; the hub holds it as a raw pointer and this module as a `usize`, so
+/// both come through here instead of declaring it twice with different types.
+#[cfg(windows)]
+pub(crate) fn set_foreground_window(hwnd: usize) -> i32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    unsafe { SetForegroundWindow(hwnd as isize) }
+}
+
 /// `ShowWindow(SW_RESTORE)` if it is minimised, then `SetForegroundWindow` —
 /// on the window the running instance named. What both calls returned is
 /// written back for the running instance's session log.
@@ -489,14 +501,14 @@ fn raise_window(hwnd: usize) -> LaunchResult {
     extern "system" {
         fn IsIconic(hwnd: isize) -> i32;
         fn ShowWindow(hwnd: isize, command: i32) -> i32;
-        fn SetForegroundWindow(hwnd: isize) -> i32;
     }
     const SW_RESTORE: i32 = 9;
-    let hwnd = hwnd as isize;
+    let raw = hwnd;
+    let hwnd = raw as isize;
     let minimised = unsafe { IsIconic(hwnd) } != 0;
     let show_window = if minimised { unsafe { ShowWindow(hwnd, SW_RESTORE) } } else { 0 };
-    let foreground = unsafe { SetForegroundWindow(hwnd) };
-    LaunchResult { hwnd: hwnd as usize, minimised, show_window, foreground }
+    let foreground = set_foreground_window(raw);
+    LaunchResult { hwnd: raw, minimised, show_window, foreground }
 }
 
 #[cfg(not(windows))]

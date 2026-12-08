@@ -1434,7 +1434,7 @@ impl crate::PagifyApp {
         let borrowed: Vec<&[u8]> = faces.iter().map(Vec::as_slice).collect();
         let (area, widened) = self.widen_outlined_word_area(page, area, &borrowed)?;
         self.clear_outlined_shapes(page, area, &borrowed)?;
-        let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
+        let Some(_doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
 
         // **The document's own face, where it can draw these letters.**
         //

@@ -501,6 +501,7 @@ pub(crate) enum ToolKey {
     /// Enter — finish a shape whose point count is open-ended.
     Finish,
     /// Escape — put the tool down.
+    #[allow(dead_code)]
     Cancel,
 }
 

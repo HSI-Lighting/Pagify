@@ -615,14 +615,13 @@ fn set_foreground(hwnd: usize) -> bool {
     #[link(name = "user32")]
     extern "system" {
         fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
-        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
     }
-    let hwnd = hwnd as *mut std::ffi::c_void;
+    let raw = hwnd as *mut std::ffi::c_void;
     unsafe {
-        if IsWindow(hwnd) == 0 {
+        if IsWindow(raw) == 0 {
             return false;
         }
-        SetForegroundWindow(hwnd);
+        crate::instance::set_foreground_window(hwnd);
     }
     true
 }

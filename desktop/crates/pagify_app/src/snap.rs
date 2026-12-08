@@ -21,6 +21,7 @@
 use egui::{Pos2, Rect};
 
 /// What Windows' `WM_NCHITTEST` answers.
+#[cfg(test)]
 pub(crate) const HTCLIENT: i32 = 1;
 pub(crate) const HTMAXBUTTON: i32 = 9;
 

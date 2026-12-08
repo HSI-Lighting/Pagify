@@ -79,6 +79,7 @@ pub(crate) struct Gates {
 
 impl Gates {
     /// Everything the panel holds, switched off for one reason.
+    #[cfg(test)]
     pub(crate) fn all_off(reason: &str) -> Gates {
         let r = || Some(reason.to_string());
         Gates {
@@ -121,6 +122,7 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
+    #[cfg(test)]
     pub(crate) fn any(&self) -> bool {
         *self != Changes::default()
     }
