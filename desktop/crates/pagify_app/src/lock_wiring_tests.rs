@@ -1087,7 +1087,7 @@ fn shift_resizing_a_page_picture_keeps_its_ratio() {
     app.submit("editobject");
     let image = app.tab_mut().doc.as_ref().unwrap().session.images_on(0).unwrap().remove(0);
     let (w, h) = (image.rect.right - image.rect.left, image.rect.bottom - image.rect.top);
-    let sel = Selected { page: 0, object: image.object, rect: image.rect, what: "the picture" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: image.object, rect: image.rect, what: "the picture" };
     let grab = Grab {
         handle: Some(Handle::BottomRight),
         from: AppPoint { x: image.rect.right as f64, y: image.rect.bottom as f64 },
@@ -1123,7 +1123,7 @@ fn shift_resizing_a_shape_still_stretches_freely() {
         .find(|d| d.depth == 0 && d.kind == pdf_core::document::DrawnKind::Shape)
         .expect("a shape on the page");
     let (w, h) = (shape.rect.right - shape.rect.left, shape.rect.bottom - shape.rect.top);
-    let sel = Selected { page: 0, object: shape.object, rect: shape.rect, what: "the shape" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: shape.object, rect: shape.rect, what: "the shape" };
     let grab = Grab {
         handle: Some(Handle::BottomRight),
         from: AppPoint { x: shape.rect.right as f64, y: shape.rect.bottom as f64 },
@@ -4072,8 +4072,8 @@ fn shift_clicking_a_selected_picture_again_removes_it() {
     let pictures = app.tab_mut().doc.as_ref().expect("open").session.images_on(0).expect("images");
     let (first, second) = (pictures[0].clone(), pictures[1].clone());
     app.tab_mut().selection.group = vec![
-        Selected { page: 0, object: first.object, rect: first.rect, what: "the picture" },
-        Selected { page: 0, object: second.object, rect: second.rect, what: "the picture" },
+        Selected { kind: SelectedKind::Object, page: 0, object: first.object, rect: first.rect, what: "the picture" },
+        Selected { kind: SelectedKind::Object, page: 0, object: second.object, rect: second.rect, what: "the picture" },
     ];
 
     app.extend_selection_at(
@@ -4095,7 +4095,7 @@ fn shift_dragging_a_marquee_extends_an_existing_selection() {
     app.submit("editobject");
     let pictures = app.tab_mut().doc.as_ref().expect("open").session.images_on(0).expect("images");
     let (first, second) = (pictures[0].clone(), pictures[1].clone());
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: first.object, rect: first.rect, what: "the picture" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: first.object, rect: first.rect, what: "the picture" });
 
     let pad = 5.0;
     app.select_group_in(
@@ -4120,7 +4120,7 @@ fn dragging_the_group_moves_every_member_by_the_same_amount() {
     let pictures = app.tab_mut().doc.as_ref().expect("open").session.images_on(0).expect("images");
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
 
     app.finish_group_grab(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (12.0, -7.0) }, 1.0);
@@ -4151,7 +4151,7 @@ fn a_group_move_is_one_move_of_all_its_members() {
     let pictures = app.tab_mut().doc.as_ref().expect("open").session.images_on(0).expect("images");
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
 
     app.finish_group_grab(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (12.0, -7.0) }, 1.0);
@@ -4170,7 +4170,7 @@ fn a_group_resize_is_one_resize_of_all_its_members() {
     let pictures = app.tab_mut().doc.as_ref().expect("open").session.images_on(0).expect("images");
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
 
     app.finish_group_grab(Grab { handle: Some(Handle::BottomRight), from: AppPoint { x: 0.0, y: 0.0 }, by: (30.0, 20.0) }, 1.0);
@@ -4190,7 +4190,7 @@ fn resizing_the_group_scales_every_member_about_the_same_anchor() {
     let pictures = app.tab_mut().doc.as_ref().expect("open").session.images_on(0).expect("images");
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
     let bounds = app.group_bounds(0).expect("bounds");
     let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
@@ -4240,7 +4240,7 @@ fn deleting_the_group_removes_every_member() {
     assert_eq!(pictures.len(), 2);
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
 
     app.delete_group();
@@ -4269,13 +4269,13 @@ fn copying_a_group_overwrites_whatever_was_copied_before_it() {
     // An earlier, single-item copy — the "previously selected object" that
     // must not survive the group copy below.
     app.tab_mut().selection.selected =
-        Some(Selected { page: 0, object: pictures[0].object, rect: pictures[0].rect, what: "the picture" });
+        Some(Selected { kind: SelectedKind::Object, page: 0, object: pictures[0].object, rect: pictures[0].rect, what: "the picture" });
     assert!(app.copy_object_selection(), "the first, single copy should succeed");
 
     app.tab_mut().selection.selected = None;
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
 
     assert!(app.copy_object_selection(), "copying a multi-object group must succeed, not silently do nothing");
@@ -4323,8 +4323,8 @@ fn a_text_groups_own_offsets_are_each_members_left_edge_not_its_centre() {
     );
 
     app.tab_mut().selection.group = vec![
-        Selected { page: 0, object: a.object, rect: a.rect, what: "the words" },
-        Selected { page: 0, object: b.object, rect: b.rect, what: "the words" },
+        Selected { kind: SelectedKind::Object, page: 0, object: a.object, rect: a.rect, what: "the words" },
+        Selected { kind: SelectedKind::Object, page: 0, object: b.object, rect: b.rect, what: "the words" },
     ];
     let bounds = app.group_bounds(0).expect("bounds");
     let (cx, cy) = ((bounds.left + bounds.right) / 2.0, (bounds.top + bounds.bottom) / 2.0);
@@ -4364,7 +4364,7 @@ fn copying_and_pasting_words_logs_their_shape_but_never_their_text() {
     app.submit("editobject");
     let runs = app.tab_mut().doc.as_ref().expect("open").session.text_runs(0).expect("runs");
     let target = runs.iter().find(|r| r.text.trim().chars().count() > 5).cloned().expect("a run with words");
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: target.object, rect: target.rect, what: "the words" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: target.object, rect: target.rect, what: "the words" });
 
     assert!(app.copy_object_selection(), "the selected run should have been copied");
     assert!(app.start_paste_ghost(None), "a copy should have something to pick up");

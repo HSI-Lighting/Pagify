@@ -229,25 +229,50 @@ impl PagifyApp {
     /// the members' places relative to each other. One `MoveObjects` per page, in one `Batch`: one undo.
     fn align_group(&mut self, how: AlignTo) -> Result<Option<String>, String> {
         let members = self.tab().selection.group.clone();
-        let mut pages: std::collections::BTreeMap<usize, (Rect, Vec<usize>)> = std::collections::BTreeMap::new();
+        let mut pages: std::collections::BTreeMap<
+            usize,
+            (Rect, Vec<usize>, Vec<(usize, Rect)>),
+        > = std::collections::BTreeMap::new();
         for m in &members {
             let shown = self.shown_rect(m.page, m);
-            let (bounds, objects) = pages.entry(m.page).or_insert((shown, Vec::new()));
+            let (bounds, objects, pictures) = pages.entry(m.page).or_insert((shown, Vec::new(), Vec::new()));
             bounds.left = bounds.left.min(shown.left);
             bounds.top = bounds.top.min(shown.top);
             bounds.right = bounds.right.max(shown.right);
             bounds.bottom = bounds.bottom.max(shown.bottom);
-            objects.push(m.object);
+            match m.kind {
+                crate::SelectedKind::Object => objects.push(m.object),
+                crate::SelectedKind::PlacedPicture { index } => pictures.push((index, m.rect)),
+            }
         }
         let mut shifts = std::collections::BTreeMap::new();
         let mut commands = Vec::new();
-        for (page, (bounds, objects)) in pages {
+        for (page, (bounds, objects, pictures)) in pages {
             let (dx, dy) = delta(bounds, self.page_size_of(page)?, how);
             if dx.abs() < ALREADY_PT && dy.abs() < ALREADY_PT {
                 continue;
             }
             shifts.insert(page, (dx, dy));
-            commands.push(pdf_core::command::Command::MoveObjects { page_index: page, objects, by: Point { x: dx, y: dy } });
+            if !objects.is_empty() {
+                commands.push(pdf_core::command::Command::MoveObjects {
+                    page_index: page,
+                    objects,
+                    by: Point { x: dx, y: dy },
+                });
+            }
+            for (index, was) in pictures {
+                commands.push(pdf_core::command::Command::SetPlacedImageRect {
+                    page_index: page,
+                    index,
+                    rect: Rect {
+                        left: was.left + dx,
+                        top: was.top + dy,
+                        right: was.right + dx,
+                        bottom: was.bottom + dy,
+                    },
+                    was,
+                });
+            }
         }
         if commands.is_empty() {
             return Ok(Some("Already there.".into()));

@@ -2410,11 +2410,23 @@ struct PendingRedaction {
 /// giving them no way through except a command they have to be told about is
 /// not a safeguard, it is a trap — the window simply will not close, and the
 /// only escape is typing something.
+/// What a [`Selected`] names: a page-content object, or a placed picture —
+/// an annotation, which has no page object number. Kept explicit so that a
+/// mark index is never passed to the page-object code as though it were one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectedKind {
+    Object,
+    PlacedPicture { index: usize },
+}
+
 /// Something the object tool has picked up.
 #[derive(Debug, Clone, PartialEq)]
 struct Selected {
     page: usize,
+    /// Page object number for [`SelectedKind::Object`]; unused (0) for a
+    /// placed picture, whose mark index lives in `kind`.
     object: usize,
+    kind: SelectedKind,
     rect: pdf_core::document::Rect,
     what: &'static str,
 }
@@ -2426,7 +2438,26 @@ impl Selected {
     /// Comparing against `"the words"` alone sent every letter down the picture
     /// path — pasted, it was a picture of a letter, and Edit Text found no text.
     fn is_text(&self) -> bool {
-        matches!(self.what, "the words" | "the letter")
+        self.kind == SelectedKind::Object && matches!(self.what, "the words" | "the letter")
+    }
+
+    fn placed_index(&self) -> Option<usize> {
+        match self.kind {
+            SelectedKind::PlacedPicture { index } => Some(index),
+            SelectedKind::Object => None,
+        }
+    }
+
+    /// Whether two group members name the same thing. A placed picture's
+    /// `object` is 0 for every one of them, so comparing that alone would fold
+    /// all the pictures on a page into a single selection.
+    fn same_thing(&self, other: &Self) -> bool {
+        self.page == other.page
+            && match (self.kind, other.kind) {
+                (SelectedKind::Object, SelectedKind::Object) => self.object == other.object,
+                (SelectedKind::PlacedPicture { index: a }, SelectedKind::PlacedPicture { index: b }) => a == b,
+                _ => false,
+            }
     }
 }
 
@@ -3599,6 +3630,7 @@ impl PagifyApp {
             // all, not even a "nothing selected" fallback — the dispatch
             // code below was simply never reached.
             copy: i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            cut: i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
             // `Event::Paste` carries whatever text was already on the *system*
             // clipboard, and egui-winit only pushes it when that clipboard
             // already holds non-empty text — unrelated to whether this app
@@ -3676,7 +3708,11 @@ impl PagifyApp {
         // has focus — a text field with focus means ⌘C is meant for it, or
         // for `copy_selection`'s own text-selection path below, not for
         // whatever happens to be sitting selected on the page.
-        if keys.copy && focus.allows_clipboard_keys(command_id) && self.copy_organize_selection() {
+        if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_object_selection() {
+            // Cut is copy-then-delete through the same paths, so a placed
+            // picture in a group is copied as itself and removed with the rest.
+            self.delete_selection();
+        } else if keys.copy && focus.allows_clipboard_keys(command_id) && self.copy_organize_selection() {
             // handled — pages were copied out of the thumbnail rail (or the
             // wider Organize grid — both share one selection, and
             // `copy_organize_selection` itself is a no-op when it's empty,
@@ -6507,12 +6543,12 @@ impl PagifyApp {
                 words
                     .into_iter()
                     .filter(|(_, r)| touches(r))
-                    .map(|(object, rect)| Selected { page, object, rect, what: "the words" }),
+                    .map(|(object, rect)| Selected { kind: SelectedKind::Object, page, object, rect, what: "the words" }),
             );
         }
         if let Ok(images) = doc.session.images_on(page) {
             out.extend(images.into_iter().filter(|image| touches(&image.rect)).map(|image| {
-                Selected { page, object: image.object, rect: image.rect, what: "the picture" }
+                Selected { kind: SelectedKind::Object, page, object: image.object, rect: image.rect, what: "the picture" }
             }));
         }
         if let Ok(shapes) = doc.session.drawn_objects(page) {
@@ -6525,7 +6561,27 @@ impl PagifyApp {
                             && touches(&d.rect)
                             && !background(&d.rect)
                     })
-                    .map(|d| Selected { page, object: d.object, rect: d.rect, what: "the shape" }),
+                    .map(|d| Selected { kind: SelectedKind::Object, page, object: d.object, rect: d.rect, what: "the shape" }),
+            );
+        }
+        // **Placed pictures are annotations, not page content.** A paste puts
+        // sideways words down as one ([`ObjectClipboard::Image`]), and a box
+        // that did not see them could never delete the copy it had just made.
+        // They join the same inside/crossing rule as everything else, with
+        // their mark index carried in `kind` — never in `object`, which the
+        // page-object commands would misread.
+        if let Ok(pictures) = doc.session.placed_image_marks(page) {
+            out.extend(
+                pictures
+                    .into_iter()
+                    .filter(|m| touches(&m.rect))
+                    .map(|m| Selected {
+                        page,
+                        object: 0,
+                        kind: SelectedKind::PlacedPicture { index: m.index },
+                        rect: m.rect,
+                        what: "the placed picture",
+                    }),
             );
         }
         out
@@ -6629,7 +6685,7 @@ impl PagifyApp {
                 members.push(sel);
             }
             for item in found {
-                if !members.iter().any(|s| s.page == item.page && s.object == item.object) {
+                if !members.iter().any(|s| s.same_thing(&item)) {
                     members.push(item);
                 }
             }
@@ -6641,7 +6697,14 @@ impl PagifyApp {
         if found.len() <= 1 {
             if let Some(sel) = found.pop() {
                 self.say_info(format!("{} selected.", sel.what));
-                self.tab_mut().selection.selected = Some(sel);
+                // A placed picture has no page object for the one-thing paths
+                // to name, so even a box over one keeps it as a group member
+                // with its explicit kind. Every group action knows the kind.
+                if sel.placed_index().is_some() {
+                    self.tab_mut().selection.group = vec![sel];
+                } else {
+                    self.tab_mut().selection.selected = Some(sel);
+                }
             }
             return;
         }
@@ -6659,13 +6722,13 @@ impl PagifyApp {
         if let Some(sel) = self.tab_mut().selection.selected.take() {
             members.push(sel);
         }
-        match members.iter().position(|s| s.page == page && s.object == object) {
+        match members.iter().position(|s| s.kind == SelectedKind::Object && s.page == page && s.object == object) {
             Some(index) => {
                 members.remove(index);
                 self.say_info(format!("{what} removed from the selection."));
             }
             None => {
-                members.push(Selected { page, object, rect, what });
+                members.push(Selected { kind: SelectedKind::Object, page, object, rect, what });
                 self.say_info(format!("{what} added to the selection."));
             }
         }
@@ -6745,7 +6808,7 @@ impl PagifyApp {
                 } else {
                     (object, rect, "the words")
                 };
-                self.tab_mut().selection.selected = Some(Selected { page, object, rect, what });
+                self.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page, object, rect, what });
                 if let Some(index) = self.layer_index_for(page, object, rect) {
                     self.tab_mut().selection.picked_layer = Some(index);
                 }
@@ -6753,7 +6816,7 @@ impl PagifyApp {
                 true
             }
             Some((object, rect, what)) => {
-                self.tab_mut().selection.selected = Some(Selected { page, object, rect, what });
+                self.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page, object, rect, what });
                 if let Some(index) = self.layer_index_for(page, object, rect) {
                     self.tab_mut().selection.picked_layer = Some(index);
                 }
@@ -7165,15 +7228,31 @@ impl PagifyApp {
                 // one read of the page — one per page the group is on.
                 let by = pdf_core::document::Point { x: dx, y: dy };
                 let mut by_page: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+                let mut pictures: std::collections::BTreeMap<usize, Vec<(usize, pdf_core::document::Rect)>> =
+                    std::collections::BTreeMap::new();
                 for member in &members {
-                    by_page.entry(member.page).or_default().push(member.object);
+                    match member.kind {
+                        SelectedKind::Object => by_page.entry(member.page).or_default().push(member.object),
+                        SelectedKind::PlacedPicture { index } => {
+                            pictures.entry(member.page).or_default().push((index, member.rect));
+                        }
+                    }
                 }
-                let moved = self.run_group_command(
-                    by_page
-                        .into_iter()
-                        .map(|(page_index, objects)| pdf_core::command::Command::MoveObjects { page_index, objects, by })
-                        .collect(),
-                );
+                let mut commands: Vec<pdf_core::command::Command> = by_page
+                    .into_iter()
+                    .map(|(page_index, objects)| pdf_core::command::Command::MoveObjects { page_index, objects, by })
+                    .collect();
+                for (page_index, marks) in pictures {
+                    for (index, was) in marks {
+                        commands.push(pdf_core::command::Command::SetPlacedImageRect {
+                            page_index,
+                            index,
+                            rect: Self::shifted(was, (dx, dy)),
+                            was,
+                        });
+                    }
+                }
+                let moved = self.run_group_command(commands);
                 let moved_rects = moved.is_ok();
                 self.tab_mut().selection.group = members
                     .into_iter()
@@ -7211,21 +7290,42 @@ impl PagifyApp {
                 // One edit of each page, as for a group move: a `ScaleObject`
                 // per member rewrote the whole document per member.
                 let mut by_page: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+                let mut pictures: std::collections::BTreeMap<usize, Vec<(usize, pdf_core::document::Rect)>> =
+                    std::collections::BTreeMap::new();
                 for member in &members {
-                    by_page.entry(member.page).or_default().push(member.object);
+                    match member.kind {
+                        SelectedKind::Object => by_page.entry(member.page).or_default().push(member.object),
+                        SelectedKind::PlacedPicture { index } => {
+                            pictures.entry(member.page).or_default().push((index, member.rect));
+                        }
+                    }
                 }
-                let resized = self.run_group_command(
-                    by_page
-                        .into_iter()
-                        .map(|(page_index, objects)| pdf_core::command::Command::ScaleObjects {
+                let mut commands: Vec<pdf_core::command::Command> = by_page
+                    .into_iter()
+                    .map(|(page_index, objects)| pdf_core::command::Command::ScaleObjects {
+                        page_index,
+                        objects,
+                        anchor,
+                        sx,
+                        sy,
+                    })
+                    .collect();
+                for (page_index, marks) in pictures {
+                    for (index, was) in marks {
+                        commands.push(pdf_core::command::Command::SetPlacedImageRect {
                             page_index,
-                            objects,
-                            anchor,
-                            sx,
-                            sy,
-                        })
-                        .collect(),
-                );
+                            index,
+                            rect: pdf_core::document::Rect {
+                                left: ax + (was.left - ax) * sx,
+                                top: ay + (was.top - ay) * sy,
+                                right: ax + (was.right - ax) * sx,
+                                bottom: ay + (was.bottom - ay) * sy,
+                            },
+                            was,
+                        });
+                    }
+                }
+                let resized = self.run_group_command(commands);
                 let resized_rects = resized.is_ok();
                 self.tab_mut().selection.group = members
                     .into_iter()
@@ -7288,47 +7388,59 @@ impl PagifyApp {
         // a dense selection (see `Command::RemoveObjects`'s doc comment). A
         // group almost always lives on one page, but grouping here instead of
         // assuming it keeps a cross-page selection working too.
-        let mut by_page: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        //
+        // **Placed pictures go in the same batch.** They are annotations, not
+        // page objects, so `RemoveObjects` would either miss them or take the
+        // wrong page object. Removing the highest mark index first keeps the
+        // remaining indices valid, exactly as the page objects do.
+        let mut by_page: std::collections::BTreeMap<usize, (Vec<usize>, Vec<usize>)> =
+            std::collections::BTreeMap::new();
         for member in &members {
-            by_page.entry(member.page).or_default().push(member.object);
+            let (objects, marks) = by_page.entry(member.page).or_default();
+            match member.kind {
+                SelectedKind::Object => objects.push(member.object),
+                SelectedKind::PlacedPicture { index } => marks.push(index),
+            }
         }
 
-        let mut removed = 0;
-        let mut last_err = None;
-        let mut last_page = None;
-        for (page, mut objects) in by_page {
-            objects.sort_unstable_by(|a, b| b.cmp(a));
-            let count = objects.len();
-            let result = match &self.tab_mut().doc {
-                Some(doc) => doc
-                    .session
-                    .execute(pdf_core::command::Command::RemoveObjects {
-                        page_index: page,
-                        objects,
-                    })
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
-                None => Err("nothing open.".into()),
-            };
-            match result {
-                Ok(()) => {
-                    removed += count;
-                    last_page = Some(page);
+        let pages: Vec<usize> = by_page.keys().copied().collect();
+        let mut commands = Vec::new();
+        for (page, (mut objects, mut marks)) in by_page {
+            if !objects.is_empty() {
+                objects.sort_unstable_by(|a, b| b.cmp(a));
+                commands.push(pdf_core::command::Command::RemoveObjects { page_index: page, objects });
+            }
+            marks.sort_unstable_by(|a, b| b.cmp(a));
+            commands.extend(marks.into_iter().map(|index| pdf_core::command::Command::RemoveAnnotation {
+                page_index: page,
+                index,
+            }));
+        }
+        if commands.is_empty() {
+            return;
+        }
+        // One command, one undo — the same all-or-nothing group the paste uses.
+        let command = if commands.len() == 1 {
+            commands.remove(0)
+        } else {
+            pdf_core::command::Command::Batch { commands }
+        };
+        let done = match &self.tab_mut().doc {
+            Some(doc) => doc.session.execute(command).map(|_| ()).map_err(|e| e.to_string()),
+            None => Err("nothing open.".into()),
+        };
+        match done {
+            Ok(()) => {
+                if let Some(doc) = &mut self.tab_mut().doc {
+                    doc.rendered_is_stale();
                 }
-                Err(e) => last_err = Some(e),
+                self.forget_layers();
+                match pages.as_slice() {
+                    [page] => self.say_info(format!("{total} things removed from page {}.", page + 1)),
+                    _ => self.say_info(format!("{total} things removed from {} pages.", pages.len())),
+                }
             }
-        }
-        if removed > 0 {
-            if let Some(doc) = &mut self.tab_mut().doc {
-                doc.rendered_is_stale();
-            }
-        }
-        self.forget_layers();
-        match (last_err, last_page) {
-            (Some(e), _) if removed == 0 => self.say_error(e),
-            (Some(e), _) => self.say_error(format!("removed {removed} of {total} things; {e}")),
-            (None, Some(page)) => self.say_info(format!("{removed} things removed from page {}.", page + 1)),
-            (None, None) => {}
+            Err(e) => self.say_error(format!("nothing was removed; {e}")),
         }
     }
 
@@ -9339,13 +9451,20 @@ impl PagifyApp {
             // words. Where the page cannot be followed, pictures and shapes
             // that overlap are copied as one picture of the page over their
             // joint box, as before — see [`merge_overlapping`].
-            let (words, drawn): (Vec<Selected>, Vec<Selected>) =
+            let (words, rest): (Vec<Selected>, Vec<Selected>) =
                 members.into_iter().partition(Selected::is_text);
+            // Placed pictures are annotations, not page objects: lifting one
+            // would send its mark index to `lift_objects` as an object number.
+            // They are copied as pictures in their own right, whether or not
+            // the page's drawing can be followed.
+            let (placed, drawn): (Vec<Selected>, Vec<Selected>) =
+                rest.into_iter().partition(|s| s.placed_index().is_some());
             let lifted = if drawn.is_empty() { None } else { self.lift_members(page, &drawn) };
-            let members = match lifted {
+            let mut members = match lifted {
                 Some(_) => words,
                 None => merge_overlapping(words.into_iter().chain(drawn).collect()),
             };
+            members.extend(placed);
             // The drawing first, so the words pasted with it land on top of it.
             let mut items: Vec<(ObjectClipboard, f32, f32)> = lifted
                 .map(|lines| {
@@ -9523,6 +9642,22 @@ impl PagifyApp {
     /// [`Self::copy_object_selection`].
     fn content_for_selected(&self, sel: &Selected) -> Option<ObjectClipboard> {
         let page = sel.page;
+        // A placed picture already is pixels with a box; copying it as a
+        // picture of the page would only blur it and pick up its neighbours.
+        if let Some(index) = sel.placed_index() {
+            let mark = self
+                .tab()
+                .doc
+                .as_ref()
+                .and_then(|d| d.session.placed_image_marks(page).ok())
+                .and_then(|marks| marks.into_iter().find(|m| m.index == index))?;
+            return Some(ObjectClipboard::Image {
+                rgba: mark.rgba,
+                width: mark.width,
+                height: mark.height,
+                rect: mark.rect,
+            });
+        }
         let run = if sel.is_text() {
             Some(
                 self.tab()
@@ -9578,7 +9713,7 @@ impl PagifyApp {
         };
         // The paper round a drawing of shapes alone is the page's; a picture keeps its own.
         let what = if members.iter().all(|s| s.what == "the shape") { "the shape" } else { "the picture" };
-        let picture = self.content_for_selected(&Selected { page, object: members[0].object, rect: lifted.rect, what })?;
+        let picture = self.content_for_selected(&Selected { kind: SelectedKind::Object, page, object: members[0].object, rect: lifted.rect, what })?;
         self.recording_state.session_log.record(
             "lift",
             &format!("selected={} objects={} bytes={} ms={ms}", objects.len(), lifted.objects, lifted.pdf.len()),
@@ -13082,7 +13217,7 @@ impl PagifyApp {
         let mut selected: Vec<Selected> = objects
             .iter()
             .filter_map(|object| {
-                pb.runs.get(object).map(|r| Selected { page, object: *object, rect: r.rect, what: "the words" })
+                pb.runs.get(object).map(|r| Selected { kind: SelectedKind::Object, page, object: *object, rect: r.rect, what: "the words" })
             })
             .collect();
         if selected.len() < 2 {
@@ -18753,6 +18888,7 @@ struct Keys {
     zoom_out: bool,
     delete: bool,
     copy: bool,
+    cut: bool,
     paste: bool,
     paste_in_place: bool,
     find_next: bool,

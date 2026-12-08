@@ -210,7 +210,7 @@ fn a_page_picture_shows_its_angle_and_turns_to_a_typed_one() {
     let quarter_turns = app.tab().doc.as_ref().expect("open").session.page_rotation(0).expect("rotation");
     let shown = shown_angle(image.matrix, quarter_turns);
     app.tab_mut().selection.selected =
-        Some(Selected { page: 0, object: image.object, rect: image.rect, what: "the picture" });
+        Some(Selected { kind: SelectedKind::Object, page: 0, object: image.object, rect: image.rect, what: "the picture" });
 
     match app.rotation_subject() {
         Some(Turnable::PagePicture { angle, .. }) => {
@@ -278,7 +278,7 @@ fn the_angle_of_a_page_picture_is_read_once_per_state_of_the_page() {
         .expect("images")
         .remove(0);
     app.tab_mut().selection.selected =
-        Some(Selected { page: 0, object: image.object, rect: image.rect, what: "the picture" });
+        Some(Selected { kind: SelectedKind::Object, page: 0, object: image.object, rect: image.rect, what: "the picture" });
 
     crate::tests_support::images_reads_reset();
     for frame in 0..3 {
@@ -311,7 +311,7 @@ fn words_and_shapes_get_no_rotation_section() {
     let pictures = app.tab().doc.as_ref().expect("open").session.images_on(0).expect("images");
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
     assert!(app.rotation_subject().is_none(), "a group was offered rotation: {:?}", app.rotation_subject());
 
@@ -336,7 +336,7 @@ fn words_and_shapes_get_no_rotation_section() {
         .text_runs(0)
         .expect("runs")
         .remove(0);
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: run.object, rect: run.rect, what: "the word" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the word" });
     assert!(app.rotation_subject().is_none(), "words were offered rotation: {:?}", app.rotation_subject());
 }
 

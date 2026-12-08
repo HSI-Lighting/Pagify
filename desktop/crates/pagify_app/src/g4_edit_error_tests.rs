@@ -375,7 +375,7 @@ fn words_picked_in_edit_object() -> (Harness<'static, PagifyApp>, pdf_core::docu
         .find(|r| r.text.trim().chars().count() > 4)
         .expect("a run with words in it");
     h.state_mut().tab_mut().selection.selected =
-        Some(Selected { page: 0, object: run.object, rect: run.rect, what: "the words" });
+        Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the words" });
     (h, run)
 }
 

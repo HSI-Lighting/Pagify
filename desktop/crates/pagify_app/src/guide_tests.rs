@@ -15,7 +15,7 @@ fn two_objects(app: &mut PagifyApp) -> (Selected, pdf_core::document::Rect) {
         .collect();
     let a = things[0];
     let b = things.iter().find(|o| (o.rect.left - a.rect.left).abs() > 40.0).expect("a second object elsewhere");
-    let sel = Selected { page: 0, object: a.object, rect: a.rect, what: "the shape" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: a.object, rect: a.rect, what: "the shape" };
     (sel, b.rect)
 }
 

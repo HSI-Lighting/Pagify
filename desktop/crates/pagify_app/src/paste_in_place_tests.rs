@@ -114,7 +114,7 @@ fn a_lifted_object_pastes_in_place() {
     let mut app = PagifyApp::new(Some(&fixture("pictures.pdf")));
     let picture = app.tab().doc.as_ref().unwrap().session.images_on(0).unwrap().remove(0);
     let source = picture.rect;
-    let sel = Selected { page: 0, object: picture.object, rect: source, what: "the picture" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: picture.object, rect: source, what: "the picture" };
     assert!(app.copy_page_object(&sel), "the drawing was not copied");
     assert!(matches!(app.clipboard_state.object_clipboard, Some(ObjectClipboard::Lifted { .. })), "not copied as lines");
 
@@ -159,7 +159,7 @@ fn a_picture_pastes_in_place() {
 fn words_paste_in_place() {
     let mut app = PagifyApp::new(Some(&fixture("two-column.pdf")));
     let run = app.tab().doc.as_ref().unwrap().session.text_runs(0).unwrap().into_iter().next().expect("words");
-    let sel = Selected { page: 0, object: run.object, rect: run.rect, what: "the words" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the words" };
     assert!(app.copy_page_object(&sel), "the words were not copied");
     let before: Vec<usize> = app.tab().doc.as_ref().unwrap().session.text_runs(0).unwrap().iter().map(|r| r.object).collect();
 

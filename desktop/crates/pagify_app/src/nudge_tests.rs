@@ -26,7 +26,7 @@ fn with_a_picture_picked() -> (Harness<'static, PagifyApp>, Selected) {
     let mut h = harness("pictures.pdf");
     h.state_mut().submit("editobject");
     let picture = h.state().tab().doc.as_ref().unwrap().session.images_on(0).expect("images")[0].clone();
-    let sel = Selected { page: 0, object: picture.object, rect: picture.rect, what: "the picture" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: picture.object, rect: picture.rect, what: "the picture" };
     h.state_mut().tab_mut().selection.selected = Some(sel.clone());
     h.run_steps(2);
     (h, sel)
@@ -169,14 +169,14 @@ fn with_something_picked_the_arrows_do_not_turn_the_page_and_with_nothing_they_d
 
     // Something picked (what it is does not matter to where the arrows go): neither arrow turns it.
     let rect = pdf_core::document::Rect { left: 10.0, top: 10.0, right: 50.0, bottom: 50.0 };
-    h.state_mut().tab_mut().selection.selected = Some(Selected { page: 1, object: 0, rect, what: "the shape" });
+    h.state_mut().tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 1, object: 0, rect, what: "the shape" });
     arrow(&mut h, egui::Key::ArrowLeft, false);
     h.run_steps(1);
     assert_eq!(h.state().tab().view_state.page, 1, "the left arrow turned the page instead of moving the selection");
     assert!(h.state().tab().selection.nudge_at.is_some(), "and it did not move the selection either");
     h.run_steps(4);
     // (Landing a move of something that is not there drops the selection; pick it again.)
-    h.state_mut().tab_mut().selection.selected = Some(Selected { page: 1, object: 0, rect, what: "the shape" });
+    h.state_mut().tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 1, object: 0, rect, what: "the shape" });
     arrow(&mut h, egui::Key::ArrowRight, false);
     h.run_steps(1);
     assert_eq!(h.state().tab().view_state.page, 1, "the right arrow turned the page instead of moving the selection");
@@ -189,7 +189,7 @@ fn a_group_is_moved_by_the_arrows_too() {
     let pictures = h.state().tab().doc.as_ref().unwrap().session.images_on(0).expect("images");
     h.state_mut().tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
     h.run_steps(2);
     let step = PagifyApp::NUDGE_PX / h.state().nudge_scale();
@@ -233,7 +233,7 @@ fn a_held_move_is_not_pulled_off_its_axis_by_a_line_on_the_other() {
     // Its top 3 pt under the page's top edge, which is a line within the snap.
     let height = a.rect.bottom - a.rect.top;
     let rect = pdf_core::document::Rect { top: 3.0, bottom: 3.0 + height, ..a.rect };
-    let sel = Selected { page: 0, object: a.object, rect, what: "the shape" };
+    let sel = Selected { kind: SelectedKind::Object, page: 0, object: a.object, rect, what: "the shape" };
     app.tab_mut().selection.selected = Some(sel.clone());
     let across = || Some(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (40.0, 0.0) });
 

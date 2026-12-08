@@ -5499,9 +5499,9 @@ fn a_group_move_that_one_member_refuses_moves_none_of_them() {
     let runs = h.state_mut().tab_mut().doc.as_ref().expect("open").session.text_runs(0).expect("runs");
     let (good, other) = (runs[0].clone(), runs[1].clone());
     h.state_mut().tab_mut().selection.group = vec![
-        Selected { page: 0, object: good.object, rect: good.rect, what: "the text" },
-        Selected { page: 0, object: other.object, rect: other.rect, what: "the text" },
-        Selected { page: 0, object: 999_999, rect: other.rect, what: "the text" },
+        Selected { kind: SelectedKind::Object, page: 0, object: good.object, rect: good.rect, what: "the text" },
+        Selected { kind: SelectedKind::Object, page: 0, object: other.object, rect: other.rect, what: "the text" },
+        Selected { kind: SelectedKind::Object, page: 0, object: 999_999, rect: other.rect, what: "the text" },
     ];
     h.state_mut().finish_group_grab(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (40.0, 0.0) }, 1.0);
 

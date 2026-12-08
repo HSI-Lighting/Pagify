@@ -106,7 +106,7 @@ fn a_pasted_group_is_taken_back_by_one_undo() {
     assert_eq!(pictures.len(), 2);
     app.tab_mut().selection.group = pictures
         .iter()
-        .map(|p| Selected { page: 0, object: p.object, rect: p.rect, what: "the picture" })
+        .map(|p| Selected { kind: SelectedKind::Object, page: 0, object: p.object, rect: p.rect, what: "the picture" })
         .collect();
     assert!(app.copy_object_selection());
     let before = drawings(&app);
@@ -123,7 +123,7 @@ fn a_pasted_group_is_taken_back_by_one_undo() {
 }
 
 fn piece(what: &'static str, left: f32, top: f32, right: f32, bottom: f32) -> Selected {
-    Selected { page: 0, object: 0, rect: pdf_core::document::Rect { left, top, right, bottom }, what }
+    Selected { kind: SelectedKind::Object, page: 0, object: 0, rect: pdf_core::document::Rect { left, top, right, bottom }, what }
 }
 
 /// Pieces that overlap, or all but touch, are one drawing; a piece far from the
@@ -223,7 +223,7 @@ fn a_paste_undone_is_gone_from_the_screen_even_when_part_of_its_undo_fails() {
 fn a_word_with_no_size_is_copied_as_a_picture_of_itself() {
     let Some(mut app) = vivo() else { return };
     let run = app.tab().doc.as_ref().unwrap().session.text_runs(0).unwrap().into_iter().find(|r| !(r.size > 0.0)).expect("VIVO's sideways label");
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: run.object, rect: run.rect, what: "the words" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the words" });
     assert!(app.copy_object_selection());
     assert!(
         matches!(app.clipboard_state.object_clipboard, Some(ObjectClipboard::Image { .. })),
@@ -487,7 +487,7 @@ fn a_copy_that_cannot_be_lifted_still_pastes_as_a_picture_and_says_so() {
         &[image],
     );
     let picture = app.tab().doc.as_ref().expect("open").session.images_on(0).expect("images").remove(0);
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: picture.object, rect: picture.rect, what: "the picture" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: picture.object, rect: picture.rect, what: "the picture" });
     assert!(app.copy_object_selection());
     assert!(matches!(app.clipboard_state.object_clipboard, Some(ObjectClipboard::Image { .. })), "{}", said(&app));
     assert!(said(&app).contains("picture copied"), "{}", said(&app));
@@ -622,7 +622,7 @@ fn words_copied_from_a_font_with_no_cmap_paste_as_letters_not_boxes() {
     let face = app.registered_face_of_object(0, run.object).expect("the run's own font");
     assert_eq!(boxes(&face, "Anodized Aluminium coating"), Vec::<char>::new(), "the run's font shapes these letters to boxes");
 
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: run.object, rect: run.rect, what: "the words" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the words" });
     assert!(app.copy_object_selection());
     let Some(ObjectClipboard::Text { face: Some(copied), .. }) = app.clipboard_state.object_clipboard.clone() else {
         panic!("not copied as words in a face of their own")
@@ -744,7 +744,7 @@ fn a_line_end_hyphen_is_copied_and_pasted_as_a_hyphen() {
         .into_iter()
         .find(|r| r.text.trim() == "\u{2}" && r.size > 0.0)
         .expect("VIVO's hyphen at the end of a line");
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: run.object, rect: run.rect, what: "the words" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the words" });
     assert!(app.copy_object_selection());
     let Some(ObjectClipboard::Text { lines, face: Some(face), .. }) = app.clipboard_state.object_clipboard.clone() else {
         panic!("not copied as words in a face of their own")
@@ -889,7 +889,7 @@ fn letters_picked_together_are_copied_as_text() {
     let mut h = page_of_letters(b"BT /F1 24 Tf 100 700 Td (A) Tj ET BT /F1 24 Tf 160 700 Td (B) Tj ET");
     let letters = text_of(&h);
     assert_eq!(letters.len(), 2, "setup: {letters:?}");
-    let group: Vec<Selected> = letters.iter().map(|(object, _, rect)| Selected { page: 0, object: *object, rect: *rect, what: "the letter" }).collect();
+    let group: Vec<Selected> = letters.iter().map(|(object, _, rect)| Selected { kind: SelectedKind::Object, page: 0, object: *object, rect: *rect, what: "the letter" }).collect();
     h.state_mut().tab_mut().selection.group = group;
 
     h.event(egui::Event::Copy);
@@ -923,8 +923,8 @@ fn a_letter_picked_with_a_picture_does_not_stop_the_picture_being_lifted() {
     let picture = session.images_on(0).expect("images").remove(0);
     let letter = session.text_runs(0).expect("runs").into_iter().find(|r| r.text.trim() == "Q").expect("the letter");
     let group = vec![
-        Selected { page: 0, object: letter.object, rect: letter.rect, what: "the letter" },
-        Selected { page: 0, object: picture.object, rect: picture.rect, what: "the picture" },
+        Selected { kind: SelectedKind::Object, page: 0, object: letter.object, rect: letter.rect, what: "the letter" },
+        Selected { kind: SelectedKind::Object, page: 0, object: picture.object, rect: picture.rect, what: "the picture" },
     ];
     h.state_mut().tab_mut().selection.group = group;
     h.event(egui::Event::Copy);
@@ -989,7 +989,7 @@ fn touching_letters_picked_together_are_all_copied() {
     // Boxes made to overlap, as the letters of a word do.
     let group: Vec<Selected> = letters
         .iter()
-        .map(|(object, _, rect)| Selected {
+        .map(|(object, _, rect)| Selected { kind: SelectedKind::Object,
             page: 0,
             object: *object,
             rect: pdf_core::document::Rect { right: rect.right + 3.0, ..*rect },
@@ -1014,7 +1014,7 @@ fn touching_letters_picked_together_are_all_copied() {
 fn a_sideways_letter_is_a_picture_with_its_paper_cleared() {
     let Some(mut app) = vivo() else { return };
     let run = app.tab().doc.as_ref().unwrap().session.text_runs(0).unwrap().into_iter().find(|r| !(r.size > 0.0)).expect("VIVO's sideways label");
-    app.tab_mut().selection.selected = Some(Selected { page: 0, object: run.object, rect: run.rect, what: "the letter" });
+    app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the letter" });
     assert!(app.copy_object_selection());
     let Some(ObjectClipboard::Image { rgba, .. }) = &app.clipboard_state.object_clipboard else { panic!("not a picture") };
     assert_eq!(rgba[3], 0, "the paper round the letter was left white (alpha {})", rgba[3]);
@@ -1088,7 +1088,7 @@ fn bringing_a_layer_to_the_front_is_undone_and_the_move_before_it_still_undoes_r
 
     // The two squares moved together …
     app.tab_mut().selection.group = (1..3)
-        .map(|object| Selected { page: 0, object, rect: start[object].1, what: "the shape" })
+        .map(|object| Selected { kind: SelectedKind::Object, page: 0, object, rect: start[object].1, what: "the shape" })
         .collect();
     app.finish_group_grab(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (10.0, 20.0) }, 1.0);
     let moved = top(&app);
@@ -1102,4 +1102,158 @@ fn bringing_a_layer_to_the_front_is_undone_and_the_move_before_it_still_undoes_r
     app.submit("undo");
     assert_eq!(top(&app), start, "the move should be undone, the squares back where they were: {}", said(&app));
     assert!(started.elapsed().as_millis() < 1000, "the undo took {} ms", started.elapsed().as_millis());
+}
+
+// ---- placed pictures in a box (Task 18) ----
+//
+// A paste can put sideways words down as an Image annotation. A box over the
+// pasted copy did not see it, so Delete left it behind. These tests use a group
+// with a real placed picture, a label and a shape.
+
+fn add_placed_picture(app: &mut PagifyApp, rect: pdf_core::document::Rect) {
+    let annotation = pdf_core::document::Annotation::Image {
+        rect,
+        rgba: [255u8, 0, 0, 255].repeat(40 * 40),
+        width: 40,
+        height: 40,
+    };
+    app.tab_mut()
+        .doc
+        .as_mut()
+        .expect("open")
+        .session
+        .execute(pdf_core::command::Command::AddAnnotation { page_index: 0, annotation })
+        .expect("the placed picture");
+}
+
+fn group_with_a_placed_picture() -> PagifyApp {
+    let mut app = opened(
+        "group-with-placed.pdf",
+        b"BT /F1 12 Tf 72 700 Td (Label) Tj ET 1 0 0 rg 72 600 50 50 re f",
+        "",
+        &[],
+    );
+    add_placed_picture(&mut app, pdf_core::document::Rect { left: 450.0, top: 300.0, right: 490.0, bottom: 340.0 });
+    app.select_group_in(0, AppPoint { x: 60.0, y: 60.0 }, AppPoint { x: 510.0, y: 360.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 3, "the box should take the label, the shape and the placed picture");
+    app
+}
+
+fn centre_in(rect: pdf_core::document::Rect, area: pdf_core::document::Rect) -> bool {
+    let (x, y) = ((rect.left + rect.right) / 2.0, (rect.top + rect.bottom) / 2.0);
+    x >= area.left && x <= area.right && y >= area.top && y <= area.bottom
+}
+
+/// **The report's third screenshot, now removable.** A pasted group with a
+/// placed picture is boxed and deleted: no runs, page objects or placed
+/// pictures of the paste are left, and one undo brings all three back.
+#[test]
+fn a_box_deletes_a_pasted_group_that_holds_a_placed_picture() {
+    let mut app = group_with_a_placed_picture();
+    let runs_before = text_runs(&app).len();
+    let drawn_before = drawings(&app);
+    let placed_before = placed(&app);
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = &app.clipboard_state.object_clipboard else { panic!("not a group") };
+    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Image { .. })), "the placed picture was not copied");
+
+    let bounds = app.group_bounds(0).expect("bounds");
+    let source = app.clipboard_state.paste_source.expect("source");
+    app.paste_object_selection();
+    app.place_paste_ghost(0, AppPoint { x: 300.0, y: 500.0 });
+    let (dx, dy) = (300.0 - source.at.x, 500.0 - source.at.y);
+    let pasted = pdf_core::document::Rect {
+        left: bounds.left + dx as f32,
+        top: bounds.top + dy as f32,
+        right: bounds.right + dx as f32,
+        bottom: bounds.bottom + dy as f32,
+    };
+
+    app.select_group_in(
+        0,
+        AppPoint { x: pasted.left as f64 - 2.0, y: pasted.top as f64 - 2.0 },
+        AppPoint { x: pasted.right as f64 + 2.0, y: pasted.bottom as f64 + 2.0 },
+        false,
+    );
+    assert!(app.tab().selection.group.len() >= 3, "the box should take the pasted words, shape and picture");
+    assert!(
+        app.tab().selection.group.iter().any(|s| s.placed_index().is_some()),
+        "the placed picture is not in the box"
+    );
+    app.delete_selection();
+
+    assert_eq!(text_runs(&app).len(), runs_before, "some pasted words were left: {}", said(&app));
+    assert_eq!(drawings(&app), drawn_before, "a pasted page object was left: {}", said(&app));
+    assert_eq!(placed(&app), placed_before, "a pasted picture was left: {}", said(&app));
+    assert!(text_runs(&app).iter().all(|r| !centre_in(r.rect, pasted)), "pasted words remain in the box");
+    assert!(shapes(&app).iter().all(|d| !centre_in(d.rect, pasted)), "a pasted shape remains in the box");
+    assert!(
+        app.tab().doc.as_ref().unwrap().session.placed_image_marks(0).unwrap()
+            .iter().all(|m| !centre_in(m.rect, pasted)),
+        "a pasted placed picture remains in the box"
+    );
+
+    app.submit("undo");
+    assert!(text_runs(&app).len() > runs_before, "one undo did not bring the words back: {}", said(&app));
+    assert_eq!(drawings(&app), drawn_before + 1, "one undo did not bring the shape back: {}", said(&app));
+    assert_eq!(placed(&app), placed_before + 1, "one undo did not bring the placed picture back: {}", said(&app));
+}
+
+/// A group move carries its placed pictures by the same amount, and one undo
+/// puts the page objects and the picture back together.
+#[test]
+fn moving_a_group_moves_its_placed_picture_by_the_same_amount() {
+    let mut app = group_with_a_placed_picture();
+    let before_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    let before_picture = app.tab().doc.as_ref().unwrap().session.placed_image_marks(0).unwrap().remove(0).rect;
+
+    app.finish_group_grab(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (10.0, 20.0) }, 1.0);
+
+    let after_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    let after_picture = app.tab().doc.as_ref().unwrap().session.placed_image_marks(0).unwrap().remove(0).rect;
+    assert!(within(after_shape.left, before_shape.left + 10.0) && within(after_shape.top, before_shape.top + 20.0), "the shape did not move: {after_shape:?}");
+    assert!(within(after_picture.left, before_picture.left + 10.0) && within(after_picture.top, before_picture.top + 20.0), "the picture did not move: {after_picture:?}");
+
+    app.submit("undo");
+    let undone_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    let undone_picture = app.tab().doc.as_ref().unwrap().session.placed_image_marks(0).unwrap().remove(0).rect;
+    assert!(rect_within(undone_shape, before_shape), "the shape did not come back: {undone_shape:?}");
+    assert!(rect_within(undone_picture, before_picture), "the picture did not come back: {undone_picture:?}");
+}
+
+/// The arrow keys fill the same group drag and land through the same
+/// `finish_group_grab`; this is the path `settle_nudge` takes after them.
+#[test]
+fn arrow_keys_move_a_group_placed_picture_by_the_same_amount() {
+    let mut app = group_with_a_placed_picture();
+    let before_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    let before_picture = app.tab().doc.as_ref().unwrap().session.placed_image_marks(0).unwrap().remove(0).rect;
+
+    app.tab_mut().selection.group_grab = Some(Grab { handle: None, from: AppPoint { x: 0.0, y: 0.0 }, by: (0.0, 15.0) });
+    app.tab_mut().selection.nudge_at = Some(0.0);
+    app.settle_nudge(&egui::Context::default(), true);
+
+    let nudged_shape = shapes(&app).into_iter().next().expect("shape").rect;
+    let nudged_picture = app.tab().doc.as_ref().unwrap().session.placed_image_marks(0).unwrap().remove(0).rect;
+    assert!(within(nudged_shape.top, before_shape.top + 15.0), "the arrow-key move did not carry the shape: {nudged_shape:?}");
+    assert!(within(nudged_picture.top, before_picture.top + 15.0), "the arrow-key move did not carry the picture: {nudged_picture:?}");
+}
+/// Cut is copy-then-delete, and therefore removes a placed picture with the
+/// rest of the group. One undo puts back every member.
+#[test]
+fn cutting_a_group_with_a_placed_picture_removes_it_and_one_undo_restores_it() {
+    let mut h = crate::ui_tests::harness_from(group_with_a_placed_picture());
+    h.input_mut().events.push(egui::Event::Cut);
+    h.run_steps(2);
+    let app = h.state();
+    assert!(text_runs(app).is_empty(), "the cut left words behind: {}", said(app));
+    assert_eq!(drawings(app), 0, "the cut left a page object behind: {}", said(app));
+    assert_eq!(placed(app), 0, "the cut left the placed picture behind: {}", said(app));
+
+    h.state_mut().submit("undo");
+    h.run_steps(2);
+    let app = h.state();
+    assert_eq!(text_runs(app).len(), 1, "one undo did not bring the words back: {}", said(app));
+    assert_eq!(drawings(app), 1, "one undo did not bring the shape back: {}", said(app));
+    assert_eq!(placed(app), 1, "one undo did not bring the placed picture back: {}", said(app));
 }
