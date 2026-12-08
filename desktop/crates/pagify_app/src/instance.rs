@@ -50,7 +50,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -188,6 +188,152 @@ fn unescape(text: &str) -> Option<String> {
     Some(out)
 }
 
+// -- the launch and the running instance, talking back -----------------------
+
+const ANSWER_HEADER: &str = "pagify-answer";
+const RESULT_HEADER: &str = "pagify-result";
+
+/// **The window the running instance chose** — written beside the request once
+/// it is claimed, so the launch (which holds the foreground right) can raise
+/// that very window, minimised or behind another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Answer {
+    /// Zero when the window's handle is not known yet.
+    pub hwnd: usize,
+}
+
+impl Answer {
+    pub(crate) fn encode(&self) -> String {
+        format!("{ANSWER_HEADER} {PROTOCOL}\nhwnd {}\n{END}\n", self.hwnd)
+    }
+
+    pub(crate) fn decode(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        if lines.next()?.strip_prefix(ANSWER_HEADER)?.trim().parse::<u32>().ok()? != PROTOCOL {
+            return None;
+        }
+        let mut hwnd = None;
+        let mut ended = false;
+        for line in lines {
+            if ended {
+                return None;
+            }
+            if line == END {
+                ended = true;
+            } else if let Some(v) = line.strip_prefix("hwnd ") {
+                hwnd = Some(v.trim().parse::<usize>().ok()?);
+            } else {
+                return None;
+            }
+        }
+        ended.then_some(Answer { hwnd: hwnd? })
+    }
+}
+
+/// What the launch saw when it tried to raise the answered window — written
+/// back beside the request for the running instance to put in its session log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaunchResult {
+    pub hwnd: usize,
+    /// Whether `IsIconic` said the window was minimised before it was touched.
+    pub minimised: bool,
+    /// What `ShowWindow(SW_RESTORE)` returned; zero when it was not called.
+    pub show_window: i32,
+    /// What `SetForegroundWindow` returned.
+    pub foreground: i32,
+}
+
+impl LaunchResult {
+    pub(crate) fn encode(&self) -> String {
+        format!(
+            "{RESULT_HEADER} {PROTOCOL}\nhwnd {}\nminimised {}\nshow_window {}\nforeground {}\n{END}\n",
+            self.hwnd,
+            self.minimised as u8,
+            self.show_window,
+            self.foreground
+        )
+    }
+
+    pub(crate) fn decode(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        if lines.next()?.strip_prefix(RESULT_HEADER)?.trim().parse::<u32>().ok()? != PROTOCOL {
+            return None;
+        }
+        let (mut hwnd, mut minimised, mut show_window, mut foreground) = (None, None, None, None);
+        let mut ended = false;
+        for line in lines {
+            if ended {
+                return None;
+            }
+            if line == END {
+                ended = true;
+            } else if let Some(v) = line.strip_prefix("hwnd ") {
+                hwnd = Some(v.trim().parse::<usize>().ok()?);
+            } else if let Some(v) = line.strip_prefix("minimised ") {
+                minimised = Some(match v.trim() {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                });
+            } else if let Some(v) = line.strip_prefix("show_window ") {
+                show_window = Some(v.trim().parse::<i32>().ok()?);
+            } else if let Some(v) = line.strip_prefix("foreground ") {
+                foreground = Some(v.trim().parse::<i32>().ok()?);
+            } else {
+                return None;
+            }
+        }
+        ended.then_some(LaunchResult {
+            hwnd: hwnd?,
+            minimised: minimised?,
+            show_window: show_window?,
+            foreground: foreground?,
+        })
+    }
+}
+
+/// A file beside `request`, written whole and then renamed into place so a
+/// reader never sees half of one — the same rule the request itself follows.
+fn write_beside(request: &Path, extension: &str, text: &str) -> io::Result<()> {
+    let target = request.with_extension(extension);
+    let partial = request.with_extension(format!("{extension}.tmp"));
+    pagify_shell::state::write_own(&partial, text.as_bytes())?;
+    fs::rename(&partial, &target)
+}
+
+/// Tell the launch which window was chosen. Best effort: a launch that does not
+/// get it exits as it did before there was an answer.
+pub(crate) fn write_answer(request: &Path, hwnd: usize) {
+    let _ = write_beside(request, "answer", &Answer { hwnd }.encode());
+}
+
+/// The results a launch left beside answered requests since this was last asked.
+fn take_results_in(inbox: &Path) -> Vec<LaunchResult> {
+    let Ok(entries) = fs::read_dir(inbox) else { return Vec::new() };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "result"))
+        .collect();
+    paths.sort();
+    let mut results = Vec::new();
+    for path in paths {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        if let Some(result) = LaunchResult::decode(&text) {
+            let _ = fs::remove_file(&path);
+            results.push(result);
+        }
+    }
+    results
+}
+
+fn has_result(inbox: &Path) -> bool {
+    fs::read_dir(inbox).is_ok_and(|entries| entries.flatten().any(|e| {
+        e.path().extension().is_some_and(|extension| extension == "result")
+    }))
+}
+
+
 // -- the lock ---------------------------------------------------------------
 
 pub enum Lock {
@@ -286,17 +432,76 @@ fn write_request(inbox: &Path, request: &Request) -> io::Result<PathBuf> {
 }
 
 /// Hand `request` to the running instance and wait up to `wait` for it to say
-/// it has it — by claiming the file, see [`claim_all`].
+/// it has it — by claiming the file, see [`claim_all`]. Once it is taken, wait
+/// for the answer the running instance writes beside it (still inside `wait`),
+/// and raise that window: **the launch holds Explorer's foreground right**, so
+/// it is the launch that can do it, not a window that is minimised or behind.
 pub fn forward(inbox: &Path, request: &Request, wait: Duration) -> Forwarded {
+    forward_with(inbox, request, wait, raise_window)
+}
+
+/// [`forward`] with the one part a test cannot do: `raise` is what actually
+/// touches the window, and a test hands in a stand-in so no real window is
+/// raised.
+fn forward_with(inbox: &Path, request: &Request, wait: Duration, raise: impl Fn(usize) -> LaunchResult) -> Forwarded {
     let Ok(sent) = write_request(inbox, request) else { return Forwarded::Unanswered };
     let deadline = Instant::now() + wait;
+    let mut delivered = false;
     while Instant::now() < deadline {
         if is_gone(&sent) {
-            return Forwarded::Delivered;
+            delivered = true;
+            break;
         }
         std::thread::sleep(LOOK_EVERY);
     }
-    withdraw(&sent)
+    if !delivered {
+        return withdraw(&sent);
+    }
+    if let Some(answer) = wait_for_answer(&sent, deadline) {
+        if answer.hwnd != 0 {
+            let result = raise(answer.hwnd);
+            let _ = write_beside(&sent, "result", &result.encode());
+        }
+    }
+    Forwarded::Delivered
+}
+
+/// The answer the running instance wrote beside the request, if it arrives
+/// before `deadline`. Read once and removed, so it is not answered twice.
+fn wait_for_answer(request: &Path, deadline: Instant) -> Option<Answer> {
+    let path = request.with_extension("answer");
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(&path) {
+            let _ = fs::remove_file(&path);
+            return Answer::decode(&text);
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+    None
+}
+
+/// `ShowWindow(SW_RESTORE)` if it is minimised, then `SetForegroundWindow` —
+/// on the window the running instance named. What both calls returned is
+/// written back for the running instance's session log.
+#[cfg(windows)]
+fn raise_window(hwnd: usize) -> LaunchResult {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, command: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    const SW_RESTORE: i32 = 9;
+    let hwnd = hwnd as isize;
+    let minimised = unsafe { IsIconic(hwnd) } != 0;
+    let show_window = if minimised { unsafe { ShowWindow(hwnd, SW_RESTORE) } } else { 0 };
+    let foreground = unsafe { SetForegroundWindow(hwnd) };
+    LaunchResult { hwnd: hwnd as usize, minimised, show_window, foreground }
+}
+
+#[cfg(not(windows))]
+fn raise_window(hwnd: usize) -> LaunchResult {
+    LaunchResult { hwnd, minimised: false, show_window: 0, foreground: 0 }
 }
 
 fn is_gone(path: &Path) -> bool {
@@ -370,6 +575,15 @@ fn has_request(inbox: &Path) -> bool {
     fs::read_dir(inbox).is_ok_and(|entries| entries.flatten().any(|e| is_request(&e.path())))
 }
 
+/// A request claimed out of the inbox, with the file it was claimed from — the
+/// launch of that request is waiting for an answer written beside it.
+pub(crate) struct Claimed {
+    /// The request's own path (`….req`), now gone; this is where the answer and
+    /// the launch's result are written.
+    pub path: PathBuf,
+    pub request: Request,
+}
+
 /// Take every request in the inbox, oldest first.
 ///
 /// **Claiming is the answer.** The file is renamed out of the inbox before it
@@ -379,7 +593,7 @@ fn has_request(inbox: &Path) -> bool {
 /// What is not a request is left alone — a `.tmp` is somebody still writing —
 /// except that anything that has sat for [`STALE_AFTER`] is cleared, since by
 /// then nobody is writing it or waiting for it.
-fn claim_all(inbox: &Path) -> Vec<Request> {
+fn claim_all(inbox: &Path) -> Vec<Claimed> {
     let mut found: Vec<PathBuf> = match fs::read_dir(inbox) {
         Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
         Err(_) => return Vec::new(),
@@ -410,12 +624,12 @@ fn claim_all(inbox: &Path) -> Vec<Request> {
                 continue;
             }
         };
-        let claimed = path.with_extension("taken");
-        if fs::rename(&path, &claimed).is_err() {
+        let set_aside = path.with_extension("taken");
+        if fs::rename(&path, &set_aside).is_err() {
             continue;
         }
-        let _ = fs::remove_file(&claimed);
-        taken.push(request);
+        let _ = fs::remove_file(&set_aside);
+        taken.push(Claimed { path, request });
     }
     taken
 }
@@ -466,7 +680,7 @@ impl Handover {
         let inbox = primary.inbox.clone();
         let _ = std::thread::Builder::new().name("pagify-inbox".into()).spawn(move || loop {
             std::thread::sleep(every);
-            if has_request(&inbox) {
+            if has_request(&inbox) || has_result(&inbox) {
                 flag.store(true, Ordering::Release);
                 // Also what gets a minimised window to run a frame.
                 ctx.request_repaint();
@@ -481,7 +695,7 @@ impl Handover {
     }
 
     /// Everything handed over since this was last asked.
-    pub(crate) fn take(&self) -> Vec<Request> {
+    pub(crate) fn take(&self) -> Vec<Claimed> {
         let Some(inbox) = &self.inbox else { return Vec::new() };
         // Cleared **before** looking, so a request written while this runs sets
         // it again and is found on the next frame rather than lost.
@@ -489,6 +703,24 @@ impl Handover {
             return Vec::new();
         }
         claim_all(inbox)
+    }
+
+    /// What launches said happened when they raised the answered windows, for
+    /// the session log. Taken once each; the files are removed.
+    pub(crate) fn take_results(&self) -> Vec<LaunchResult> {
+        self.inbox.as_deref().map(take_results_in).unwrap_or_default()
+    }
+
+    /// A hand-over pointing at `inbox` but not answering it — for the tests
+    /// that drive the hub and the session log without a running program.
+    #[cfg(test)]
+    pub(crate) fn answering(inbox: PathBuf) -> Self {
+        Handover {
+            inbox: Some(inbox),
+            waiting: Arc::new(AtomicBool::new(false)),
+            last_used: egui::ViewportId::ROOT,
+            _lock: None,
+        }
     }
 
     /// Record that window `id` has the focus.
@@ -511,7 +743,11 @@ impl PagifyApp {
         if ctx.input(|i| i.viewport().focused) == Some(true) {
             self.hub_state.handover.note_focus(ctx.viewport_id());
         }
-        for request in self.hub_state.handover.take() {
+        for claimed in self.hub_state.handover.take() {
+            // No `Hub` here to name a window: an answer of zero lets the
+            // launch go at once instead of waiting out its clock.
+            write_answer(&claimed.path, 0);
+            let request = claimed.request;
             let window = self.hub_state.handover.target_window();
             self.open_handed_over(&request);
             // A window with no `Hub` around it, which only tests make; the hub
@@ -591,12 +827,17 @@ mod tests {
         Request { files: files.iter().map(PathBuf::from).collect(), commands: Vec::new() }
     }
 
-    /// Stand in for the running instance's window: claim whatever arrives.
+    /// Stand in for the running instance's window: claim whatever arrives and
+    /// answer with no window, so the launch is not left waiting.
     fn answer_after(inbox: &Path, delay: Duration) -> std::thread::JoinHandle<Vec<Request>> {
         let inbox = inbox.to_path_buf();
         std::thread::spawn(move || {
             std::thread::sleep(delay);
-            claim_all(&inbox)
+            let claimed = claim_all(&inbox);
+            for claim in &claimed {
+                write_answer(&claim.path, 0);
+            }
+            claimed.into_iter().map(|claim| claim.request).collect()
         })
     }
 
@@ -684,7 +925,7 @@ mod tests {
         fs::write(inbox.join("0004.req"), "pagify-open 7\nfile d.pdf\nend\n").unwrap();
         fs::write(inbox.join("0005.req"), asking_for(&["e.pdf"]).encode()).unwrap();
 
-        let taken = claim_all(&inbox);
+        let taken: Vec<Request> = claim_all(&inbox).into_iter().map(|claim| claim.request).collect();
         assert_eq!(taken, vec![asking_for(&["e.pdf"])], "only the whole request is for this build");
         assert!(inbox.join("0001.tmp").exists(), "a writer's own file was taken from under it");
         assert!(!inbox.join("0002.req").exists() && !inbox.join("0003.req").exists());
@@ -700,7 +941,7 @@ mod tests {
         for name in ["one.pdf", "two.pdf", "three.pdf"] {
             write_request(&inbox, &asking_for(&[name])).unwrap();
         }
-        let order: Vec<_> = claim_all(&inbox).into_iter().flat_map(|r| r.files).collect();
+        let order: Vec<_> = claim_all(&inbox).into_iter().flat_map(|claim| claim.request.files).collect();
         assert_eq!(order, ["one.pdf", "two.pdf", "three.pdf"].map(PathBuf::from));
         let _ = fs::remove_dir_all(&inbox);
     }
@@ -843,6 +1084,88 @@ mod tests {
         assert_eq!(forward(&blocker, &asking_for(&["a.pdf"]), Duration::from_secs(5)), Forwarded::Unanswered);
         assert!(started.elapsed() < Duration::from_secs(1));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // -- the answer, and what the launch did with it --------------------------
+
+    #[test]
+    fn the_answer_names_the_handle_and_survives_the_file() {
+        let answer = Answer { hwnd: 4271 };
+        assert_eq!(Answer::decode(&answer.encode()), Some(answer));
+        assert_eq!(Answer::decode("pagify-answer 99\nhwnd 1\nend\n"), None, "a newer answer was guessed at");
+        assert_eq!(Answer::decode("pagify-answer 1\nend\n"), None, "an answer without a handle was taken");
+    }
+
+    /// **The launch holds the foreground right**, so it is the launch that
+    /// raises the window the running instance named, and writes what both calls
+    /// returned beside the request for the running instance's log.
+    #[test]
+    fn a_launch_raises_the_answered_window_and_writes_the_result() {
+        let inbox = scratch("raise");
+        let answerer = {
+            let inbox = inbox.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                let claimed = claim_all(&inbox);
+                assert_eq!(claimed.len(), 1, "the request was not claimed");
+                write_answer(&claimed[0].path, 4271);
+            })
+        };
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_by_raise = seen.clone();
+        let outcome = forward_with(&inbox, &asking_for(&["a.pdf"]), Duration::from_secs(3), move |hwnd| {
+            seen_by_raise.store(hwnd, Ordering::SeqCst);
+            LaunchResult { hwnd, minimised: true, show_window: 1, foreground: 0 }
+        });
+        assert_eq!(outcome, Forwarded::Delivered);
+        assert_eq!(seen.load(Ordering::SeqCst), 4271, "the launch raised something else");
+        answerer.join().unwrap();
+
+        let result_path = fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "result"))
+            .expect("the launch wrote no result");
+        let result = LaunchResult::decode(&fs::read_to_string(result_path).unwrap()).expect("a result");
+        assert_eq!(result, LaunchResult { hwnd: 4271, minimised: true, show_window: 1, foreground: 0 });
+        let _ = fs::remove_dir_all(&inbox);
+    }
+
+    #[test]
+    fn a_launch_that_gets_no_answer_exits_on_time() {
+        let inbox = scratch("launch-no-answer");
+        let answerer = {
+            let inbox = inbox.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                assert_eq!(claim_all(&inbox).len(), 1);
+                // An older running Pagify: it claims, and answers nothing.
+            })
+        };
+        let raised = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let raised_by_launch = raised.clone();
+        let started = Instant::now();
+        let outcome = forward_with(&inbox, &asking_for(&["a.pdf"]), Duration::from_millis(300), move |hwnd| {
+            raised_by_launch.store(true, Ordering::SeqCst);
+            LaunchResult { hwnd, minimised: false, show_window: 0, foreground: 0 }
+        });
+        assert_eq!(outcome, Forwarded::Delivered, "it was taken, even without an answer");
+        assert!(started.elapsed() >= Duration::from_millis(300), "it did not wait out its own clock");
+        assert!(!raised.load(Ordering::SeqCst), "a window was raised without an answer");
+        answerer.join().unwrap();
+        let _ = fs::remove_dir_all(&inbox);
+    }
+
+    #[test]
+    fn the_results_a_launch_left_are_read_once() {
+        let inbox = scratch("results");
+        let result = LaunchResult { hwnd: 9, minimised: false, show_window: 0, foreground: 1 };
+        fs::write(inbox.join("0001.result"), result.encode()).unwrap();
+        assert_eq!(take_results_in(&inbox), vec![result]);
+        assert!(take_results_in(&inbox).is_empty(), "a result was read twice");
+        assert!(!inbox.join("0001.result").exists());
+        let _ = fs::remove_dir_all(&inbox);
     }
 
     // -- start-up -------------------------------------------------------------

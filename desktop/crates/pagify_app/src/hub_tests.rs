@@ -482,6 +482,81 @@ fn hub_of(names: &[&str]) -> Hub {
     Hub::new(app_with(names), Handover::default())
 }
 
+/// A claimed request with a path of its own, where the answer is written.
+fn claimed(name: &str, request: Request) -> Claimed {
+    Claimed {
+        path: std::env::temp_dir().join(format!("pagify-hub-{}-{name}.req", std::process::id())),
+        request,
+    }
+}
+
+/// Two windows with handles Windows made up here, the second used last.
+fn hub_with_second_window() -> Hub {
+    let mut hub = hub_of(&["single-page.pdf"]);
+    let mut second = PagifyApp::new(Some(&fixture("two-column.pdf")));
+    second.hub_state.win.serial = 1;
+    let vp = ViewportId::from_hash_of(("test-second-window", 7));
+    hub.windows.push(Window { vp, app: second, place: Place::default(), hwnd: Some(222) });
+    hub.windows[0].hwnd = Some(111);
+    hub.next_serial = 2;
+    hub.mru = vec![vp, ViewportId::ROOT];
+    hub
+}
+
+#[test]
+fn the_handover_answer_names_the_window_used_last() {
+    let ctx = egui::Context::default();
+    let mut hub = hub_with_second_window();
+    let path = std::env::temp_dir().join(format!("pagify-answer-used-last-{}.req", std::process::id()));
+    let request = Request { files: vec![PathBuf::from(fixture("quadrants.pdf"))], commands: Vec::new() };
+    hub.accept(Claimed { path: path.clone(), request }, &ctx);
+
+    let text = std::fs::read_to_string(path.with_extension("answer")).expect("no answer was written");
+    let answer = crate::instance::Answer::decode(&text).expect("the answer did not read");
+    assert_eq!(answer.hwnd, 222, "the launch was told to raise a window the document did not go to");
+    let _ = std::fs::remove_file(path.with_extension("answer"));
+}
+
+#[test]
+fn the_handover_answer_names_the_window_that_already_has_the_file() {
+    let ctx = egui::Context::default();
+    let mut hub = hub_with_second_window();
+    // single-page.pdf is open in the first window; the second was used last.
+    let path = std::env::temp_dir().join(format!("pagify-answer-already-open-{}.req", std::process::id()));
+    let request = Request { files: vec![PathBuf::from(fixture("single-page.pdf"))], commands: Vec::new() };
+    hub.accept(Claimed { path: path.clone(), request }, &ctx);
+
+    let text = std::fs::read_to_string(path.with_extension("answer")).expect("no answer was written");
+    let answer = crate::instance::Answer::decode(&text).expect("the answer did not read");
+    assert_eq!(answer.hwnd, 111, "the launch was told to raise a window that does not have the file");
+    let _ = std::fs::remove_file(path.with_extension("answer"));
+}
+
+#[test]
+fn the_launchs_results_reach_the_session_log() {
+    let dir = std::env::temp_dir().join(format!("pagify-hub-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let inbox = dir.join("inbox");
+    std::fs::create_dir_all(&inbox).expect("an inbox");
+    let logs = dir.join("logs");
+    let mut app = app_with(&["single-page.pdf"]);
+    app.recording_state.session_log = pagify_shell::session_log::SessionLog::start_in(logs);
+    let log = app.recording_state.session_log.path().expect("a log file").to_path_buf();
+    let mut hub = Hub::new(app, Handover::answering(inbox.clone()));
+
+    let result = crate::instance::LaunchResult { hwnd: 4271, minimised: true, show_window: 1, foreground: 0 };
+    std::fs::write(inbox.join("0001.result"), result.encode()).expect("the launch's result");
+    hub.log_handover_results();
+
+    let text = std::fs::read_to_string(log).expect("the session log");
+    assert!(text.contains("\"kind\":\"handover\""), "{text}");
+    assert!(text.contains("hwnd=4271"), "the log does not name the window: {text}");
+    assert!(text.contains("minimised=true"), "the log does not say it was minimised: {text}");
+    assert!(text.contains("foreground=0"), "the log does not say what SetForegroundWindow returned: {text}");
+    assert!(!inbox.join("0001.result").exists(), "the result was not taken");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn tearing_a_tab_off_makes_a_window_of_its_own_with_that_very_tab() {
     let ctx = egui::Context::default();
@@ -705,7 +780,7 @@ fn a_document_handed_over_goes_to_the_window_used_last() {
     assert_eq!(hub.target(), 0);
 
     let request = Request { files: vec![PathBuf::from(fixture("quadrants.pdf"))], commands: Vec::new() };
-    hub.accept(request, &ctx);
+    hub.accept(claimed("used-last", request), &ctx);
     assert_eq!(hub.windows[0].app.tabs.len(), 2, "it did not become a tab of the window used last");
     assert_eq!(name_of(hub.windows[0].app.tab()), "quadrants.pdf");
     assert_eq!(hub.windows[1].app.tabs.len(), 1, "it went to the other window");
@@ -719,7 +794,7 @@ fn a_document_open_in_another_window_is_shown_there_not_opened_again() {
     hub.touch(ViewportId::ROOT);
     // two-column.pdf is open in the second window; the first was used last.
     let request = Request { files: vec![PathBuf::from(fixture("two-column.pdf"))], commands: Vec::new() };
-    hub.accept(request, &ctx);
+    hub.accept(claimed("already-open", request), &ctx);
     assert_eq!(hub.windows[0].app.tabs.len(), 1, "a second copy of an open document was opened");
     assert_eq!(hub.windows[1].app.tabs.len(), 1);
     assert_eq!(hub.target(), 1, "the window that has it is not the one used last now");
@@ -734,7 +809,7 @@ fn showing_a_document_that_is_open_does_not_cover_a_question_that_is_up() {
     hub.windows[0].app.submit("close");
     assert!(hub.windows[0].app.tab().closing.is_some(), "test assumption: a question is up");
     let request = Request { files: vec![PathBuf::from(fixture("two-column.pdf"))], commands: Vec::new() };
-    hub.accept(request, &ctx);
+    hub.accept(claimed("question-up", request), &ctx);
     assert_eq!(hub.windows[0].app.active_tab, 0, "the question was covered by showing another tab");
     assert!(hub.windows[0].app.tabs[0].closing.is_some());
     assert_eq!(hub.windows[0].app.tabs.len(), 2);

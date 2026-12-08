@@ -66,7 +66,7 @@ use std::path::PathBuf;
 
 use egui::{Pos2, Rect, Vec2, ViewportId};
 
-use crate::instance::{Handover, Request};
+use crate::instance::{write_answer, Claimed, Handover, Request};
 use crate::{theme, DocTab, ObjectClipboard, PageClipboard, PagifyApp, COMMAND_INPUT};
 
 // -- what a window has said it is doing ---------------------------------------
@@ -880,11 +880,25 @@ impl Hub {
     /// Open what another launch of Pagify handed over: a document already open
     /// in **any** window is shown where it is; the rest become new tabs of the
     /// window used last, which comes forward.
-    fn accept(&mut self, request: Request, ctx: &egui::Context) {
+    fn accept(&mut self, claimed: Claimed, ctx: &egui::Context) {
         if self.windows.is_empty() {
             return;
         }
+        let request = claimed.request;
         let used_last = self.target();
+        // **The answer names the window the launch should raise.** The one used
+        // last, or — when a file is already open — the window showing it.
+        // Written before opening, so the launch can raise it while a big
+        // document is still being read in.
+        let mut chosen = used_last;
+        for file in &request.files {
+            if let Some(w) = self.windows.iter().position(|win| win.app.tab_showing(file).is_some()) {
+                chosen = w;
+                break;
+            }
+        }
+        let hwnd = self.windows.get(chosen).and_then(|w| w.hwnd).unwrap_or(0);
+        write_answer(&claimed.path, hwnd);
         let mut rest = Vec::new();
         for file in &request.files {
             let found = self.windows.iter().enumerate().find_map(|(w, win)| win.app.tab_showing(file).map(|t| (w, t)));
@@ -984,6 +998,22 @@ impl Hub {
         }
         false
     }
+
+    /// What the launches said when they raised the windows this program chose:
+    /// the handle, whether it was minimised, and what the two calls returned —
+    /// in the session log, where a "it opens behind everything" report can be
+    /// answered from the log alone.
+    fn log_handover_results(&mut self) {
+        for result in self.handover.take_results() {
+            self.shared.session_log.record(
+                "handover",
+                &format!(
+                    "hwnd={} minimised={} show_window={} foreground={}",
+                    result.hwnd, result.minimised, result.show_window, result.foreground
+                ),
+            );
+        }
+    }
 }
 
 impl eframe::App for Hub {
@@ -992,9 +1022,10 @@ impl eframe::App for Hub {
     /// `instance`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.note_focus(ctx);
-        for request in self.handover.take() {
-            self.accept(request, ctx);
+        for claimed in self.handover.take() {
+            self.accept(claimed, ctx);
         }
+        self.log_handover_results();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
