@@ -90,6 +90,9 @@ pub(crate) enum Leaving {
 pub(crate) struct WindowState {
     /// Which window this is; the first is 0.
     pub serial: u64,
+    /// This window's `HWND` as the hub last saw it, so the chrome can tell the
+    /// snap-layout subclass where its maximise button is.
+    pub hwnd: Option<usize>,
     /// How many other windows there are — set before each frame by the hub.
     pub others: usize,
     /// Set when this window is done. The hub takes the window down, or ends the
@@ -673,9 +676,11 @@ fn draw_window(
     ui: &mut egui::Ui,
     frame: &mut eframe::Frame,
     others: usize,
+    hwnd: Option<usize>,
 ) -> bool {
     let close_asked = ui.ctx().input(|i| i.viewport().close_requested());
     app.hub_state.win.others = others;
+    app.hub_state.win.hwnd = hwnd;
     app.lend(shared);
     eframe::App::ui(app, ui, frame);
     app.lend(shared);
@@ -1040,14 +1045,24 @@ impl eframe::App for Hub {
                 first.hwnd = Some(h.hwnd.get() as usize);
             }
         }
+        // Every window's own chrome answers the maximise button's hit test, so
+        // Windows draws its snap layouts there. Asking again is free; the first
+        // time each window's handle is known is when it is installed.
+        #[cfg(target_os = "windows")]
+        for window in &self.windows {
+            if let Some(hwnd) = window.hwnd {
+                crate::snap::subclass(hwnd, ctx.clone());
+            }
+        }
         let others = self.windows.len().saturating_sub(1);
         let mut root_close_asked = false;
         for i in 0..self.windows.len() {
             let (vp, place) = (self.windows[i].vp, self.windows[i].place);
             let Hub { shared, windows, .. } = self;
+            let hwnd = windows[i].hwnd;
             let app = &mut windows[i].app;
             if vp == ViewportId::ROOT {
-                root_close_asked = draw_window(app, shared, ui, frame, others);
+                root_close_asked = draw_window(app, shared, ui, frame, others, hwnd);
             } else {
                 let mut builder = egui::ViewportBuilder::default()
                     .with_title("Pagify")
@@ -1058,7 +1073,7 @@ impl eframe::App for Hub {
                     builder = builder.with_position(at);
                 }
                 ctx.show_viewport_immediate(vp, builder, |ui, _class| {
-                    draw_window(app, shared, ui, frame, others);
+                    draw_window(app, shared, ui, frame, others, hwnd);
                 });
             }
         }

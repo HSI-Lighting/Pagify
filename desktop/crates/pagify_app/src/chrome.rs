@@ -55,7 +55,11 @@ enum Caption {
 /// Minimise, maximise (restore while maximised) and close, drawn right to left
 /// in a right-to-left row, as Windows draws them: thin lines, no icon font,
 /// Close red under the pointer. Returns what the one clicked asks the system.
-pub(crate) fn window_buttons(ui: &mut egui::Ui, maximized: bool) -> Option<egui::ViewportCommand> {
+pub(crate) fn window_buttons(
+    ui: &mut egui::Ui,
+    maximized: bool,
+    hwnd: Option<usize>,
+) -> Option<egui::ViewportCommand> {
     let height = ui.available_height();
     let size = if maximized { Caption::Restore } else { Caption::Maximise };
     let mut command = None;
@@ -68,14 +72,28 @@ pub(crate) fn window_buttons(ui: &mut egui::Ui, maximized: bool) -> Option<egui:
         };
         let (rect, response) = ui.allocate_exact_size(egui::vec2(BUTTON_WIDTH, height), egui::Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        // **The maximise button is the one Windows must know the place of**, so
+        // it can offer its snap layouts on the hover. The point is non-client
+        // there, so hover comes from the subclass rather than egui.
+        let maximising = matches!(caption, Caption::Maximise | Caption::Restore);
+        if maximising {
+            if let Some(hwnd) = hwnd {
+                crate::snap::note_button(hwnd, ui.ctx(), rect);
+            }
+        }
+        let hovered = if maximising {
+            hwnd.and_then(crate::snap::hovered).unwrap_or_else(|| response.hovered())
+        } else {
+            response.hovered()
+        };
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             let close = caption == Caption::Close;
-            if response.hovered() {
+            if hovered {
                 let fill = if close { egui::Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { ui.visuals().widgets.hovered.weak_bg_fill };
                 painter.rect_filled(rect, 0.0, fill);
             }
-            let ink = if close && response.hovered() { egui::Color32::WHITE } else { crate::theme::ink() };
+            let ink = if close && hovered { egui::Color32::WHITE } else { crate::theme::ink() };
             let stroke = egui::Stroke::new(1.0, ink);
             let c = rect.center();
             let r = 5.0;

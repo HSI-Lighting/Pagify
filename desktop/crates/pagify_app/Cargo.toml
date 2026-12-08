@@ -46,6 +46,13 @@ eframe = { version = "0.36", default-features = false, features = ["default_font
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_Controls_Dialogs",
+    # `SetWindowSubclass`/`DefSubclassProc` — the snap-layout hit test on
+    # Pagify's own maximise button.
+    "Win32_UI_Shell",
+    # `ShowWindow`/`IsZoomed` — the release on that button maximises or
+    # restores; `TrackMouseEvent` is for hover (`Input::KeyboardAndMouse`).
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Gdi",
     # `EnumPrintersW` / `OpenPrinterW` / `DocumentPropertiesW` — the printer
     # list and the driver's own settings dialog for the print window.

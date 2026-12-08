@@ -16,6 +16,7 @@ mod align_page;
 mod rotation_panel;
 mod canvas;
 mod chrome;
+mod snap;
 mod caches;
 mod dispatch;
 mod in_place;
@@ -3970,7 +3971,7 @@ impl PagifyApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if own_chrome {
-                            if let Some(command) = chrome::window_buttons(ui, maximized) {
+                            if let Some(command) = chrome::window_buttons(ui, maximized, self.hub_state.win.hwnd) {
                                 window_command = Some(command);
                             }
                         }
