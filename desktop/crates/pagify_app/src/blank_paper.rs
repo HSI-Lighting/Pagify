@@ -43,7 +43,7 @@ impl PagifyApp {
         let Some(mut choice) = self.ui_state.blank_paper else { return };
         let mut open = true;
         let (mut create, mut cancel) = (false, false);
-        egui::Window::new("New blank document").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("New blank document").id(self.panel_id("new-blank-document")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("blank-papers").num_columns(2).show(ui, |ui| {
                 for (i, (name, w, h)) in PAPERS.iter().enumerate() {
                     ui.radio_value(&mut choice.paper, Some(i), *name);

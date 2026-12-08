@@ -828,7 +828,7 @@ impl crate::PagifyApp {
         let mut cell_rects: Vec<(usize, egui::Rect)> = Vec::new();
         let mut jump_to = None;
 
-        egui::Panel::left(ORGANIZE_GRID_PANEL)
+        egui::Panel::left(self.panel_id(ORGANIZE_GRID_PANEL))
             .resizable(true)
             .default_size(220.0)
             .size_range(104.0..=600.0)

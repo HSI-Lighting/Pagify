@@ -3119,6 +3119,14 @@ const SIGNATURE_WIDTH_PT: f32 = 144.0;
 
 impl PagifyApp {
 
+    /// **A panel's id, unique to this window.** egui keeps a panel's size in the
+    /// context keyed by this id alone, and every window of the program draws
+    /// through one context: a plain name let a minimised window's zero height
+    /// become the height the other windows drew their bars in.
+    fn panel_id(&self, name: &str) -> egui::Id {
+        egui::Id::new(name).with(self.hub_state.win.serial)
+    }
+
     /// The ribbon, top panels and all. Returns the command a button asked to
     /// run, so the caller can run it after every panel has been drawn.
     /// Re-extracted from the merged `ui` (the merge had left this inline and
@@ -3126,7 +3134,7 @@ impl PagifyApp {
     fn draw_ribbon(&mut self, ui: &mut egui::Ui) -> Option<String> {
         // -- ribbon ----------------------------------------------------------
         let mut ribbon_command: Option<String> = None;
-        egui::Panel::top("ribbon")
+        egui::Panel::top(self.panel_id("ribbon"))
             .frame(egui::Frame::new().fill(theme::chrome()).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ui, |ui| {
                 // Wrapped, not scrolled. Sixteen tabs do not fit a narrow
@@ -3141,7 +3149,7 @@ impl PagifyApp {
                 });
             });
 
-        egui::Panel::top("ribbon_actions")
+        egui::Panel::top(self.panel_id("ribbon_actions"))
             .frame(
                 egui::Frame::new()
                     .fill(theme::paper())
@@ -3290,7 +3298,7 @@ impl PagifyApp {
                             ribbon_command = Some(command.text().to_string());
                         }
                     }
-                    let popup_id = egui::Id::new("ribbon_more_tools");
+                    let popup_id = self.panel_id("ribbon_more_tools");
                     if overflow_from < buttons.len() {
                         let toggle = more_tools_button(ui, egui::Popup::is_id_open(ui.ctx(), popup_id));
                         // Anchored to the whole strip rather than to the small
@@ -3849,7 +3857,7 @@ impl PagifyApp {
         } else {
             egui::Margin::symmetric(16, 10)
         };
-        let title_bar = egui::Panel::top("titlebar")
+        let title_bar = egui::Panel::top(self.panel_id("titlebar"))
             .frame(egui::Frame::new().fill(theme::chrome()).inner_margin(margin))
             .show(ui, |ui| {
                 if own_chrome {
@@ -4092,6 +4100,7 @@ impl PagifyApp {
         let mut close = false;
         let mut tick: Option<&'static str> = None;
         egui::Window::new("More Commands")
+            .id(self.panel_id("more-commands"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -4136,7 +4145,7 @@ impl PagifyApp {
             .fill(theme::chrome())
             .inner_margin(egui::Margin::symmetric(14, 8));
 
-        let mut bar = egui::Panel::bottom("command_bar").frame(bar_frame);
+        let mut bar = egui::Panel::bottom(self.panel_id("command_bar")).frame(bar_frame);
         bar = if self.ui_state.command_open {
             bar.resizable(true).default_size(210.0).size_range(96.0..=520.0)
         } else {
@@ -4390,7 +4399,7 @@ impl PagifyApp {
     /// Returns the row clicked.
     fn draw_suggestions(&self, ctx: &egui::Context, field_top_left: egui::Pos2, list: &[suggest::Suggestion]) -> Option<usize> {
         let mut clicked = None;
-        egui::Area::new(egui::Id::new("command-suggestions"))
+        egui::Area::new(self.panel_id("command-suggestions"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(field_top_left)
@@ -4563,7 +4572,7 @@ impl PagifyApp {
             let released = ctx.input(|i| i.pointer.any_released());
             let mut cell_rects: Vec<(usize, egui::Rect)> = Vec::new();
             let mut import_pages = false;
-            egui::Panel::left("thumbs")
+            egui::Panel::left(self.panel_id("thumbs"))
                 .resizable(true)
                 .default_size(148.0)
                 .size_range(104.0..=420.0)
@@ -4671,7 +4680,7 @@ impl PagifyApp {
             // as something to click. This puts the way back in the one place
             // a reader's eye actually goes looking for it: exactly where the
             // rail used to be.
-            egui::Panel::left("thumbs_collapsed")
+            egui::Panel::left(self.panel_id("thumbs_collapsed"))
                 .resizable(false)
                 .default_size(18.0)
                 .frame(egui::Frame::new().fill(theme::paper()))
@@ -4719,7 +4728,7 @@ impl PagifyApp {
             let mut open = true;
 
             egui::Window::new(format!("Layers — page {}", page + 1))
-                .id(egui::Id::new("layers-window"))
+                .id(self.panel_id("layers-window"))
                 .open(&mut open)
                 .default_size(egui::vec2(300.0, 380.0))
                 .resizable(true)
@@ -4909,7 +4918,7 @@ impl PagifyApp {
                 // the document, and coming back landed on the first page.
                 // Reported from use as the view jumping after Save or Open.
                 let chosen = egui::ScrollArea::vertical()
-                    .id_salt("backstage")
+                    .id_salt(self.panel_id("backstage"))
                     .auto_shrink([false, false])
                     .show(ui, |ui| home::show(ui, &self.library_state.recent, &self.faces_state.outlined_fonts))
                     .inner;
@@ -5096,7 +5105,7 @@ impl PagifyApp {
             return;
         }
         let mut decision: Option<Decision> = None;
-        egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("unsaved")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.heading(match intent {
                 Closing::Document | Closing::Tab(_) => "Close this document?",
@@ -11429,7 +11438,7 @@ impl PagifyApp {
         let Some(asking) = self.tab_mut().secure_state.asking_to_redact.clone() else { return };
         let mut decision: Option<bool> = None;
 
-        egui::Modal::new(egui::Id::new("redact")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("redact")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading("Part of this area cannot be destroyed");
             ui.add_space(6.0);
@@ -12076,7 +12085,7 @@ impl PagifyApp {
             Cancel,
         }
         let mut choice: Option<Choice> = None;
-        egui::Modal::new(egui::Id::new("securing")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("securing")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading("Put a password on this file?");
             ui.add_space(6.0);
@@ -17433,7 +17442,7 @@ fn wrap_typed_last_line(
         // window that came back when dragged narrower. (The cap is the backstop;
         // the cause was in `text_style_panel::first_row`.)
         let widest = (ui.ctx().content_rect().width() * 0.5).clamp(320.0, 720.0);
-        egui::Panel::right("properties_panel")
+        egui::Panel::right(self.panel_id("properties_panel"))
             .resizable(true)
             .default_size(220.0)
             .size_range(200.0..=widest)
@@ -17511,7 +17520,7 @@ fn wrap_typed_last_line(
             let Some(e) = self.tab().edit.editing_run.as_ref() else { return };
             (edit_text_look(e, range.clone()), edit_text_gates(e))
         };
-        let changes = tsp::show(ui, egui::Id::new(("text-style", new_box)), &look, &gates);
+        let changes = tsp::show(ui, egui::Id::new(("text-style", new_box)).with(self.hub_state.win.serial), &look, &gates);
 
         if changes.font_clicked {
             self.faces_state.font_picker_open = !self.faces_state.font_picker_open;
@@ -17664,7 +17673,7 @@ fn wrap_typed_last_line(
             ..Default::default()
         };
 
-        let changes = tsp::show(ui, egui::Id::new(("text-style", true)), &look, &gates);
+        let changes = tsp::show(ui, egui::Id::new(("text-style", true)).with(self.hub_state.win.serial), &look, &gates);
 
         if changes.font_clicked {
             self.faces_state.font_picker_open = !self.faces_state.font_picker_open;
@@ -17846,7 +17855,7 @@ fn wrap_typed_last_line(
         });
 
         egui::Window::new("Font")
-            .id(egui::Id::new(("font-picker", page)))
+            .id(self.panel_id("font-picker").with(page))
             .collapsible(false)
             .resizable(false)
             .default_width(280.0)

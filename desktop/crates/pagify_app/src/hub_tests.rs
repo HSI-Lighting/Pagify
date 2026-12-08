@@ -4,6 +4,7 @@
 //! running the program (see the report that came with this change).
 
 use super::*;
+use eframe::App as _;
 use crate::ui_tests::harness_from;
 use crate::{Tab, ZoomMode};
 use egui::{pos2, vec2};
@@ -1264,4 +1265,54 @@ fn a_window_whose_hwnd_has_gone_is_asked_to_take_the_focus() {
     assert_ne!(unsafe { DestroyWindow(gone as isize) }, 0);
     hub.windows[0].hwnd = Some(gone);
     assert!(commands_bringing_forward(&hub).contains(&egui::ViewportCommand::Focus));
+}
+
+// -- every window keeps its own panels ---------------------------------------
+
+/// Draw `app` with the whole screen `screen`, through the one `Context` every
+/// window of the program shares — the way the hub draws each viewport.
+fn draw_one(ctx: &egui::Context, app: &mut PagifyApp, screen: Rect) {
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(screen);
+    let mut frame = eframe::Frame::_new_kittest();
+    let _ = ctx.run_ui(raw, |ui| app.ui(ui, &mut frame));
+}
+
+/// The height egui is keeping for one of a window's bars, in points.
+fn bar_height(ctx: &egui::Context, id: egui::Id) -> f32 {
+    egui::PanelState::load(ctx, id).map(|s| s.outer_rect.height()).unwrap_or(-1.0)
+}
+
+/// **A minimised window draws against no height, and egui keeps a panel's size
+/// by its id alone.** Two windows share one context, so the zero the minimised
+/// one stores must not become the height the other one draws its title bar,
+/// ribbon and command bar in.
+#[test]
+fn minimising_one_window_leaves_the_others_bars_their_height() {
+    let mut first = app_with(&["single-page.pdf"]);
+    let mut second = app_with(&["two-column.pdf"]);
+    first.hub_state.win.serial = 0;
+    second.hub_state.win.serial = 1;
+    let ctx = egui::Context::default();
+    let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
+    let bars = ["titlebar", "ribbon", "ribbon_actions", "command_bar"];
+
+    // Two passes: the command bar settles to its own height on the second.
+    draw_one(&ctx, &mut first, full);
+    draw_one(&ctx, &mut first, full);
+    let before: Vec<f32> = bars.iter().map(|n| bar_height(&ctx, first.panel_id(n))).collect();
+    assert!(before.iter().all(|h| *h > 0.0), "the first window did not draw its bars: {before:?}");
+
+    // The minimised viewport gets no height at all, and what it stores is what
+    // the first window will load on its next pass — the height it clips to.
+    draw_one(&ctx, &mut second, Rect::ZERO);
+    let at_next_pass: Vec<f32> = bars.iter().map(|n| bar_height(&ctx, first.panel_id(n))).collect();
+    assert_eq!(
+        at_next_pass, before,
+        "the minimised window left the other's bars this height to draw in: {bars:?}"
+    );
+
+    draw_one(&ctx, &mut first, full);
+    let after: Vec<f32> = bars.iter().map(|n| bar_height(&ctx, first.panel_id(n))).collect();
+    assert_eq!(after, before, "the first window's bars lost their height: {bars:?}");
 }

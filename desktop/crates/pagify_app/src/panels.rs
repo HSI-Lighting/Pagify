@@ -25,7 +25,7 @@ impl crate::PagifyApp {
         // outcomes this dialog has, not `Decision`'s three (that one is
         // `ask_about_unsaved`'s own, for a different question).
         let mut decision: Option<bool> = None;
-        egui::Modal::new(egui::Id::new("update_available")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("update_available")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.heading("Update available");
             ui.add_space(6.0);
@@ -79,7 +79,7 @@ impl crate::PagifyApp {
             return;
         }
         egui::Window::new("Pagify update")
-            .id(egui::Id::new("update_progress"))
+            .id(self.panel_id("update_progress"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0])
@@ -123,7 +123,7 @@ impl crate::PagifyApp {
         let mut install: Option<std::path::PathBuf> = None;
         let mut choose = false;
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Modal::new(egui::Id::new("update_report")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("update_report")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading("Check for updates");
             ui.add_space(6.0);
@@ -242,7 +242,7 @@ impl crate::PagifyApp {
         let mut replace_all = false;
 
         egui::Window::new("Search & Replace")
-            .id(egui::Id::new("find-replace-window"))
+            .id(self.panel_id("find-replace-window"))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -397,7 +397,7 @@ impl crate::PagifyApp {
         let chinese = panel.chinese_note();
 
         egui::Window::new("Check Spelling")
-            .id(egui::Id::new("spell-check-window"))
+            .id(self.panel_id("spell-check-window"))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -616,7 +616,7 @@ impl crate::PagifyApp {
         let mut go_to_page: Option<usize> = None;
 
         egui::Window::new("Bookmarks")
-            .id(egui::Id::new("bookmark-panel"))
+            .id(self.panel_id("bookmark-panel"))
             .open(&mut open)
             .default_size(egui::vec2(240.0, 300.0))
             .resizable(true)
@@ -653,7 +653,7 @@ impl crate::PagifyApp {
         let mut add = false;
 
         egui::Window::new("Add Web Link")
-            .id(egui::Id::new("web-link-window"))
+            .id(self.panel_id("web-link-window"))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -712,7 +712,7 @@ impl crate::PagifyApp {
         let mut add = false;
 
         egui::Window::new("Add Article Box")
-            .id(egui::Id::new("article-box-window"))
+            .id(self.panel_id("article-box-window"))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -780,7 +780,7 @@ impl crate::PagifyApp {
         let mut add = false;
         let kept: Vec<String> = self.library_state.predefined.entries().to_vec();
 
-        egui::Modal::new(egui::Id::new("snippet-list")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("snippet-list")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading("Predefined text");
             ui.add_space(6.0);
@@ -905,7 +905,7 @@ impl crate::PagifyApp {
         let current = self.library_state.signatures.current().map(|s| s.name.clone());
         let entries = self.library_state.signatures.entries().to_vec();
 
-        egui::Modal::new(egui::Id::new("signature-list")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("signature-list")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading("Your signatures");
             ui.add_space(6.0);
@@ -1119,7 +1119,7 @@ impl crate::PagifyApp {
 
         let mut keep = false;
         let mut gave_up = false;
-        egui::Modal::new(egui::Id::new("signature-pad")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("signature-pad")).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.heading("Draw your signature");
             ui.add_space(6.0);
@@ -1258,7 +1258,7 @@ impl crate::PagifyApp {
 
         let mut submitted = false;
         let mut gave_up = false;
-        egui::Modal::new(egui::Id::new("passcode")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("passcode")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading(&heading);
             ui.add_space(6.0);
@@ -1414,7 +1414,7 @@ impl crate::PagifyApp {
 
         let mut go = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("extract-pages")).show(ctx, |ui| {
+        egui::Modal::new(self.panel_id("extract-pages")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading("Extract pages");
             ui.add_space(6.0);
