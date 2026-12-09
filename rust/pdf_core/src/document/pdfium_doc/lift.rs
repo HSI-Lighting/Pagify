@@ -83,11 +83,10 @@ impl PdfiumDocument {
 
         let fonts = self.page_fonts(&file, &page).unwrap_or_default();
         let (to_user, _) = self.page_to_user(page_index)?;
-        let origins: std::collections::BTreeMap<usize, (f32, f32)> = self
-            .text_runs(page_index)?
-            .into_iter()
-            .map(|run| (run.object, (run.origin.x, run.origin.y)))
-            .collect();
+        // Read once: on a dense page this is the slow part of a copy.
+        let page_runs = self.text_runs(page_index)?;
+        let origins: std::collections::BTreeMap<usize, (f32, f32)> =
+            page_runs.iter().map(|run| (run.object, (run.origin.x, run.origin.y))).collect();
         let mut chosen = Vec::with_capacity(objects.len());
         for &object in objects {
             let drawn = census
@@ -201,14 +200,17 @@ impl PdfiumDocument {
         // The words must be the words, in order. A text object with no area
         // has no run on either page, so both lists leave it out alike.
         let chosen_runs: std::collections::BTreeMap<usize, String> =
-            self.text_runs(page_index)?.into_iter().map(|run| (run.object, run.text)).collect();
+            page_runs.into_iter().map(|run| (run.object, run.text)).collect();
         let want_text: Vec<String> = expected
             .iter()
             .filter(|&&i| census[i].kind as u32 == pdfium_render::prelude::FPDF_PAGEOBJ_TEXT)
             .filter_map(|&i| chosen_runs.get(&i).cloned())
             .collect();
         let got_text: Vec<String> = clip.text_runs(0)?.into_iter().map(|run| run.text).collect();
-        if got_text != want_text {
+        // PDFium ends a run with a separator space when another text object
+        // sits beside it, so the page's "D " is the copy's "D" once its
+        // neighbour is left behind. The paste's check trims the same way.
+        if got_text.iter().map(|t| t.trim_end()).ne(want_text.iter().map(|t| t.trim_end())) {
             return Err(PdfError::Unsupported("the copied words would not read as the ones selected"));
         }
 

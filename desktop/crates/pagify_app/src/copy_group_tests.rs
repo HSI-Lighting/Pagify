@@ -1574,3 +1574,74 @@ fn fallback_text_group_offsets_are_the_run_origin_and_size_above_the_baseline() 
         assert!((*dy - want_y).abs() < 0.01, "offset {dy} is not its paste point y {want_y}");
     }
 }
+/// **The TIRA-60 report.** PDFium ends a run with a separator space when
+/// another text object sits beside it on the line, so "D" on the page reads
+/// "D " while the copy, without its neighbour, reads "D". Comparing the words
+/// exactly refused the whole lift, and the fallback typed every selected word
+/// again on top of the drawing — words the page hid came out visible, and the
+/// copy took seconds. The words must be compared without that trailing space.
+#[test]
+fn a_word_whose_neighbour_is_left_behind_is_still_lifted() {
+    let mut app = opened(
+        "separator-space.pdf",
+        b"BT /F1 12 Tf 72 700 Td (D) Tj ET BT /F1 12 Tf 84 700 Td (R) Tj ET 1 0 0 rg 72 600 8 8 re f",
+        "",
+        &[],
+    );
+    let runs = text_runs(&app);
+    let d = runs.iter().find(|r| r.text.trim() == "D").cloned().expect("the D");
+    assert_eq!(d.text, "D ", "setup: PDFium no longer adds the separator space this test is about: {runs:?}");
+    let shape = shapes(&app).into_iter().next().expect("the shape");
+    app.tab_mut().selection.group = vec![
+        Selected { kind: SelectedKind::Object, page: 0, object: d.object, rect: d.rect, what: "the words" },
+        Selected { kind: SelectedKind::Object, page: 0, object: shape.object, rect: shape.rect, what: "the shape" },
+    ];
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = &app.clipboard_state.object_clipboard else { panic!("not a group") };
+    assert!(
+        !items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })),
+        "the word was typed again instead of lifted: {}",
+        items.iter().map(|(c, ..)| describe_clipboard(c)).collect::<Vec<_>>().join(" | ")
+    );
+}
+
+/// **The owner's TIRA-60 strip** (page 5, box `(225,322)–(592,372)`). Words
+/// the page hides sit under it; with the lift refused they were typed again
+/// on top and showed. Lifted, every word goes with the drawing in its own
+/// place in the stacking order, and a paste onto a blank page adds exactly
+/// the selected words. Ignored because it opens the real file, through a copy.
+#[test]
+#[ignore = "opens the owner's real PDF; run alone with --ignored"]
+fn the_owners_tira_60_strip_is_lifted_whole() {
+    let source = std::path::Path::new(r"C:\Users\hsili\Downloads\TEST PDF\TECHNICAL DATASHEET.pdf");
+    if !source.exists() {
+        eprintln!("skipped: the owner's PDF is not at {}", source.display());
+        return;
+    }
+    let copy = std::env::temp_dir().join(format!("pagify-owner-tira60-{}.pdf", std::process::id()));
+    std::fs::copy(source, &copy).expect("copy the owner's PDF to a temp file");
+    let mut app = PagifyApp::new(Some(copy.to_str().expect("path")));
+    app.submit("editobject");
+    app.tab_mut().view_state.page = 4;
+    app.select_group_in(4, AppPoint { x: 225.0, y: 322.0 }, AppPoint { x: 592.0, y: 372.0 }, true);
+    let words = app.tab().selection.group.iter().filter(|s| s.is_text()).count();
+    assert!(words > 0, "setup: the box took no words");
+    assert!(app.copy_object_selection());
+    let Some(ObjectClipboard::Group(items)) = app.clipboard_state.object_clipboard.clone() else { panic!("not a group") };
+    assert!(!items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "a word was typed again");
+    assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { .. })), "the strip was not lifted");
+
+    app.submit("insertpage");
+    let page = app.tab().view_state.page;
+    let before = runs_on(&app, page).len();
+    app.paste_object_selection();
+    app.place_paste_ghost(page, AppPoint { x: 300.0, y: 300.0 });
+    let after = runs_on(&app, page).len();
+    assert!(after > before, "nothing was pasted");
+    assert_eq!(
+        app.tab().doc.as_ref().unwrap().session.placed_image_marks(page).expect("marks").len(),
+        0,
+        "a sideways word came back as a picture"
+    );
+    let _ = std::fs::remove_file(&copy);
+}
