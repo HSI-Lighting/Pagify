@@ -5628,3 +5628,36 @@ fn a_settled_page_is_drawn_from_a_picture_made_at_exactly_its_size() {
     let (want, _) = shown(&h);
     assert!(landed, "the page is shown {want:?} pixels and the pictures held are {:?}", seen.1);
 }
+
+/// **Reported from use: Ctrl+scroll with the pointer in the blank desk beside
+/// the page also scrolled the page.** The anchor for a zoom came from
+/// `hover_view` — the last page the pointer was *over* — and nothing ever
+/// cleared it, so after the pointer left the page the zoom was anchored on a
+/// view that was a few steps old and the strip slid out from under it. The
+/// point under the cursor must hold still there too.
+#[test]
+fn zooming_beside_the_page_holds_the_point_too() {
+    let mut h = harness("pages-ladder.pdf");
+    h.state_mut().tab_mut().view_state.zoom = ZoomMode::Factor(1.0);
+    h.run_steps(3);
+    // Over the page first, as anyone reading it has been.
+    let view = h.state().tab().view_state.last_view.expect("page never drawn");
+    let on_page = view.to_screen(AppPoint::new(40.0, 40.0));
+    pinch_at(&mut h, on_page, 1.06, 3);
+    // Then out on the desk beside it.
+    let view = h.state().tab().view_state.last_view.expect("page never drawn");
+    let at = egui::pos2(view.origin.x - 12.0, view.origin.y + 300.0);
+    assert!(view.to_page(at).x < 0.0, "setup: that point is on the page, not beside it");
+    let before = view.to_page(at);
+
+    pinch_at(&mut h, at, 1.06, 8);
+
+    let after = h.state().tab().view_state.last_view.expect("page never drawn").to_page(at);
+    // Up and down only: a page narrower than the window is centred, so there
+    // is no sideways offset to hold a point on the desk with.
+    let drift = (after.y - before.y).abs();
+    assert!(
+        drift < 3.0,
+        "the page scrolled {drift:.1}pt under the cursor beside the page ({before:?} -> {after:?})"
+    );
+}

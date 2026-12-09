@@ -935,6 +935,11 @@ impl crate::PagifyApp {
         let viewport = ui.available_rect_before_wrap();
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p));
         zoom = self.zoom_at_pointer(ui, pointer, zoom);
+        // The zoom has used it. Left in place it outlived the pointer being
+        // over that page, so a zoom out on the desk beside the page anchored
+        // on a view several steps old and slid the strip. This frame's
+        // drawing sets it again only if the pointer is on a page.
+        self.tab_mut().view_state.hover_view = None;
 
         self.note_zoom_and_collect_renders(ctx, zoom);
 
