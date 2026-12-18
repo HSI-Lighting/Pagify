@@ -8,7 +8,7 @@ use crate::theme;
 use crate::{
     icon_font, raster_scale, reveal_axis, short, view_height, Awaiting, Grab, Handle,
     OrganizeDrag, PlacedImageSelected, Reveal, SignatureSelected, Tab, Tool, ToolEffect, ZoomMode,
-    GRID_GAP_PT, HANDLE_PX, ORGANIZE_GRID_PANEL, ROTATE_HANDLE_PX,
+    GRID_GAP_PT, HANDLE_PX, ROTATE_HANDLE_PX,
 };
 use pagify_shell::command::Kind;
 use pagify_shell::markup::HIT_TOLERANCE_PT;
@@ -828,11 +828,11 @@ impl crate::PagifyApp {
         let mut cell_rects: Vec<(usize, egui::Rect)> = Vec::new();
         let mut jump_to = None;
 
-        egui::Panel::left(self.panel_id(ORGANIZE_GRID_PANEL))
-            .resizable(true)
-            .default_size(220.0)
-            .size_range(104.0..=600.0)
-            .frame(egui::Frame::new().fill(theme::paper()).inner_margin(egui::Margin::symmetric(8, 8)))
+        // The grid is the main view while it is open (asked for: "the thumbnails
+        // should show up as the main view, there shouldn't be a thumbnail
+        // ribbon"), so it is drawn in the central panel, not a side panel.
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("Organize");

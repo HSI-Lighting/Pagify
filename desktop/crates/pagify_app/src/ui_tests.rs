@@ -942,7 +942,7 @@ fn organize_grid_frames(
             h.run_steps(1);
             GridFrame {
                 images: h.get_all_by_role(egui::accesskit::Role::Image).map(|n| n.rect()).collect(),
-                panel: egui::PanelState::load(&h.ctx, h.state().panel_id(ORGANIZE_GRID_PANEL)).expect("the grid's panel").outer_rect,
+                panel: h.ctx.content_rect(),
             }
         })
         .collect()
@@ -990,7 +990,7 @@ fn the_organize_grid_holds_still_once_it_is_open() {
 #[test]
 fn the_organize_grid_wraps_onto_further_rows_inside_its_panel() {
     for pages in [3, 5, 12] {
-        let frames = organize_grid_frames(pages, 1.0, egui::vec2(1400.0, 1000.0), 10);
+        let frames = organize_grid_frames(pages, 1.0, egui::vec2(420.0, 3000.0), 10);
         let last = frames.last().expect("frames");
         let shown = pages.min(last.images.len());
         assert!(
@@ -3028,6 +3028,26 @@ fn a_page_selected_in_the_plain_rail_copies_without_opening_organize() {
         h.state().clipboard_state.page_clipboard.is_some(),
         "⌘C on a page selected outside Organize should have filled the page clipboard"
     );
+}
+
+/// **Asked for: "the user can't cut and paste a page".** Ctrl+X on a page
+/// selected in the thumbnails copies it out and removes it; Paste puts it back.
+#[test]
+fn a_page_cut_from_the_thumbnails_leaves_and_pastes_back() {
+    let mut h = harness("text-lines.pdf");
+    h.state_mut().insert_page();
+    h.run_steps(3);
+    let before = h.state().tab().doc.as_ref().expect("doc").page_count;
+
+    h.state_mut().tab_mut().organize.organize_selected = vec![0];
+    h.event(egui::Event::Cut);
+    h.run_steps(3);
+    assert!(h.state().clipboard_state.page_clipboard.is_some(), "the cut page was not copied");
+    assert_eq!(h.state().tab().doc.as_ref().expect("doc").page_count, before - 1, "the cut page stayed");
+
+    h.event(egui::Event::Paste(String::new()));
+    h.run_steps(3);
+    assert_eq!(h.state().tab().doc.as_ref().expect("doc").page_count, before, "the paste did not bring it back");
 }
 
 /// **Reported from use**: dragging pages to reorder them, repeatedly,

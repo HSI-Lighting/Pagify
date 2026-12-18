@@ -133,16 +133,11 @@ mod tests_support;
 const COMMAND_INPUT: &str = "pagify::command_input";
 /// About how wide a page is drawn in the Organize grid; the real width is
 /// whatever makes a whole number of columns fill the panel.
-const GRID_CELL_PT: f32 = 90.0;
+const GRID_CELL_PT: f32 = 170.0;
 /// The narrowest a page is ever drawn in the Organize grid.
 const GRID_CELL_MIN_PT: f32 = 48.0;
 /// The gap, across and down, between the Organize grid's pages.
 const GRID_GAP_PT: f32 = 8.0;
-/// The Organize grid's side panel. **Its own id, not the Pages rail's
-/// `"thumbs"`**: a panel remembers its width under its id, so with one id
-/// each of them opened at whatever width the other had last been left at —
-/// and the grid left the rail at whatever the grid had grown to.
-const ORGANIZE_GRID_PANEL: &str = "organize_grid";
 const MARKUP_INK: Color = Color { r: 0xFF, g: 0x5C, b: 0x8A, a: 0xFF };
 /// The colour a signature is drawn in.
 ///
@@ -3717,7 +3712,11 @@ impl PagifyApp {
         // has focus — a text field with focus means ⌘C is meant for it, or
         // for `copy_selection`'s own text-selection path below, not for
         // whatever happens to be sitting selected on the page.
-        if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_object_selection() {
+        if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_organize_selection() {
+            // Pages cut from the thumbnails: copied, then removed — the same
+            // pair Copy and Delete are, so a Paste puts them back anywhere.
+            self.delete_organize_selection();
+        } else if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_object_selection() {
             // Cut is copy-then-delete through the same paths, so a placed
             // picture in a group is copied as itself and removed with the rest.
             self.delete_selection();
@@ -4648,7 +4647,7 @@ impl PagifyApp {
         // Nothing open means nothing to thumbnail — an empty rail is a strip of
         // furniture that does not do anything.
         if self.ui_state.organize_open && !backstage && self.tab_mut().doc.is_some() {
-            self.draw_organize_grid(&ctx, ui);
+            // No rail: the grid is the main view, drawn by `draw_page_canvas`.
         } else if self.ui_state.show_thumbs && !backstage && self.tab_mut().doc.is_some() {
             let modifiers = ctx.input(|i| i.modifiers);
             let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
@@ -5033,7 +5032,11 @@ impl PagifyApp {
                 return;
             }
 
-            self.draw_pages(ui, &ctx, command_id);
+            if self.ui_state.organize_open {
+                self.draw_organize_grid(&ctx, ui);
+            } else {
+                self.draw_pages(ui, &ctx, command_id);
+            }
         });
         home_command
     }
