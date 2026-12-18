@@ -3259,6 +3259,7 @@ impl PagifyApp {
                         || (c == "fill" && self.prefs_state.draw_fill)
                         || (c == "ortho" && self.prefs_state.ortho)
                         || (c == "pagesrail" && self.ui_state.show_thumbs)
+                        || (c == "thumbnails" && self.ui_state.organize_open)
                         || (c == "exact" && self.prefs_state.exact_pages)
                         || (c == "appearance" && theme::mode() == theme::Mode::Light)
                         || (c == "hand" && show_hand_by_default)
