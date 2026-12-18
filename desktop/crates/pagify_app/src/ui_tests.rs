@@ -3030,6 +3030,36 @@ fn a_page_selected_in_the_plain_rail_copies_without_opening_organize() {
     );
 }
 
+/// **Reported from use: "after moving a page every thumbnail goes blank".**
+/// With the render worker on, the grid has a picture for every page, and after
+/// a move it has a picture for every page again.
+#[test]
+fn the_organize_grid_has_every_thumbnail_again_after_a_page_is_moved() {
+    let mut h = async_harness(&fixture("pages-ladder.pdf"));
+    h.state_mut().toggle_organize_grid();
+    let settle = |h: &mut Harness<'static, PagifyApp>| {
+        for _ in 0..300 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.run_steps(1);
+            let doc = h.state().tab().doc.as_ref().expect("doc");
+            if doc.caches.thumbs.len() == doc.page_count {
+                return;
+            }
+        }
+    };
+    settle(&mut h);
+    let pages = h.state().tab().doc.as_ref().expect("doc").page_count;
+    assert!(pages >= 3);
+    assert_eq!(h.state().tab().doc.as_ref().expect("doc").caches.thumbs.len(), pages, "before the move");
+    let order: Vec<usize> = std::iter::once(1).chain(std::iter::once(0)).chain(2..pages).collect();
+    h.state().tab().doc.as_ref().expect("doc").session
+        .execute(pdf_core::command::Command::ReorderPages { order }).expect("reorder");
+    h.state_mut().refresh_after_page_change();
+    settle(&mut h);
+    let doc = h.state().tab().doc.as_ref().expect("doc");
+    assert_eq!(doc.caches.thumbs.len(), pages, "after the move");
+}
+
 /// **Asked for: "the user can't cut and paste a page".** Ctrl+X on a page
 /// selected in the thumbnails copies it out and removes it; Paste puts it back.
 #[test]

@@ -5033,6 +5033,12 @@ impl PagifyApp {
             }
 
             if self.ui_state.organize_open {
+                // `draw_pages` is where finished renders are filed; without it
+                // here every thumbnail asked for stayed "in flight" for good,
+                // and after a move none came back (reported from use).
+                self.collect_renders(&ctx);
+                self.collect_previews(&ctx);
+                self.collect_facts();
                 self.draw_organize_grid(&ctx, ui);
             } else {
                 self.draw_pages(ui, &ctx, command_id);
