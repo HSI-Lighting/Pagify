@@ -3060,6 +3060,22 @@ fn the_organize_grid_has_every_thumbnail_again_after_a_page_is_moved() {
     assert_eq!(doc.caches.thumbs.len(), pages, "after the move");
 }
 
+/// **Asked for: Thumbnail View is lit while the grid is open**, so the reader
+/// can see it is on and that clicking it again goes back.
+#[test]
+fn thumbnail_view_is_lit_while_the_grid_is_open() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness("text-lines.pdf");
+    h.state_mut().tab_mut().ribbon = Tab::Organize;
+    h.run_steps(3);
+    let lit = |h: &Harness<'static, PagifyApp>| h.get_by_label("Thumbnail View").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(!lit(&h), "lit before the grid is open");
+    h.get_by_label("Thumbnail View").click();
+    h.run_steps(3);
+    assert!(h.state().ui_state.organize_open, "the click did not open the grid");
+    assert!(lit(&h), "not lit while the grid is open");
+}
+
 /// **Asked for: "the user can't cut and paste a page".** Ctrl+X on a page
 /// selected in the thumbnails copies it out and removes it; Paste puts it back.
 #[test]
