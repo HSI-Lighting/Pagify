@@ -374,11 +374,16 @@ fn dimension(annot: &Dict) -> Option<Dimension> {
     serde_json::from_str(&read_text(annot.get(MEASURE_KEY.as_bytes())?)?).ok()
 }
 
-/// Every measurement and comment still held as a placed stamp, written as what it is.
+/// Every measurement and comment still held as a placed stamp, written as what it is,
+/// and the articles drawn on the pages written as threads.
 ///
 /// `append` for a file that may only be added to — a signed one. Bytes with no
 /// such stamp come back as they went in.
 pub(crate) fn standardise(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
+    super::article::thread(as_standard(bytes, append)?, append)
+}
+
+fn as_standard(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
     let held = |key: &str| bytes.windows(key.len()).any(|w| w == key.as_bytes());
     if !held(MEASURE_KEY) && !held(COMMENT_KEY) {
         return Ok(bytes);

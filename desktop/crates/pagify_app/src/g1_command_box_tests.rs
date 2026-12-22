@@ -145,24 +145,6 @@ fn a_search_of_two_words_can_be_typed_after_ctrl_f() {
     assert_eq!(h.state().cmd.input(), "find two words", "typed text did not land after the prefill");
 }
 
-/// Swap needs two numbers, so after the Space fix its prefill is the way
-/// to give them. Typed after an earlier command, they landed *in front of*
-/// the prefilled word: `1 2swappages `.
-#[test]
-fn swap_takes_its_two_pages_typed_after_the_prefill() {
-    let mut h = on_organize("pages-ladder.pdf");
-    focus_box(&mut h);
-    type_text(&mut h, "fit");
-    press(&mut h, egui::Key::Enter);
-
-    click_label(&mut h, "Swap");
-    assert_eq!(h.state().cmd.input(), "swappages ");
-    assert!(box_has_focus(&h), "the box did not take focus");
-
-    type_text(&mut h, "1 2");
-    assert_eq!(h.state().cmd.input(), "swappages 1 2");
-}
-
 /// Up recalls an earlier line into the box; what is typed next belongs at
 /// the end of it, as in any shell.
 #[test]
@@ -178,9 +160,8 @@ fn typing_after_a_recalled_line_goes_on_its_end() {
     assert_eq!(h.state().cmd.input(), "zoom fitx");
 }
 
-/// Delete, Extract and Move ran their bare command and got a red usage
-/// error and an empty box. Now Delete and Move wait in the box for their
-/// pages, and Extract opens a dialog for its pages and its file.
+/// Extract ran its bare command and got a red usage error and an empty box.
+/// Now it opens a dialog for its pages and its file.
 #[test]
 fn an_extract_button_asks_in_a_dialog_and_leaves_the_box_alone() {
     let mut h = on_organize("pages-ladder.pdf");
@@ -198,48 +179,18 @@ fn an_extract_button_asks_in_a_dialog_and_leaves_the_box_alone() {
     assert_eq!(h.state().tab().doc.as_ref().map(|d| d.page_count), Some(5), "Extract changed the document");
 }
 
+/// These used to run into a usage error, or wait in the box for page numbers.
 #[test]
-fn a_button_whose_bare_command_cannot_succeed_waits_for_its_arguments() {
-    for (label, verb) in [("Delete", "deletepage"), ("Move", "movepage")] {
+fn the_page_buttons_ask_in_a_window_and_leave_the_box_alone() {
+    use pagify_shell::verbs::PageTool;
+    for (label, tool) in [("Delete", PageTool::Delete), ("Move", PageTool::Move), ("Swap", PageTool::Swap), ("Insert", PageTool::Insert)] {
         let mut h = on_organize("pages-ladder.pdf");
-        // Something typed before, so the stored caret is not the end.
-        focus_box(&mut h);
-        type_text(&mut h, "fit");
-        press(&mut h, egui::Key::Enter);
-        let before = echoes(&h);
-
         click_label(&mut h, label);
-
-        assert_eq!(echoes(&h), before, "{label} ran a command");
         assert!(errors(&h).is_empty(), "{label} raised an error: {:?}", errors(&h));
-        assert_eq!(h.state().cmd.input(), format!("{verb} "), "{label} did not leave its verb in the box");
-        assert!(box_has_focus(&h), "{label} did not focus the box");
-        let last = h.state().cmd.history().last().expect("a usage line");
-        assert_eq!(last.kind, pagify_shell::command::Kind::Info, "{label}: the usage is not an info line");
-        assert!(last.text.starts_with(&format!("usage: {verb}")), "{label}: {:?}", last.text);
+        assert_eq!(h.state().cmd.input(), "", "{label} left words in the box");
+        assert_eq!(h.state().tab().panels.page_ask.as_ref().map(|a| a.tool), Some(tool), "{label}");
         assert_eq!(h.state().tab().doc.as_ref().map(|d| d.page_count), Some(5), "{label} changed the document");
-
-        // And the pages typed next follow the verb.
-        type_text(&mut h, "2");
-        assert_eq!(h.state().cmd.input(), format!("{verb} 2"), "{label}: typing did not land at the end");
     }
-}
-
-/// A click that only fills the box is not a command: a tool armed for a pick
-/// is not cancelled by it.
-#[test]
-fn a_click_that_only_fills_the_box_keeps_the_armed_tool() {
-    let mut h = on_organize("pages-ladder.pdf");
-    h.state_mut().submit("measure");
-    assert!(h.state().tab().tool.is_some(), "measure did not arm");
-
-    click_label(&mut h, "Delete");
-
-    assert!(h.state().tab().tool.is_some(), "the fill cancelled the armed tool");
-    assert!(
-        !h.state().cmd.history().iter().any(|e| e.text.contains("cancelled")),
-        "the fill said it cancelled a pick"
-    );
 }
 
 /// The start screen's Tool Wizard cards send `extract` and `import` bare
@@ -271,21 +222,12 @@ fn the_extract_card_with_nothing_open_says_to_open_a_pdf_first() {
 #[test]
 fn a_click_runs_fills_or_asks_for_a_file_by_what_the_bare_command_would_get() {
     // Runs as it always did.
-    for command in ["insertpage", "reversepages", "thumbnails", "rotatepages", "line", "open", "saveas", "extracttext", "calibrate"] {
+    for command in ["insertpage", "deletepage", "movepage", "swappages", "reversepages", "thumbnails", "rotatepages", "line", "open", "saveas", "extracttext", "calibrate"] {
         assert_eq!(ribbon_click(command), RibbonClick::Run, "{command}");
     }
     // The table's own fill-and-wait buttons keep waiting, with no usage line added.
-    for command in ["swappages ", "note "] {
+    for command in ["find ", "note "] {
         assert_eq!(ribbon_click(command), RibbonClick::Fill(None), "{command}");
-    }
-    // A bare command the parser refuses fills the box instead, usage line in hand.
-    for command in ["deletepage", "movepage"] {
-        match ribbon_click(command) {
-            RibbonClick::Fill(Some(usage)) => {
-                assert!(usage.starts_with(&format!("usage: {command}")), "{command}: {usage}")
-            }
-            other => panic!("{command}: {other:?}"),
-        }
     }
     // A fully specified line is a command and runs, as does a typed one with its path.
     for command in ["extract 1-3 out.pdf", "deletepage 2", "movepage 5 2", "import other.pdf 1-2"] {
@@ -297,12 +239,12 @@ fn a_click_runs_fills_or_asks_for_a_file_by_what_the_bare_command_would_get() {
     assert_eq!(ribbon_click("extract"), RibbonClick::Extract);
 }
 
-/// The survey behind the rule: of every ribbon button, only these three
-/// run a bare command the parser refuses. Pinned so a button added later
+/// The survey behind the rule: of every ribbon button, only this one
+/// runs a bare command the parser refuses. Pinned so a button added later
 /// that needs words is a decision somebody made, not a red error a tester
 /// finds — the rule above catches it either way.
 #[test]
-fn only_delete_extract_and_move_run_a_bare_command_the_parser_refuses() {
+fn only_extract_runs_a_bare_command_the_parser_refuses() {
     let mut asked: Vec<&str> = Vec::new();
     for tab in Tab::ALL {
         for (_glyph, _label, command) in tab.leading().iter().chain(tab.buttons()) {
@@ -316,7 +258,7 @@ fn only_delete_extract_and_move_run_a_bare_command_the_parser_refuses() {
     }
     asked.sort();
     asked.dedup();
-    assert_eq!(asked, ["deletepage", "extract", "movepage"]);
+    assert_eq!(asked, ["extract"]);
 }
 
 /// **Reported from use (report 10): "Extract lacks a UI".** The card used to

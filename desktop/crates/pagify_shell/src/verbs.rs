@@ -165,6 +165,8 @@ pub enum Verb {
     BlankDocWindow,
     /// `croppages`, `split`, `toimage`...: ask what that tool needs in its window.
     PageToolWindow(PageTool),
+    /// `manual`, `shortcuts`, `about`.
+    HelpWindow(HelpPage),
     Page(PageTarget),
     Zoom(ZoomTarget),
     /// Rotate the *page*, in degrees clockwise. Quarter turns only — PDF stores
@@ -622,6 +624,18 @@ pub enum PageTool {
     ToImage,
     ToHtml,
     ToText,
+    Delete,
+    Move,
+    Swap,
+    Insert,
+}
+
+/// The parts of the Help window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpPage {
+    Manual,
+    Shortcuts,
+    About,
 }
 
 /// A paper size by name, or `WxH` in points.
@@ -813,7 +827,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     // Kept in step with `Tab::buttons` by `every_ribbon_button_runs_a_command`,
     // because two hand-maintained lists of a hundred and fifty names each will
     // not stay in step on their own.
-    ("about", "the documentation phase", "the About Pagify tool"),
     ("accesscheck", "the accessibility phase", "the Full Check tool"),
     ("accessreport", "the accessibility phase", "the Accessibility Report tool"),
     ("add3d", "the editing phase", "the Add 3D tool"),
@@ -885,7 +898,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("sendbulk", "the signing phase", "the Send in Bulk tool"),
     ("sendreview", "the sharing phase", "the Send for Review tool"),
     ("sharelink", "the sharing phase", "the Share Link tool"),
-    ("shortcuts", "the documentation phase", "the Keyboard Shortcuts tool"),
     ("signbranding", "the signing phase", "the Add E-Sign Branding tool"),
     ("snapshot", "the capture phase", "the Snapshot tool"),
     ("tagspanel", "the accessibility phase", "the Tags Panel tool"),
@@ -1033,7 +1045,7 @@ fn split_path_and_extra(tail: &str) -> Option<(String, String)> {
 pub fn claimed_tokens() -> Vec<&'static str> {
     let mut tokens = vec![
         "open", "close", "save", "saveas", "blankdoc", "page", "p", "next", "zoom", "z", "fit",
-        "rotate", "undo", "redo", "pdfium", "version", "checkupdate", "quit", "exit", "help",
+        "rotate", "undo", "redo", "pdfium", "version", "checkupdate", "quit", "exit", "help", "manual", "shortcuts", "about",
         "close!", "quit!", "exit!",
         // Several page operations are spelt out rather than taking the short
         // word: `delete`, `insert`, `scale`, `mp` and `dist` are all live
@@ -1082,10 +1094,10 @@ pub fn help_text(topic: Option<&str>) -> Vec<String> {
         "document   open close save saveas quit".into(),
         "           close! / quit! discard unsaved marks — the plain forms refuse".into(),
         "view       page <n|next|prev|first|last>   zoom <percent|in|out|fit|width|actual>   rotate [90]".into(),
-        "organize   extract <pages> <file>   import <file> [pages]   deletepage <pages>   insertpage   movepage <pages> <before>".into(),
+        "organize   extract <pages> <file>   import <file> [pages]   deletepage <pages>   insertpage blank   movepage <pages> <before>".into(),
         "review     highlight   note <text>".into(),
         "text       find <text>   findnext / fn   findprev / fp   — ⌘C copies a selection".into(),
-        "           reflow — rebuild this page's reading order, when it does not read right".into(),
+        "           reflow — read this page as plain text that fits the window".into(),
         "measure    calibrate [distance] [unit]   pagescale   measure <distance|perimeter|area>   measure export [file]".into(),
         "edit       undo redo".into(),
         "text       textlayer   — what kind of text this page has, and why selection".into(),
@@ -1364,6 +1376,7 @@ fn parse_document_edits(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "duplicatepage" => {
             Ok(Verb::DuplicatePages(rest.first().copied().unwrap_or("").to_string()))
         }
+        "swappages" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Swap)),
         "swappages" => match (rest.first(), rest.get(1)) {
             (Some(a), Some(b)) => match (a.parse::<usize>(), b.parse::<usize>()) {
                 (Ok(a), Ok(b)) => Ok(Verb::SwapPages { a, b }),
@@ -1520,11 +1533,15 @@ fn parse_file_and_view(head: &str, rest: &[&str], tail: &str) -> Option<Result<V
         },
         // `delete` / `del` are the kernel's, and erase geometry. A page
         // delete has to be spelt out — see the note in claimed_tokens().
+        "deletepage" | "delpage" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Delete)),
         "deletepage" | "delpage" => match rest.first() {
             Some(pages) => Ok(Verb::DeletePages((*pages).to_string())),
             None => Err("usage: deletepage <pages>   e.g. deletepage 4, or deletepage 2-5".into()),
         },
-        "insertpage" => Ok(Verb::InsertPage),
+        "insertpage" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Insert)),
+        "insertpage" if rest[0].eq_ignore_ascii_case("blank") => Ok(Verb::InsertPage),
+        "insertpage" => Err("insertpage: on its own it asks; `insertpage blank` puts an empty page here.".into()),
+        "movepage" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Move)),
         "movepage" => match (rest.first(), rest.get(1)) {
             (Some(pages), Some(before)) => match before.parse::<usize>() {
                 Ok(0) => Err("pages are numbered from 1".into()),
@@ -1622,6 +1639,9 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "redo" => Ok(Verb::Redo),
         "pdfium" => Ok(Verb::Pdfium),
         "version" => Ok(Verb::Version),
+        "manual" => Ok(Verb::HelpWindow(HelpPage::Manual)),
+        "shortcuts" => Ok(Verb::HelpWindow(HelpPage::Shortcuts)),
+        "about" => Ok(Verb::HelpWindow(HelpPage::About)),
         "checkupdate" => Ok(Verb::CheckUpdate),
         "textlayer" | "whytext" => Ok(Verb::TextLayer),
         "quit" | "exit" => Ok(Verb::Quit { force: false }),

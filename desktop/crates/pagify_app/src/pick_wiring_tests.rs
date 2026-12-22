@@ -1381,7 +1381,7 @@ fn a_pasted_fragments_own_width_matches_the_original_not_a_bare_reshape() {
     app.tab_mut().selection.selected = Some(Selected { kind: SelectedKind::Object, page: 0, object: run.object, rect: run.rect, what: "the words" });
     assert!(app.copy_object_selection());
     assert!(app.start_paste_ghost(None));
-    app.submit("insertpage");
+    app.submit("insertpage blank");
     let before: std::collections::HashSet<usize> = text_runs(&app, 0).iter().map(|r| r.object).collect();
     app.place_paste_ghost(0, AppPoint { x: 150.0, y: 150.0 });
 

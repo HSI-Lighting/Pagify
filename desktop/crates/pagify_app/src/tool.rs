@@ -543,7 +543,7 @@ pub(crate) enum ToolEffect {
     /// else needs those fields apart from that call.
     OpenPasscodePrompt(Awaiting),
     /// ArticleBox's hand-off: an area is drawn, and the title that names
-    /// it is asked for next, in `pending_article_box`.
+    /// it is asked for next, in `pending_comment`.
     OpenArticleBoxPrompt(PendingArticleBox),
     /// Calibrate's hand-off: two points are down, and the real length between
     /// them is asked for next.

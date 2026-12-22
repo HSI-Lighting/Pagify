@@ -979,3 +979,27 @@ fn a_document_signed_in_another_scheme_is_not_verified_and_never_judged() {
         assert!(!said.contains("never signed"), "{what}: {said}");
     }
 }
+
+/// Signing used to put a new form in place of the document's own, and every
+/// field on it was gone.
+#[test]
+fn signing_keeps_the_fields_a_form_already_has() {
+    let fields = |bytes: &[u8]| -> Vec<u32> {
+        use pdf_core::pdf::Object;
+        let file = File::parse(bytes).expect("parse");
+        let root = file.resolve(file.trailer().get(b"Root").unwrap()).unwrap();
+        let Some(form) = root.as_dict().unwrap().get(b"AcroForm") else { return Vec::new() };
+        match file.resolve(file.resolve(form).unwrap().as_dict().unwrap().get(b"Fields").unwrap()).unwrap() {
+            Object::Array(items) => items.iter().filter_map(|f| f.as_reference()).map(|(n, _)| n).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let before = fields(&std::fs::read(harness::fixture_path("forms.pdf")).expect("fixture"));
+    let (once, identity) = signed("forms.pdf");
+    let after = fields(&once);
+    assert_eq!(after.len(), before.len() + 1, "{before:?} became {after:?}");
+    assert!(before.iter().all(|f| after.contains(f)), "{before:?} became {after:?}");
+
+    let twice = sign::sign(&File::parse(&once).unwrap(), &identity, &sign::Reason::default()).expect("sign again");
+    assert!(twice.windows(12).any(|w| w == b"(Signature2)"), "two fields of one name");
+}

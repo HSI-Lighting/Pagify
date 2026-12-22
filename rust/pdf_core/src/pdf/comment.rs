@@ -48,6 +48,7 @@ pub(crate) fn standard(annot: &mut Dict) -> bool {
         CommentKind::Stamp => ("Stamp", "Stamp"),
         CommentKind::Insert => ("Caret", "Insert Text"),
         CommentKind::Replace => ("Caret", "Replace Text"),
+        CommentKind::Article => ("Square", "Article"),
     };
     annot.set(b"Subtype", name(subtype));
     annot.set(b"Subj", text(subject));
@@ -56,6 +57,7 @@ pub(crate) fn standard(annot: &mut Dict) -> bool {
         annot.set(b"Contents", text(&words));
     }
     match what {
+        CommentKind::Article => annot.set(b"C", Object::Array([color.r, color.g, color.b].map(share).to_vec())),
         CommentKind::Textbox | CommentKind::Callout => {
             let (size, ink) = parts.first().map_or((12.0, color), |p| (p.size, p.color));
             let part = |byte: u8| (f64::from(byte) / 255.0 * 1e4).round() / 1e4;

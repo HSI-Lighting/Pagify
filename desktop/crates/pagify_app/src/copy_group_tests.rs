@@ -1631,7 +1631,7 @@ fn the_owners_tira_60_strip_is_lifted_whole() {
     assert!(!items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Text { .. })), "a word was typed again");
     assert!(items.iter().any(|(c, ..)| matches!(c, ObjectClipboard::Lifted { .. })), "the strip was not lifted");
 
-    app.submit("insertpage");
+    app.submit("insertpage blank");
     let page = app.tab().view_state.page;
     let before = runs_on(&app, page).len();
     app.paste_object_selection();

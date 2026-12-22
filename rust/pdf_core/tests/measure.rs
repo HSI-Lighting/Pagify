@@ -291,7 +291,7 @@ fn comment(what: CommentKind, rect: Rect, points: &[(f32, f32)], says: &str) -> 
         .enumerate()
         .map(|(i, c)| Glyph { ch: c.into(), id: 0, x: rect.left + 4.0 + i as f32 * 7.0, y: rect.top + 14.0, radians: 0.0 })
         .collect();
-    let drawn = !matches!(what, CommentKind::Insert | CommentKind::Replace);
+    let drawn = !matches!(what, CommentKind::Insert | CommentKind::Replace | CommentKind::Article);
     let part = TextPart { font: "Helvetica".into(), font_asset: None, size: 12.0, color: ink, glyphs, scale_x: 1.0 };
     Annotation::Comment {
         what,
@@ -463,4 +463,93 @@ fn a_comment_is_not_moved_onto_a_lock() {
     let by = Point { x: 90.0, y: 0.0 };
     assert!(history.execute(Command::MoveComment { page_index: 0, index: n, by }, &mut doc).is_err(), "moved onto a lock");
     history.execute(Command::MoveComment { page_index: 0, index: n, by: Point { x: 0.0, y: 60.0 } }, &mut doc).expect("beside it");
+}
+
+/// Each thread the file lists: its title, and the page number and left edge of
+/// every bead, going round by `/N` until it is back at the first.
+fn threads(bytes: &[u8]) -> Vec<(String, Vec<(u32, f64)>)> {
+    use pdf_core::pdf::{Dict, File, Object};
+    let file = File::parse(bytes).expect("parse");
+    let get = |o: &Object| file.resolve(o).ok().and_then(|o| o.as_dict().cloned());
+    let list = |d: &Dict, key: &[u8]| match d.get(key).and_then(|o| file.resolve(o).ok()) {
+        Some(Object::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let root = get(file.trailer().get(b"Root").unwrap()).unwrap();
+    let mut on_pages = Vec::new();
+    for page in list(&get(root.get(b"Pages").unwrap()).unwrap(), b"Kids") {
+        on_pages.extend(list(&get(&page).unwrap(), b"B").iter().map(|b| b.as_reference().unwrap().0));
+    }
+    let mut seen = Vec::new();
+    let found = list(&root, b"Threads")
+        .iter()
+        .map(|thread| {
+            let own = thread.as_reference().unwrap().0;
+            let thread = get(thread).unwrap();
+            let Object::HexString(hex) = get(thread.get(b"I").unwrap()).unwrap().get(b"Title").unwrap().clone() else {
+                panic!("no title")
+            };
+            let title = hex.chunks(2).map(|h| u8::from_str_radix(std::str::from_utf8(h).unwrap(), 16).unwrap() as char).collect();
+            let first = thread.get(b"F").unwrap().as_reference().unwrap().0;
+            let (mut at, mut beads) = (first, Vec::new());
+            loop {
+                let bead = get(&Object::Reference(at, 0)).expect("a bead");
+                assert_eq!(bead.get(b"T").unwrap().as_reference().unwrap().0, own);
+                let Object::Array(r) = bead.get(b"R").unwrap().clone() else { panic!("no place") };
+                beads.push((bead.get(b"P").unwrap().as_reference().unwrap().0, r[0].as_f64().unwrap().round()));
+                seen.push(at);
+                at = bead.get(b"N").unwrap().as_reference().unwrap().0;
+                if at == first {
+                    return (title, beads);
+                }
+            }
+        })
+        .collect();
+    seen.sort();
+    on_pages.sort();
+    assert_eq!(seen, on_pages, "a page does not list its beads");
+    found
+}
+
+#[test]
+fn articles_are_saved_as_threads_and_kept_in_step() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("pages-ladder.pdf");
+    let article = |left: f32, says: &str| {
+        comment(CommentKind::Article, Rect { left, top: 40.0, right: left + 60.0, bottom: 120.0 }, &[], says)
+    };
+    // The second box of "News" is drawn before the first: they read in page order.
+    for (page, mark) in [(2, article(30.0, "News")), (0, article(20.0, "News")), (1, article(50.0, "Sport"))] {
+        doc.add_annotation(page, &mark).expect("add");
+    }
+    let bytes = |doc: &mut PdfiumDocument| {
+        let mut out = Vec::new();
+        doc.save_full_copy(&mut out).expect("save");
+        out
+    };
+    let first = bytes(&mut doc);
+    let found = threads(&first);
+    assert_eq!(found.iter().map(|(t, b)| (t.as_str(), b.len())).collect::<Vec<_>>(), [("News", 2), ("Sport", 1)]);
+    assert!(found[0].1[0].1 < found[0].1[1].1, "not in page order: {found:?}");
+
+    // Opened again: the box is still one, and a save adds nothing.
+    let mut doc = PdfiumDocument::open_bytes(first, None).expect("reopen");
+    assert!(matches!(
+        &doc.annotations(1).expect("read")[0].annotation,
+        Annotation::Comment { what: CommentKind::Article, text, .. } if text == "Sport"
+    ));
+    assert_eq!(threads(&bytes(&mut doc)), found);
+
+    // Flattening the marks into the pages leaves the guides as they were.
+    assert_eq!(threads(&doc.flatten_marks().expect("flatten")), found);
+
+    // Renamed into the other article, then taken away.
+    doc.reword_comment(1, 0, "News").expect("rename");
+    let one = threads(&bytes(&mut doc));
+    assert_eq!(one.iter().map(|(t, b)| (t.as_str(), b.len())).collect::<Vec<_>>(), [("News", 3)]);
+    for page in 0..3 {
+        doc.remove_annotation(page, 0).expect("remove");
+    }
+    assert_eq!(threads(&bytes(&mut doc)), []);
 }

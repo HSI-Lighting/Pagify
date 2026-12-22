@@ -66,17 +66,15 @@ pub(crate) enum Tab {
     Form,
     Protect,
     PagiSign,
-    Share,
-    Accessibility,
     Help,
     Draw,
 }
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 14] = [
+    pub(crate) const ALL: [Tab; 12] = [
         Tab::File, Tab::Home, Tab::Edit, Tab::Convert,
         Tab::Organize, Tab::Comment, Tab::View, Tab::Form,
-        Tab::Protect, Tab::PagiSign, Tab::Share, Tab::Accessibility,
+        Tab::Protect, Tab::PagiSign,
         Tab::Help, Tab::Draw,
     ];
 
@@ -92,8 +90,6 @@ impl Tab {
             Tab::Form => "Form",
             Tab::Protect => "Protect",
             Tab::PagiSign => "PagiSign",
-            Tab::Share => "Share",
-            Tab::Accessibility => "Accessibility",
             Tab::Help => "Help",
             Tab::Draw => "Draw",
         }
@@ -122,7 +118,6 @@ impl Tab {
 
     /// The Home tab's ribbon buttons, in order.
     const HOME_BUTTONS: &[Tool] = &[
-                ("\u{E412}", "Snapshot", Command::Verb("snapshot")),
                 ("\u{E14D}", "Copy", Command::Verb("copy")),
                 ("\u{E8E7}", "Bookmark", Command::Verb("bookmark")),
                 ("\u{E8FF}", "Zoom In", Command::Verb("zoom in")),
@@ -144,7 +139,6 @@ impl Tab {
                 ("\u{F82B}", "Highlight", Command::Tool(ToolId::Highlight, "highlight")),
                 ("\u{E418}", "Rotate Pages", Command::Verb("rotatepages")),
                 ("\u{E145}", "Insert", Command::Verb("insertpage")),
-                ("\u{E329}", "From Scanner", Command::Verb("fromscanner")),
                 ("\u{E746}", "Fill & Sign", Command::Verb("fillsign")),
                 // The two a form actually asks for, one press away.
                 ("\u{E668}", "Tick", Command::Verb("fillsign tick")),
@@ -204,7 +198,7 @@ impl Tab {
                 ("\u{E173}", "Duplicate", Command::Verb("duplicatepage")),
                 ("\u{F232}", "Replace", Command::Verb("replacepage")),
                 ("\u{E0B6}", "Split", Command::Verb("split")),
-                ("\u{E8D4}", "Swap", Command::Verb("swappages ")),
+                ("\u{E8D4}", "Swap", Command::Verb("swappages")),
                 ("\u{EAF4}", "Interleaving", Command::Verb("interleave")),
                 ("\u{E418}", "Rotate Pages", Command::Verb("rotatepages")),
                 ("\u{E3BE}", "Crop Pages", Command::Verb("croppages")),
@@ -354,48 +348,20 @@ impl Tab {
                 ("\u{F775}", "Manage Signatures", Command::Verb("managesignatures")),
                 ("\u{E877}", "Apply All Signatures", Command::Verb("applysignatures")),
                 ("\u{EAE2}", "Add Text", Command::Tool(ToolId::AddText, "addtext")),
-                ("\u{E8F3}", "Comb Field", Command::Verb("combfield")),
                 ("\u{EF6C}", "Predefined Text", Command::Verb("predefinedtext")),
                 ("\u{EB54}", "Rectangle", Command::Tool(ToolId::SignRectangle, "signrectangle")),
                 ("\u{E668}", "Check", Command::Verb("signcheck")),
                 ("\u{EF4A}", "Dot", Command::Verb("signdot")),
                 ("\u{E5CD}", "Cross", Command::Verb("signcross")),
                 ("\u{F108}", "Line", Command::Tool(ToolId::SignLine, "signline")),
-                ("\u{F0D2}", "Request Signature", Command::Verb("requestsignature")),
-                ("\u{F187}", "Send in Bulk", Command::Verb("sendbulk")),
-                ("\u{F728}", "Create Online Form", Command::Verb("onlineform")),
                 ("\u{EF3E}", "Document Status", Command::Verb("documentstatus")),
-                ("\u{E06B}", "Add E-Sign Branding", Command::Verb("signbranding")),
-    ];
-
-    /// The Share tab's ribbon buttons, in order.
-    const SHARE_BUTTONS: &[Tool] = &[
-                ("\u{E159}", "Email", Command::Verb("email")),
-                ("\u{EA5E}", "Attach to Email", Command::Verb("emailattach")),
-                ("\u{E80D}", "Share Link", Command::Verb("sharelink")),
-                ("\u{E560}", "Send for Review", Command::Verb("sendreview")),
-                ("\u{E8E1}", "Track Reviews", Command::Verb("trackreviews")),
-                ("\u{F15C}", "Cloud Storage", Command::Verb("cloudstorage")),
-    ];
-
-    /// The Accessibility tab's ribbon buttons, in order.
-    const ACCESSIBILITY_BUTTONS: &[Tool] = &[
-                ("\u{E6B1}", "Full Check", Command::Verb("accesscheck")),
-                ("\u{F071}", "Accessibility Report", Command::Verb("accessreport")),
-                ("\u{E893}", "Autotag Document", Command::Verb("autotag")),
-                ("\u{E242}", "Reading Order", Command::Verb("readingorder")),
-                ("\u{E43F}", "Set Alternate Text", Command::Verb("alttext")),
-                ("\u{F05B}", "Tags Panel", Command::Verb("tagspanel")),
-                ("\u{E92C}", "Reading Options", Command::Verb("readingoptions")),
     ];
 
     /// The Help tab's ribbon buttons, in order.
     const HELP_BUTTONS: &[Tool] = &[
-                ("\u{EA19}", "User Manual", Command::Verb("help")),
-                ("\u{EB9B}", "Quick Start", Command::Verb("quickstart")),
+                ("\u{EA19}", "User Manual", Command::Verb("manual")),
                 ("\u{EAE7}", "Keyboard Shortcuts", Command::Verb("shortcuts")),
                 ("\u{E923}", "Check for Updates", Command::Verb("checkupdate")),
-                ("\u{E868}", "Report an Issue", Command::Verb("reportissue")),
                 ("\u{E88E}", "About Pagify", Command::Verb("about")),
     ];
 
@@ -441,8 +407,6 @@ impl Tab {
             Tab::Form => Self::FORM_BUTTONS,
             Tab::Protect => Self::PROTECT_BUTTONS,
             Tab::PagiSign => Self::PAGISIGN_BUTTONS,
-            Tab::Share => Self::SHARE_BUTTONS,
-            Tab::Accessibility => Self::ACCESSIBILITY_BUTTONS,
             Tab::Help => Self::HELP_BUTTONS,
             Tab::Draw => Self::DRAW_BUTTONS,
         }

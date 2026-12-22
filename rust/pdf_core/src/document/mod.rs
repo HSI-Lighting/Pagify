@@ -2292,6 +2292,8 @@ pub enum CommentKind {
     Insert,
     /// A caret after words struck out, saying what goes in their place.
     Replace,
+    /// One box of an article, whose title it says: see [`crate::pdf::article`].
+    Article,
 }
 
 /// How big a measurement's figure is set, and its arrowheads, in points.

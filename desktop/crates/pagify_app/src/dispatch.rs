@@ -479,6 +479,7 @@ impl crate::PagifyApp {
             Effect::NewBlank { size, path } => self.new_blank(&path, size),
             Effect::NewBlankDialog(size) => self.new_blank_dialog(size),
             Effect::PageToolWindow(tool) => self.open_page_tool(tool),
+            Effect::HelpWindow(page) => self.ui_state.help = Some(page),
             Effect::BlankPaperWindow => self.ui_state.blank_paper = Some(Default::default()),
             Effect::RunExtract { pages, dest } => self.extract(&pages, &dest),
             Effect::RunImport { source, pages } => self.import(&source, &pages),
@@ -910,7 +911,7 @@ impl crate::PagifyApp {
                     None => {
                         let count = doc.session.signature_count();
                         self.say_info(if count == 0 {
-                            "not signed. `certify <certificate.p12>` signs it.".to_string()
+                            "not signed yet.".to_string()
                         } else {
                             format!(
                                 "{count} signature{}. Anything written after a \
@@ -918,6 +919,7 @@ impl crate::PagifyApp {
                                 if count == 1 { "" } else { "s" }
                             )
                         });
+                        self.open_sign_window();
                     }
                     Some(path) => {
                         if !path.is_file() {

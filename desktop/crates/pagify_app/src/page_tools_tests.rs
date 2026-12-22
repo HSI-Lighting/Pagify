@@ -173,6 +173,10 @@ fn every_page_tool_opens_its_window_and_draws() {
         ("toimage", PageTool::ToImage),
         ("tohtml", PageTool::ToHtml),
         ("toother", PageTool::ToText),
+        ("deletepage", PageTool::Delete),
+        ("movepage", PageTool::Move),
+        ("swappages", PageTool::Swap),
+        ("insertpage", PageTool::Insert),
     ] {
         let mut h = harness("pages-ladder.pdf");
         h.state_mut().submit(command);
@@ -247,4 +251,115 @@ fn the_exports_over_real_files() {
             }
         }
     }
+}
+
+/// Which page each one was: every page of the ladder is a size of its own.
+fn page_order(app: &PagifyApp, before: &[(i32, i32)]) -> Vec<usize> {
+    sizes(app).iter().map(|s| before.iter().position(|b| b == s).expect("a page of its own size")).collect()
+}
+
+#[test]
+fn delete_move_and_swap_do_what_their_window_says_and_undo_in_one_step() {
+    let mut app = PagifyApp::new(Some(&fixture("pages-ladder.pdf")));
+    let before = sizes(&app);
+    let count = before.len();
+    let all: Vec<usize> = (0..count).collect();
+    assert_eq!(page_order(&app, &before), all, "the pages are not told apart by size");
+
+    assert_eq!(app.run_page_tool(&PageAsk { other: 1, after: false, ..ask(PageTool::Move, "2-3") }), Ok(None));
+    assert_eq!(page_order(&app, &before)[..3], [1, 2, 0]);
+    app.submit("undo");
+    assert_eq!(app.run_page_tool(&PageAsk { one: 1, other: 3, ..ask(PageTool::Swap, "all") }), Ok(None));
+    assert_eq!(page_order(&app, &before)[..3], [2, 1, 0]);
+    app.submit("undo");
+    assert_eq!(app.run_page_tool(&ask(PageTool::Delete, "1-2")), Ok(None));
+    assert_eq!(page_order(&app, &before), all[2..]);
+    app.submit("undo");
+    assert_eq!(page_order(&app, &before), all, "one undo did not bring both pages back");
+
+    assert!(app.run_page_tool(&ask(PageTool::Delete, "all")).unwrap_err().contains("at least one"));
+    assert!(app.run_page_tool(&PageAsk { one: 2, other: 2, ..ask(PageTool::Swap, "all") }).is_err());
+    assert!(app.run_page_tool(&PageAsk { other: 1, ..ask(PageTool::Move, "1") }).unwrap_err().contains("already"));
+    assert!(app.run_page_tool(&PageAsk { other: count + 1, ..ask(PageTool::Move, "1") }).is_err());
+}
+
+#[test]
+fn insert_puts_blank_pages_or_another_files_where_it_was_told() {
+    let mut app = PagifyApp::new(Some(&fixture("pages-ladder.pdf")));
+    let before = sizes(&app);
+    app.submit("insertpage");
+    let mut insert = app.tab().panels.page_ask.clone().expect("no window");
+    (insert.how_many, insert.other, insert.after) = (2, 1, true);
+    assert_eq!(app.run_page_tool(&insert), Ok(None));
+    // The paper offered is the page's own.
+    assert_eq!(sizes(&app)[..4], [before[0], before[0], before[0], before[1]]);
+    app.submit("undo");
+    assert_eq!(sizes(&app), before);
+
+    insert.blank = false;
+    assert!(app.run_page_tool(&insert).unwrap_err().contains("Choose the file"));
+    app.tab_mut().panels.page_ask = Some(insert);
+    app.replace_with_file(Path::new(&fixture("text-lines.pdf")));
+    let insert = app.tab().panels.page_ask.clone().unwrap();
+    assert_eq!(app.run_page_tool(&PageAsk { source_pages: "1".into(), after: false, ..insert }), Ok(None));
+    assert_eq!(sizes(&app)[1..], before[..]);
+}
+
+#[test]
+fn the_page_windows_open_on_the_pages_picked() {
+    let mut app = PagifyApp::new(Some(&fixture("pages-ladder.pdf")));
+    app.tab_mut().organize.organize_selected = vec![0, 2];
+    app.submit("deletepage");
+    assert_eq!(app.tab().panels.page_ask.as_ref().unwrap().pages, "1,3");
+    app.submit("swappages");
+    let swap = app.tab().panels.page_ask.clone().unwrap();
+    assert_eq!((swap.one, swap.other), (1, 3));
+}
+
+#[test]
+fn reflow_shows_the_pages_words_and_goes_back() {
+    let mut h = harness("text-lines.pdf");
+    let word = h.state().tab().doc.as_ref().unwrap().session.text_runs(0).unwrap()[0].text.split_whitespace().next().unwrap().to_string();
+    h.state_mut().submit("reflow");
+    h.run_steps(3);
+    let parts = h.state().tab().panels.reflow.as_ref().expect("no reading view").parts.clone().expect("not read");
+    assert!(parts.iter().any(|(_, words)| words.contains(&word)), "{word}: {parts:?}");
+    h.get_by_label("Back to the page").click();
+    h.run_steps(3);
+    assert!(h.state().tab().panels.reflow.is_none());
+}
+
+#[test]
+fn every_part_of_help_draws_and_closes() {
+    for command in ["manual", "shortcuts", "about"] {
+        let mut h = harness("pages-ladder.pdf");
+        h.state_mut().submit(command);
+        h.run_steps(3);
+        assert!(h.state().ui_state.help.is_some(), "{command}");
+        h.get_by_label("Close").click();
+        h.run_steps(3);
+        assert!(h.state().ui_state.help.is_none(), "{command}: Close left it open");
+    }
+    let keys: Vec<&str> = crate::help::SHORTCUTS.iter().flat_map(|(_, keys)| keys.iter().map(|(key, _)| *key)).collect();
+    assert!(keys.contains(&"Enter") && keys.contains(&"Shift+Enter"));
+}
+
+#[test]
+fn signing_asks_for_a_certificate_and_a_wrong_password_can_be_typed_again() {
+    let mut h = harness("pages-ladder.pdf");
+    h.state_mut().submit("certify");
+    h.run_steps(3);
+    let mut sign = h.state().tab().panels.sign_ask.clone().expect("no window");
+    sign.certificate = Some(fixture("test-signer-sm2.p12").into());
+    sign.reason = " Checked ".into();
+    h.state_mut().tab_mut().panels.sign_ask = None;
+    h.state_mut().sign_with_window(&sign);
+    h.run_steps(3);
+    let app = h.state_mut();
+    app.answer_passcode("wrong");
+    assert!(app.tab().secure_state.password_problem.is_some());
+    assert!(app.tab().secure_state.awaiting_password.is_some(), "a wrong password closed the window");
+    app.answer_passcode("pagify");
+    assert!(app.tab().secure_state.awaiting_password.is_none(), "{:?}", app.tab().secure_state.password_problem);
+    assert_eq!(app.tab().doc.as_ref().unwrap().session.signature_count(), 1);
 }

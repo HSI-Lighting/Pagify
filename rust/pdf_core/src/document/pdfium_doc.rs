@@ -17816,8 +17816,10 @@ impl PdfiumDocument {
         // **Every mark Pagify writes prints.** A mark with no `/F` flags is one
         // a print job and a preview that renders as for print may leave out —
         // the missing pictures of the 2026-11-16 report. A link is invisible
-        // ink and keeps no flag, as before.
-        if !matches!(annotation, Annotation::Link { .. }) {
+        // ink and keeps no flag, as before, and an article's box is a guide for
+        // the screen.
+        let guide = matches!(annotation, Annotation::Comment { what: crate::document::CommentKind::Article, .. });
+        if !guide && !matches!(annotation, Annotation::Link { .. }) {
             let flagged = unsafe { bindings.FPDFAnnot_SetFlags(annot, ANNOT_FLAG_PRINT) };
             if flagged == 0 {
                 unsafe { bindings.FPDFPage_CloseAnnot(annot) };
@@ -18149,7 +18151,7 @@ impl PdfiumDocument {
         if points.len() < match what {
             CommentKind::Callout => 2,
             CommentKind::Insert | CommentKind::Replace => 3,
-            CommentKind::Textbox | CommentKind::Stamp => 0,
+            CommentKind::Textbox | CommentKind::Stamp | CommentKind::Article => 0,
         } {
             return Err(PdfError::InvalidArgument("that comment is missing its points".into()));
         }
@@ -18201,6 +18203,7 @@ impl PdfiumDocument {
                 path(&frame, true, *color, 1.0, Some(PAPER))?;
             }
             CommentKind::Stamp => path(&frame, true, *color, 2.0, Some(PAPER))?,
+            CommentKind::Article => path(&frame, true, *color, 1.0, None)?,
             CommentKind::Insert | CommentKind::Replace => path(&points[..3], true, *color, 0.0, Some(*color))?,
         }
         self.write_parts(&words.iter().collect::<Vec<_>>(), space, None, &put)?;

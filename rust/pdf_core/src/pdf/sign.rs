@@ -758,7 +758,6 @@ fn prepare(
     field.set(b"Type", Object::Name(b"Annot".to_vec()));
     field.set(b"Subtype", Object::Name(b"Widget".to_vec()));
     field.set(b"FT", Object::Name(b"Sig".to_vec()));
-    field.set(b"T", Object::LiteralString(b"Signature1".to_vec()));
     field.set(b"V", Object::Reference(signature_number, 0));
     field.set(b"F", Object::Number(b"132".to_vec()));
     field.set(
@@ -773,9 +772,6 @@ fn prepare(
     let first_page = page_number(file, 0)?;
     field.set(b"P", Object::Reference(first_page, 0));
 
-    let mut field_body = Vec::new();
-    write_object(&mut field_body, &Object::Dict(field));
-
     // -- the catalogue has to know about the form -------------------------
     let mut replacements = Vec::new();
     let Some(Object::Reference(root_number, _)) = file.trailer().get(b"Root") else {
@@ -784,8 +780,20 @@ fn prepare(
     let Ok(Object::Dict(mut root)) = file.object(*root_number) else {
         return Err(PdfError::InvalidArgument("the catalogue cannot be read".into()));
     };
-    let mut acroform = Dict(Vec::new());
-    acroform.set(b"Fields", Object::Array(vec![Object::Reference(field_number, 0)]));
+    // A form that is already there keeps its fields, and anything else it says.
+    let mut acroform = super::measure::as_dict(file, root.get(b"AcroForm")).unwrap_or_default();
+    let mut fields = super::measure::as_array(file, acroform.get(b"Fields")).unwrap_or_default();
+    let names: Vec<String> = fields
+        .iter()
+        .filter_map(|f| super::measure::read_text(&file.resolve(super::measure::as_dict(file, Some(f))?.get(b"T")?).ok()?))
+        .collect();
+    // Two fields of one name are one field to a reader.
+    let field_name = (1..).map(|n| format!("Signature{n}")).find(|n| !names.contains(n)).unwrap_or_default();
+    field.set(b"T", Object::LiteralString(field_name.into_bytes()));
+    let mut field_body = Vec::new();
+    write_object(&mut field_body, &Object::Dict(field));
+    fields.push(Object::Reference(field_number, 0));
+    acroform.set(b"Fields", Object::Array(fields));
     // Says the file's appearance may not be regenerated — which is what stops a
     // reader rewriting the page and breaking the very signature it is checking.
     acroform.set(b"SigFlags", Object::Number(b"3".to_vec()));

@@ -704,56 +704,6 @@ impl crate::PagifyApp {
         self.tab_mut().panels.pending_link = Some(pending);
     }
 
-    pub(crate) fn draw_article_box_prompt(&mut self, ctx: &egui::Context) {
-        let Some(mut pending) = self.tab_mut().panels.pending_article_box.take() else { return };
-
-        let mut open = true;
-        let mut done = false;
-        let mut add = false;
-
-        egui::Window::new("Add Article Box")
-            .id(self.panel_id("article-box-window"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .default_pos(egui::pos2(80.0, 80.0))
-            .show(ctx, |ui| {
-                ui.set_width(300.0);
-                ui.label("Title (optional):");
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut pending.title)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Article"),
-                );
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Add").clicked() || entered {
-                        add = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        done = true;
-                    }
-                });
-            });
-
-        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            done = true;
-        }
-        if add {
-            match self.apply_article_box(&pending) {
-                Ok(said) => self.say_info(said),
-                Err(e) => self.say_error(e),
-            }
-            done = true;
-        }
-        if done {
-            return;
-        }
-        self.tab_mut().panels.pending_article_box = Some(pending);
-    }
-
     /// Calibrate's question, once its two points are down: how long is that
     /// line really?
     pub(crate) fn draw_scale_prompt(&mut self, ctx: &egui::Context) {
@@ -1394,7 +1344,11 @@ impl crate::PagifyApp {
             matches!(waiting, Awaiting::LockAgain { .. } | Awaiting::SecureAgain { .. });
         let using = matches!(
             waiting,
-            Awaiting::Open(_) | Awaiting::Unlock | Awaiting::UnlockItem(_)
+            Awaiting::Open(_)
+                | Awaiting::Unlock
+                | Awaiting::UnlockItem(_)
+                | Awaiting::SecureCurrent(_)
+                | Awaiting::Certificate(_)
         ) || matches!(waiting, Awaiting::Lock { .. } | Awaiting::LockPages(_) | Awaiting::LockImage { .. })
             && self.lock_exists();
         let choosing = !using && !confirming

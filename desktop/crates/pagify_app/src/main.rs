@@ -55,6 +55,9 @@ mod print_windows;
 mod blank_paper;
 mod page_export;
 mod page_tools;
+mod reflow;
+mod sign_window;
+mod help;
 mod quick_tools;
 mod suggest;
 mod ribbon;
@@ -595,12 +598,15 @@ struct PanelsState {
     /// The Extract dialog, while it is open on this tab.
     extract_ask: Option<ExtractAsk>,
     page_ask: Option<page_tools::PageAsk>,
+    sign_ask: Option<sign_window::SignAsk>,
+    /// The reading view, while it stands in for the pages.
+    reflow: Option<reflow::Reflow>,
+    /// The title the last article box was given, offered for the next.
+    article_title: String,
     exporting: Option<page_export::Exporting>,
     /// The Print window, while it is open on this tab.
     #[cfg(target_os = "windows")]
     print_ask: Option<print_window::PrintAsk>,
-    /// A drawn Article Box rectangle, waiting for its title.
-    pending_article_box: Option<PendingArticleBox>,
     /// Calibrate's two points, waiting for the real length between them.
     pending_scale: Option<PendingScale>,
     /// A comment waiting for its words.
@@ -907,6 +913,8 @@ struct SecureState {
     /// buffer, and a password that was typed a minute ago should not still be
     /// in memory now. Found by audit.
     password_typed: zeroize::Zeroizing<String>,
+    /// What the next signature says of itself.
+    sign_reason: pdf_core::pdf::sign::Reason,
     /// Whether the window's field has been given the caret yet.
     password_field_focused: bool,
     /// What the window should say went wrong, if anything.
@@ -1062,12 +1070,12 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
             zoom_settle: ZoomState { settling: 0, zoom_basis: 0, last_drawn_zoom: 0.0, zoom_changed_at: f64::NEG_INFINITY },
-            secure_state: SecureState { asking_to_secure: None, secure_in_place_confirmed: false, asking_to_redact: None, awaiting_password: None, held_passcode: None, password_typed: zeroize::Zeroizing::new(String::new()), password_field_focused: false, password_problem: None, password_plus: false, },
+            secure_state: SecureState { asking_to_secure: None, secure_in_place_confirmed: false, asking_to_redact: None, awaiting_password: None, held_passcode: None, password_typed: zeroize::Zeroizing::new(String::new()), password_field_focused: false, password_problem: None, password_plus: false, sign_reason: Default::default(), },
             tool_state: ToolState { object_tool: None, hand_shown_before_any_tool_is_picked: false },
             undo_state: UndoState { prefer_layer_undo: false, last_layer_edits: 0, last_doc_generation: 0 },
             selection: SelectionState { selected: None, group: Vec::new(), grab: None, marquee: None, rotate_snap: false, group_grab: None, text_selection: None, text_drag: None, drag_from: None, markup_grab: None, last_snap: None, aim: None, right_clicked_at: None, right_click_text_actions: None, opacity_draft: None, selected_image: None, picked_layer: None, signature_selected: None, signature_grab: None, placed_image_selected: None, placed_image_grab: None, comment_selected: None, nudge_at: None, },
@@ -1313,6 +1321,8 @@ struct UiState {
     suggestions_listed: usize,
     /// The paper window bare `blankdoc` opens, while it is open.
     blank_paper: Option<blank_paper::BlankPaper>,
+    /// The Help window, and which part of it, while it is open.
+    help: Option<pagify_shell::verbs::HelpPage>,
 }
 
 /// The session log.
@@ -3300,6 +3310,7 @@ impl PagifyApp {
                         || (c == "ortho" && self.prefs_state.ortho)
                         || (c == "pagesrail" && self.ui_state.show_thumbs)
                         || (c == "thumbnails" && self.ui_state.organize_open)
+                        || (c == "reflow" && self.tab().panels.reflow.is_some())
                         || (c == "exact" && self.prefs_state.exact_pages)
                         || (c == "appearance" && theme::mode() == theme::Mode::Light)
                         || (c == "hand" && show_hand_by_default)
@@ -3562,10 +3573,11 @@ impl PagifyApp {
         self.draw_link_prompt(&ctx);
         self.draw_extract_dialog(&ctx);
         self.draw_page_tool(&ctx);
+        self.draw_sign_window(&ctx);
+        self.draw_help(&ctx);
         self.draw_exporting(&ctx);
         #[cfg(target_os = "windows")]
         self.draw_print_window(&ctx);
-        self.draw_article_box_prompt(&ctx);
         self.draw_scale_prompt(&ctx);
         self.draw_comment_prompt(&ctx);
 
@@ -5081,7 +5093,13 @@ impl PagifyApp {
                 return;
             }
 
-            if self.ui_state.organize_open {
+            if self.tab().panels.reflow.is_some() && !self.ui_state.organize_open {
+                // As below: the thumbnails beside it are still being drawn.
+                self.collect_renders(&ctx);
+                self.collect_previews(&ctx);
+                self.collect_facts();
+                self.draw_reflow(ui);
+            } else if self.ui_state.organize_open {
                 // `draw_pages` is where finished renders are filed; without it
                 // here every thumbnail asked for stayed "in flight" for good,
                 // and after a move none came back (reported from use).
@@ -5131,7 +5149,7 @@ impl PagifyApp {
             }, },
             prefs_state: PrefsState { ortho: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
@@ -5928,12 +5946,13 @@ impl PagifyApp {
 
     /// Sign the document with a certificate.
     fn sign_with(&mut self, path: &std::path::Path, password: &str) -> Result<String, String> {
+        let about = self.tab().secure_state.sign_reason.clone();
         let pkcs12 = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
 
         let who = doc
             .session
-            .sign_document(&pkcs12, password, &pdf_core::pdf::sign::Reason::default())
+            .sign_document(&pkcs12, password, &about)
             .map_err(|e| e.to_string())?;
 
         if let Some(doc) = &mut self.tab_mut().doc {
@@ -8431,48 +8450,6 @@ impl PagifyApp {
     }
 
 
-    /// Rebuild this page's reading order and show the result.
-    ///
-    /// Asked for rather than applied. The disorder score is reported alongside,
-    /// because on real documents it is a poor guide: a CAD drawing scores 0.637
-    /// and reads perfectly, while the deliberately scrambled fixture scores
-    /// 0.267 and does not.
-    fn reflow(&mut self) {
-        use pdf_core::document::layout;
-
-        let page = self.tab_mut().view_state.page;
-        let Some(doc) = &self.tab_mut().doc else {
-            self.say_error("nothing open.");
-            return;
-        };
-
-        let glyphs = match doc.session.with_engine(|s| s.document.page(page)?.glyphs()) {
-            Ok(glyphs) if !glyphs.is_empty() => glyphs,
-            Ok(_) => {
-                self.say_info("this page has no text to reflow.");
-                return;
-            }
-            Err(e) => {
-                self.say_error(format!("reflow: {e}"));
-                return;
-            }
-        };
-
-        let measured = layout::trust(&glyphs);
-        let rebuilt = layout::reconstruct(&glyphs);
-
-        self.ui_state.command_open = true;
-        self.say_info(format!(
-            "reflowed into {} block(s) — disorder was {:.2}{}",
-            rebuilt.blocks.len(),
-            measured.disorder(),
-            if measured.is_noteworthy() { ", which is high" } else { "" },
-        ));
-        for line in rebuilt.plain().lines().take(40) {
-            self.say_info(line.to_string());
-        }
-    }
-
     /// Look for `needle` on every page and keep what was found, **without
     /// moving to any of it** — `find_at` is left as it was, for a caller that
     /// is searching again from where it already is. `false`, once said, when
@@ -9371,62 +9348,6 @@ impl PagifyApp {
             doc.rendered_is_stale();
         }
         coloured
-    }
-
-
-    /// Write an Article Box as a visible bordered region, with its title
-    /// anchored at the top-left corner as an ordinary note (so it is
-    /// readable, and inspectable, without this app's own panel).
-    ///
-    /// **The simplest honest reading of an obscure Acrobat feature.** A real
-    /// PDF article thread (`/Articles`/`/Bead`) spans regions across
-    /// possibly many pages and is rendered by almost nothing but Acrobat
-    /// itself. A labelled region on the one page it was drawn on is what
-    /// every existing annotation type here can already carry, needs no new
-    /// engine code, and is the part of the feature actually visible to
-    /// opening the file anywhere else.
-    fn apply_article_box(&mut self, pending: &PendingArticleBox) -> Result<String, String> {
-        let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
-        let r = pending.rect;
-        let border = pdf_core::document::Color { r: 94, g: 92, b: 230, a: 255 };
-        let outline = vec![
-            pdf_core::document::Point { x: r.left, y: r.top },
-            pdf_core::document::Point { x: r.right, y: r.top },
-            pdf_core::document::Point { x: r.right, y: r.bottom },
-            pdf_core::document::Point { x: r.left, y: r.bottom },
-            pdf_core::document::Point { x: r.left, y: r.top },
-        ];
-        doc.session
-            .execute(pdf_core::command::Command::AddAnnotation {
-                page_index: pending.page,
-                annotation: pdf_core::document::Annotation::Ink {
-                    strokes: vec![outline],
-                    color: border,
-                    width: 1.5,
-                },
-            })
-            .map_err(|e| e.to_string())?;
-
-        let title = pending.title.trim();
-        if !title.is_empty() {
-            let tag = pdf_core::document::Rect {
-                left: r.left,
-                top: r.top,
-                right: r.left + 20.0,
-                bottom: r.top + 20.0,
-            };
-            doc.session
-                .note(pending.page, tag, title.to_string(), border)
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(doc) = &mut self.tab_mut().doc {
-            doc.rendered_is_stale();
-        }
-        Ok(if title.is_empty() {
-            "article box added.".to_string()
-        } else {
-            format!("article box added — \"{title}\".")
-        })
     }
 
 
@@ -11106,6 +11027,7 @@ impl PagifyApp {
         // afterwards is not stopping.
         self.tab_mut().pointer = Default::default();
         self.clear_find_highlight();
+        self.tab_mut().panels.reflow = None;
         if self.clipboard_state.paste_ghost.take().is_some() {
             self.say_info("nothing was pasted.");
         }
@@ -11923,9 +11845,6 @@ impl PagifyApp {
         if self.tab_mut().panels.pending_link.take().is_some() {
             self.say_info("nothing was linked.");
         }
-        if self.tab_mut().panels.pending_article_box.take().is_some() {
-            self.say_info("nothing was added.");
-        }
         if self.tab_mut().panels.pending_comment.take().is_some() {
             self.say_info("nothing was added.");
         }
@@ -12249,10 +12168,14 @@ impl PagifyApp {
                 self.tab_mut().secure_state.awaiting_password = Some(Awaiting::Secure(options));
             }
             Some(Awaiting::Certificate(path)) => {
-                self.tab_mut().secure_state.awaiting_password = None;
+                // A wrong password can be typed again.
                 match self.sign_with(&path, typed) {
-                    Ok(said) => self.say_info(said),
-                    Err(e) => self.say_error(e),
+                    Ok(said) => {
+                        self.tab_mut().secure_state.awaiting_password = None;
+                        self.tab_mut().secure_state.sign_reason = Default::default();
+                        self.say_info(said);
+                    }
+                    Err(e) => self.tab_mut().secure_state.password_problem = Some(e),
                 }
             }
             Some(Awaiting::Open(path)) => self.answer_open_password(&path, typed),
@@ -12663,32 +12586,53 @@ impl PagifyApp {
     }
 
     fn delete_pages(&mut self, spec: &str) {
-        self.with_pages(spec, "deletepage", |session, pages| {
-            // Back to front: deleting page 2 renumbers everything after it.
-            let mut removed = 0;
-            for page in pages.iter().rev() {
-                session
-                    .execute(pdf_core::command::Command::DeletePage { index: *page })
-                    .map_err(|e| e.to_string())?;
-                removed += 1;
-            }
-            Ok(format!("{removed} page(s) deleted."))
-        });
+        let count = self.tab().doc.as_ref().map_or(0, |d| d.page_count);
+        let done = pagify_shell::organize::parse_range(spec, count).and_then(|pages| self.delete_these(&pages));
+        if let Err(e) = done {
+            self.say_error(format!("deletepage: {e}"));
+        }
+    }
+
+    /// `pages`, in order, taken out as one step to undo.
+    pub(crate) fn delete_these(&mut self, pages: &[usize]) -> Result<(), String> {
+        let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
+        if pages.len() >= doc.page_count {
+            return Err("a document keeps at least one page.".into());
+        }
+        let first = pages.first().copied().ok_or("no pages to delete.")?;
+        if let Some(why) = self.drawn_on(&(first..doc.page_count).collect::<Vec<_>>()) {
+            return Err(why);
+        }
+        // Back to front: deleting page 2 renumbers everything after it.
+        let commands = pages.iter().rev().map(|p| pdf_core::command::Command::DeletePage { index: *p }).collect();
+        doc.session.execute(pdf_core::command::Command::Batch { commands }).map_err(|e| e.to_string())?;
+        self.after_page_change(format!("{} page(s) deleted.", pages.len()));
+        Ok(())
+    }
+
+    /// Page `i` goes to `order[i]`, as one step to undo.
+    pub(crate) fn reorder(&mut self, order: Vec<usize>, said: &str) -> Result<(), String> {
+        let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
+        let moving: Vec<usize> = order.iter().enumerate().filter(|(from, to)| from != *to).map(|(from, _)| from).collect();
+        if moving.is_empty() {
+            return Err("that is where they are already.".into());
+        }
+        if let Some(why) = self.drawn_on(&moving) {
+            return Err(why);
+        }
+        doc.session.execute(pdf_core::command::Command::ReorderPages { order }).map_err(|e| e.to_string())?;
+        self.after_page_change(said.into());
+        Ok(())
     }
 
     fn move_pages(&mut self, spec: &str, before: usize) {
-        let Some(doc) = &self.tab_mut().doc else {
-            self.say_error("nothing open.");
-            return;
-        };
-        let count = doc.page_count;
-        self.with_pages(spec, "movepage", move |session, pages| {
-            let order = pagify_shell::organize::order_for_move(count, &pages, before - 1)?;
-            session
-                .execute(pdf_core::command::Command::ReorderPages { order })
-                .map(|_| "moved.".to_string())
-                .map_err(|e| e.to_string())
-        });
+        let count = self.tab().doc.as_ref().map_or(0, |d| d.page_count);
+        let done = pagify_shell::organize::parse_range(spec, count)
+            .and_then(|pages| pagify_shell::organize::order_for_move(count, &pages, before - 1))
+            .and_then(|order| self.reorder(order, "moved."));
+        if let Err(e) = done {
+            self.say_error(format!("movepage: {e}"));
+        }
     }
 
     /// Change the sheet size, scaling the content to match.
@@ -15204,22 +15148,12 @@ impl PagifyApp {
     }
 
     fn swap_pages(&mut self, a: usize, b: usize) {
-        let Some(doc) = &self.tab_mut().doc else {
-            self.say_error("nothing open.");
-            return;
-        };
-        let order = match pagify_shell::organize::order_for_swap(doc.page_count, a, b) {
-            Ok(order) => order,
-            Err(why) => {
-                self.say_error(why);
-                return;
-            }
-        };
-        if let Err(e) = doc.session.execute(pdf_core::command::Command::ReorderPages { order }) {
-            self.say_error(format!("{e}"));
-            return;
+        let count = self.tab().doc.as_ref().map_or(0, |d| d.page_count);
+        let done = pagify_shell::organize::order_for_swap(count, a, b)
+            .and_then(|order| self.reorder(order, &format!("pages {a} and {b} swapped.")));
+        if let Err(e) = done {
+            self.say_error(e);
         }
-        self.after_page_change(format!("pages {a} and {b} swapped."));
     }
 
     fn rotate_pages(&mut self, spec: &str, quarters: i32) {
@@ -15282,25 +15216,22 @@ impl PagifyApp {
 
     fn insert_page(&mut self) {
         let at = self.tab().view_state.page;
-        let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else {
-            self.say_error("nothing open.");
-            return;
-        };
-        let (w, h) = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(at)).unwrap_or((612.0, 792.0));
-        let outcome = session.execute(pdf_core::command::Command::InsertBlankPage {
-            at,
-            width_pt: w,
-            height_pt: h,
-            fill: None,
-            ruling: 0,
-        });
-        match outcome {
-            Ok(_) => {
-                self.say_info("blank page inserted.");
-                self.refresh_after_page_change();
-            }
-            Err(e) => self.say_error(format!("insertpage: {e}")),
+        let size = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(at)).unwrap_or((612.0, 792.0));
+        if let Err(e) = self.insert_blanks(at, size, 1) {
+            self.say_error(format!("insertpage: {e}"));
         }
+    }
+
+    /// `how_many` empty pages in front of page `at`, as one step to undo.
+    pub(crate) fn insert_blanks(&mut self, at: usize, (width_pt, height_pt): (f32, f32), how_many: usize) -> Result<(), String> {
+        let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
+        if let Some(why) = self.drawn_on(&(at..doc.page_count).collect::<Vec<_>>()) {
+            return Err(why);
+        }
+        let blank = pdf_core::command::Command::InsertBlankPage { at, width_pt, height_pt, fill: None, ruling: 0 };
+        doc.session.execute(pdf_core::command::Command::Batch { commands: vec![blank; how_many] }).map_err(|e| e.to_string())?;
+        self.after_page_change(if how_many == 1 { "blank page inserted.".into() } else { format!("{how_many} blank pages inserted.") });
+        Ok(())
     }
 
     fn import(&mut self, source: &std::path::Path, spec: &str) {
@@ -15343,10 +15274,9 @@ impl PagifyApp {
 
     /// Bring pages `spec` of `source` into this document at `at`.
     fn import_at(&mut self, source: &std::path::Path, spec: &str, at: usize) {
-        let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else {
-            self.say_error("nothing open.");
-            return;
-        };
+        if self.tab().doc.is_none() {
+            return self.say_error("nothing open.");
+        }
         // The source's own page count decides the range, so it is opened first.
         let pages = match Session::open(source).and_then(|s| s.page_count()) {
             Ok(count) => match pagify_shell::organize::parse_range(spec, count) {
@@ -15362,13 +15292,20 @@ impl PagifyApp {
             }
         };
 
-        match session.import_from(source, &pages, at) {
-            Ok(total) => {
-                self.say_info(format!("imported {} page(s); {total} in all.", pages.len()));
-                self.refresh_after_page_change();
-            }
-            Err(e) => self.say_error(format!("import: {e}")),
+        if let Err(e) = self.import_these(source, &pages, at) {
+            self.say_error(format!("import: {e}"));
         }
+    }
+
+    /// `pages` of `source` in front of page `at`.
+    pub(crate) fn import_these(&mut self, source: &std::path::Path, pages: &[usize], at: usize) -> Result<(), String> {
+        let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
+        if let Some(why) = self.drawn_on(&(at..doc.page_count).collect::<Vec<_>>()) {
+            return Err(why);
+        }
+        let total = doc.session.import_from(source, pages, at).map_err(|e| e.to_string())?;
+        self.after_page_change(format!("imported {} page(s); {total} in all.", pages.len()));
+        Ok(())
     }
 
     /// The annotation under a point, if any.

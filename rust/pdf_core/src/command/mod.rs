@@ -1230,6 +1230,7 @@ impl Annotation {
                 crate::document::CommentKind::Stamp => "Stamp",
                 crate::document::CommentKind::Insert => "Insert text",
                 crate::document::CommentKind::Replace => "Replace text",
+                crate::document::CommentKind::Article => "Article box",
             },
             Annotation::Link { .. } => "Link",
         }

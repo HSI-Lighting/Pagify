@@ -1,5 +1,5 @@
-//! The one window the page tools ask in: Crop, Resize, Replace, Split and the
-//! exports. Which pages, what that tool needs, and the button that does it.
+//! The one window the page tools ask in: Insert, Delete, Move, Swap, Crop, Resize,
+//! Replace, Split and the exports. Which pages, what that tool needs, and the button that does it.
 
 use std::path::{Path, PathBuf};
 
@@ -38,6 +38,14 @@ pub(crate) struct PageAsk {
     pub dpi: u32,
     pub jpeg: bool,
     pub smallest: u32,
+    /// Move and Insert: the page they go beside, and which side of it. Swap: the
+    /// two pages. Counted from one.
+    pub one: usize,
+    pub other: usize,
+    pub after: bool,
+    /// Insert: empty pages rather than another file's, and how many.
+    pub blank: bool,
+    pub how_many: usize,
 }
 
 impl PageAsk {
@@ -56,6 +64,11 @@ impl PageAsk {
             dpi: 150,
             jpeg: false,
             smallest: 32,
+            one: 1,
+            other: 1,
+            after: true,
+            blank: true,
+            how_many: 1,
         }
     }
 
@@ -69,6 +82,10 @@ impl PageAsk {
             PageTool::ToImage => "Pages to pictures",
             PageTool::ToHtml => "Pages to a web page",
             PageTool::ToText => "Pages to plain text",
+            PageTool::Delete => "Delete pages",
+            PageTool::Move => "Move pages",
+            PageTool::Swap => "Swap two pages",
+            PageTool::Insert => "Insert pages",
         }
     }
 
@@ -78,9 +95,72 @@ impl PageAsk {
             PageTool::Resize => "Resize",
             PageTool::Replace => "Replace",
             PageTool::Split => "Split\u{2026}",
+            PageTool::Delete => "Delete",
+            PageTool::Move => "Move",
+            PageTool::Swap => "Swap",
+            PageTool::Insert => "Insert",
             _ => "Export\u{2026}",
         }
     }
+
+    /// Where Move and Insert put pages: how many stay in front of them.
+    fn place(&self, count: usize) -> Result<usize, String> {
+        if self.other == 0 || self.other > count {
+            return Err(format!("there is no page {} — the document has {count}.", self.other));
+        }
+        Ok(if self.after { self.other } else { self.other - 1 })
+    }
+}
+
+/// A paper by name, or its two sides.
+fn paper_row(ui: &mut egui::Ui, paper: &mut BlankPaper) {
+    ui.horizontal(|ui| {
+        let name = paper.paper.map_or("Custom", |i| PAPERS[i].0);
+        egui::ComboBox::from_id_salt("page-tool-paper").selected_text(name).show_ui(ui, |ui| {
+            for (i, (name, ..)) in PAPERS.iter().enumerate() {
+                ui.selectable_value(&mut paper.paper, Some(i), *name);
+            }
+            ui.selectable_value(&mut paper.paper, None, "Custom");
+        });
+        if paper.paper.is_some() {
+            ui.selectable_value(&mut paper.landscape, false, "Portrait");
+            ui.selectable_value(&mut paper.landscape, true, "Landscape");
+        } else {
+            let sides = PAGE_SIDE_PT.start() * MM..=PAGE_SIDE_PT.end() * MM;
+            ui.add(egui::DragValue::new(&mut paper.custom_mm.0).range(sides.clone()).suffix(" mm"));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut paper.custom_mm.1).range(sides).suffix(" mm"));
+        }
+    });
+}
+
+/// Before or after which page.
+fn place_row(ui: &mut egui::Ui, ask: &mut PageAsk, count: usize) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut ask.after, false, "Before");
+        ui.selectable_value(&mut ask.after, true, "After");
+        ui.label("page");
+        ui.add(egui::DragValue::new(&mut ask.other).range(1..=count));
+        ui.weak(format!("of {count}"));
+    });
+}
+
+/// The other file, and which of its pages. `true` when it is to be chosen.
+fn source_rows(ui: &mut egui::Ui, ask: &mut PageAsk) -> bool {
+    let choose = ui
+        .horizontal(|ui| {
+            let choose = ui.button("Choose file\u{2026}").clicked();
+            if let Some((path, theirs)) = &ask.source {
+                ui.label(format!("{} ({theirs} pages)", path.file_name().unwrap_or_default().to_string_lossy()));
+            }
+            choose
+        })
+        .inner;
+    ui.horizontal(|ui| {
+        let label = ui.label("Its pages:");
+        ui.add(egui::TextEdit::singleline(&mut ask.source_pages).desired_width(150.0)).labelled_by(label.id);
+    });
+    choose
 }
 
 /// Where a split cuts, as the parts' names and pages.
@@ -130,15 +210,29 @@ impl PagifyApp {
             self.say_error("nothing open.");
             return;
         }
+        let here = self.tab().view_state.page + 1;
+        let count = self.tab().doc.as_ref().map_or(1, |d| d.page_count);
         let selected = &self.tab().organize.organize_selected;
         let pages = if !selected.is_empty() {
             compact_page_spec(selected)
-        } else if matches!(tool, PageTool::Crop | PageTool::Replace) {
-            (self.tab().view_state.page + 1).to_string()
+        } else if matches!(tool, PageTool::Crop | PageTool::Replace | PageTool::Delete | PageTool::Move) {
+            here.to_string()
         } else {
             "all".into()
         };
-        self.tab_mut().panels.page_ask = Some(PageAsk::new(tool, pages));
+        let (first, last) = (selected.iter().min().map_or(here, |p| p + 1), selected.iter().max().map_or(here, |p| p + 1));
+        let mut ask = PageAsk::new(tool, pages);
+        // Two pages picked are the two to swap; one is swapped with the next.
+        (ask.one, ask.other) = match tool {
+            PageTool::Swap if first != last => (first, last),
+            PageTool::Swap => (first, if first < count { first + 1 } else { first.max(2) - 1 }),
+            PageTool::Move => (first, count),
+            _ => (first, last),
+        };
+        if let (PageTool::Insert, Some((w, h))) = (tool, self.tab().doc.as_ref().and_then(|d| d.strip.size_of(last - 1))) {
+            ask.paper = BlankPaper { paper: None, custom_mm: (w * MM, h * MM), ..ask.paper };
+        }
+        self.tab_mut().panels.page_ask = Some(ask);
     }
 
     /// Why these pages cannot be cropped or resized: something on them is kept by
@@ -192,8 +286,29 @@ impl PagifyApp {
             let bookmarks = session.bookmarks().unwrap_or_default();
             return parts(ask, count, &bookmarks).map(|p| Some(Export::Split(p)));
         }
+        match ask.tool {
+            PageTool::Swap => {
+                let order = pagify_shell::organize::order_for_swap(count, ask.one, ask.other)?;
+                return self.reorder(order, &format!("pages {} and {} swapped.", ask.one, ask.other)).map(|()| None);
+            }
+            PageTool::Insert => {
+                let at = ask.place(count)?;
+                if ask.blank {
+                    return self.insert_blanks(at, ask.paper.size_pt(), ask.how_many).map(|()| None);
+                }
+                let (source, theirs) = ask.source.as_ref().ok_or("Choose the file the new pages come from.")?;
+                let pages = parse_range(&ask.source_pages, *theirs).map_err(|e| format!("In the other file: {e}"))?;
+                return self.import_these(source, &pages, at).map(|()| None);
+            }
+            _ => {}
+        }
         let pages = parse_range(&ask.pages, count)?;
         match ask.tool {
+            PageTool::Delete => self.delete_these(&pages)?,
+            PageTool::Move => {
+                let order = pagify_shell::organize::order_for_move(count, &pages, ask.place(count)?)?;
+                self.reorder(order, &format!("page {} moved.", compact_page_spec(&pages)))?;
+            }
             PageTool::Crop => {
                 if ask.margins_mm.iter().all(|m| *m <= 0.0) {
                     return Err("How much comes off each side? Or drag an area.".into());
@@ -231,7 +346,7 @@ impl PagifyApp {
             PageTool::ExportImages => return Ok(Some(Export::Images { pages, smallest: ask.smallest })),
             PageTool::ToHtml => return Ok(Some(Export::Html(pages))),
             PageTool::ToText => return Ok(Some(Export::Text(pages))),
-            PageTool::Split => unreachable!("answered above"),
+            PageTool::Split | PageTool::Swap | PageTool::Insert => unreachable!("answered above"),
         }
         Ok(None)
     }
@@ -264,7 +379,7 @@ impl PagifyApp {
             ui.set_width(420.0);
             ui.heading(ask.heading());
             ui.add_space(8.0);
-            if ask.tool != PageTool::Split {
+            if !matches!(ask.tool, PageTool::Split | PageTool::Swap | PageTool::Insert) {
                 ui.horizontal(|ui| {
                     let label = ui.label("Pages:");
                     ui.add(egui::TextEdit::singleline(&mut ask.pages).desired_width(150.0).hint_text("e.g. 1-3,7")).labelled_by(label.id);
@@ -293,37 +408,40 @@ impl PagifyApp {
                     ui.weak("What is cropped off is hidden, not removed from the file.");
                 }
                 PageTool::Resize => {
-                    ui.horizontal(|ui| {
-                        let name = ask.paper.paper.map_or("Custom", |i| PAPERS[i].0);
-                        egui::ComboBox::from_id_salt("resize-paper").selected_text(name).show_ui(ui, |ui| {
-                            for (i, (name, ..)) in PAPERS.iter().enumerate() {
-                                ui.selectable_value(&mut ask.paper.paper, Some(i), *name);
-                            }
-                            ui.selectable_value(&mut ask.paper.paper, None, "Custom");
-                        });
-                        if ask.paper.paper.is_some() {
-                            ui.selectable_value(&mut ask.paper.landscape, false, "Portrait");
-                            ui.selectable_value(&mut ask.paper.landscape, true, "Landscape");
-                        } else {
-                            let sides = PAGE_SIDE_PT.start() * MM..=PAGE_SIDE_PT.end() * MM;
-                            ui.add(egui::DragValue::new(&mut ask.paper.custom_mm.0).range(sides.clone()).suffix(" mm"));
-                            ui.label("×");
-                            ui.add(egui::DragValue::new(&mut ask.paper.custom_mm.1).range(sides).suffix(" mm"));
-                        }
-                    });
+                    paper_row(ui, &mut ask.paper);
                     ui.weak("The content is scaled to fit and centred. A measuring scale is kept right.");
                 }
-                PageTool::Replace => {
+                PageTool::Replace => choose = source_rows(ui, &mut ask),
+                PageTool::Delete => {
+                    ui.weak("Undo brings them back.");
+                }
+                PageTool::Move => place_row(ui, &mut ask, count),
+                PageTool::Swap => {
                     ui.horizontal(|ui| {
-                        choose = ui.button("Choose file\u{2026}").clicked();
-                        if let Some((path, theirs)) = &ask.source {
-                            ui.label(format!("{} ({theirs} pages)", path.file_name().unwrap_or_default().to_string_lossy()));
-                        }
+                        ui.label("Page");
+                        ui.add(egui::DragValue::new(&mut ask.one).range(1..=count));
+                        ui.label("changes places with page");
+                        ui.add(egui::DragValue::new(&mut ask.other).range(1..=count));
+                        ui.weak(format!("of {count}"));
                     });
+                }
+                PageTool::Insert => {
                     ui.horizontal(|ui| {
-                        let label = ui.label("Its pages:");
-                        ui.add(egui::TextEdit::singleline(&mut ask.source_pages).desired_width(150.0)).labelled_by(label.id);
+                        ui.selectable_value(&mut ask.blank, true, "Blank pages");
+                        ui.selectable_value(&mut ask.blank, false, "From another PDF");
                     });
+                    ui.add_space(6.0);
+                    if ask.blank {
+                        ui.horizontal(|ui| {
+                            ui.label("How many:");
+                            ui.add(egui::DragValue::new(&mut ask.how_many).range(1..=500));
+                        });
+                        paper_row(ui, &mut ask.paper);
+                    } else {
+                        choose = source_rows(ui, &mut ask);
+                    }
+                    ui.add_space(6.0);
+                    place_row(ui, &mut ask, count);
                 }
                 PageTool::Split => {
                     ui.horizontal(|ui| {
@@ -386,7 +504,7 @@ impl PagifyApp {
         }
         self.tab_mut().panels.page_ask = Some(ask.clone());
         if choose {
-            if let Some(path) = rfd::FileDialog::new().set_title("Replace with pages from").add_filter("PDF", &["pdf"]).pick_file() {
+            if let Some(path) = rfd::FileDialog::new().set_title("The PDF the pages come from").add_filter("PDF", &["pdf"]).pick_file() {
                 self.replace_with_file(&path);
             }
         }
@@ -400,7 +518,13 @@ impl PagifyApp {
                 },
             });
             match done {
-                Ok(true) => self.tab_mut().panels.page_ask = None,
+                Ok(true) => {
+                    self.tab_mut().panels.page_ask = None;
+                    // Picked by number, and the numbers have moved on.
+                    if matches!(ask.tool, PageTool::Delete | PageTool::Move | PageTool::Swap | PageTool::Insert) {
+                        self.tab_mut().organize.organize_selected.clear();
+                    }
+                }
                 Ok(false) => {}
                 Err(why) => {
                     if let Some(ask) = &mut self.tab_mut().panels.page_ask {

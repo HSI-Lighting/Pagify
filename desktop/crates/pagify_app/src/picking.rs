@@ -165,7 +165,14 @@ impl crate::PagifyApp {
                 "type a passcode to lock it with, or Escape to give up.",
             ),
             ToolEffect::OpenArticleBoxPrompt(pending) => {
-                self.tab_mut().panels.pending_article_box = Some(pending);
+                // The next box is most often more of the same article.
+                let words = match &self.tab().panels.article_title {
+                    title if title.is_empty() => "Article".into(),
+                    title => title.clone(),
+                };
+                let ask = crate::commenting::Ask::Article(pending.rect);
+                self.tab_mut().panels.pending_comment =
+                    Some(crate::commenting::PendingComment { page: pending.page, ask, words, focused: false, edits: None });
             }
             ToolEffect::OpenScalePrompt(pending) => {
                 // The line stays up while its length is asked for.

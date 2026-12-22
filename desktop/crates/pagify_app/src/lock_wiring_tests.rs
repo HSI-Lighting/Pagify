@@ -2810,44 +2810,24 @@ fn link_uri_at_is_none_for_a_mark_that_is_not_a_link() {
 }
 
 #[test]
-fn an_article_box_draws_a_border_and_a_note_for_its_title() {
+fn an_article_box_is_one_comment_picked_up_by_its_frame() {
+    use crate::commenting::{grips, Ask, PendingComment};
     let mut app = app("two-column.pdf");
-    let pending = PendingArticleBox {
-        page: 0,
-        rect: pdf_core::document::Rect { left: 20.0, top: 20.0, right: 200.0, bottom: 120.0 },
-        title: "Reading order 1".to_string(),
-    };
-
-    let said = app.apply_article_box(&pending).expect("apply failed");
+    let rect = pdf_core::document::Rect { left: 20.0, top: 20.0, right: 200.0, bottom: 120.0 };
+    let pending = PendingComment { page: 0, ask: Ask::Article(rect), words: "Reading order 1".into(), focused: false, edits: None };
+    let said = app.finish_comment(&pending).expect("not added");
     assert!(said.contains("Reading order 1"), "{said}");
+    assert_eq!(app.tab().panels.article_title, "Reading order 1", "the next box is not offered the same title");
 
-    let marks = app.tab_mut().doc.as_ref().unwrap().session.annotations(0).expect("read");
-    let has_border = marks
+    let marks = app.tab().doc.as_ref().unwrap().session.annotations(0).expect("read");
+    let found: Vec<_> = marks
         .iter()
-        .any(|m| matches!(&m.annotation, pdf_core::document::Annotation::Ink { strokes, .. } if strokes.len() == 1 && strokes[0].len() == 5));
-    assert!(has_border, "no bordered region found: {marks:?}");
-
-    let has_title = marks.iter().any(|m| {
-        matches!(&m.annotation, pdf_core::document::Annotation::Note { contents, .. } if contents == "Reading order 1")
-    });
-    assert!(has_title, "no title note found: {marks:?}");
-}
-
-#[test]
-fn an_article_box_with_no_title_skips_the_note() {
-    let mut app = app("two-column.pdf");
-    let pending = PendingArticleBox {
-        page: 0,
-        rect: pdf_core::document::Rect { left: 20.0, top: 20.0, right: 200.0, bottom: 120.0 },
-        title: String::new(),
-    };
-    app.apply_article_box(&pending).expect("apply failed");
-
-    let marks = app.tab_mut().doc.as_ref().unwrap().session.annotations(0).expect("read");
-    assert!(
-        !marks.iter().any(|m| matches!(&m.annotation, pdf_core::document::Annotation::Note { .. })),
-        "a note was added despite no title: {marks:?}"
-    );
+        .filter(|m| matches!(&m.annotation, pdf_core::document::Annotation::Comment { what: pdf_core::document::CommentKind::Article, text, .. } if text == "Reading order 1"))
+        .collect();
+    assert_eq!(found.len(), 1, "{marks:?}");
+    let on = |x: f32, y: f32| grips(&found[0].annotation).iter().any(|r| x >= r.left - 2.0 && x <= r.right + 2.0 && y >= r.top - 2.0 && y <= r.bottom + 2.0);
+    assert!(on(20.0, 60.0) && on(100.0, 120.0));
+    assert!(!on(100.0, 60.0), "the words inside the box cannot be clicked");
 }
 
 /// **Any change to the document asks before it is thrown away.**

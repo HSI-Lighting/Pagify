@@ -159,6 +159,11 @@ fn plan(file: &File<'_>, annot: &Dict) -> std::result::Result<Plan, Skip> {
     if flags & (HIDDEN | NO_VIEW) != 0 {
         return Err(Skip::Other);
     }
+    // An article's box is a guide for the screen, not something on the page.
+    let kept = annot.get(super::comment::COMMENT_KEY.as_bytes()).and_then(super::measure::read_text);
+    if kept.is_some_and(|kept| kept.contains("\"what\":\"article\"")) {
+        return Err(Skip::Other);
+    }
     appearance(file, annot).ok_or(Skip::Bare)
 }
 

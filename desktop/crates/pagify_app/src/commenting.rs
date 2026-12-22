@@ -13,6 +13,8 @@ use pdf_core::document::{Annotation, Color, CommentKind, IndexedAnnotation, Poin
 
 const RED: Color = Color { r: 214, g: 48, b: 49, a: 255 };
 const BLUE: Color = Color { r: 43, g: 110, b: 224, a: 255 };
+/// An article box's frame.
+const VIOLET: Color = Color { r: 94, g: 92, b: 230, a: 255 };
 const GREEN: Color = Color { r: 30, g: 132, b: 73, a: 255 };
 
 /// The stamps offered; any other words may be typed.
@@ -42,6 +44,8 @@ pub(crate) enum Ask {
     Replace(Vec<Rect>),
     /// What a stamp says, asked before it is placed.
     Stamp,
+    /// The title of the article this box is part of.
+    Article(Rect),
 }
 
 /// A placed comment picked with no tool in hand.
@@ -85,6 +89,13 @@ fn box_of(mark: &Annotation) -> Option<Rect> {
 pub(crate) fn grips(mark: &Annotation) -> Vec<Rect> {
     match mark {
         Annotation::Measure { what, points, label, turns, .. } => crate::measuring::hit_rects(*what, points, label, *turns),
+        // Its frame, or it would take every click on the words inside it.
+        Annotation::Comment { what: CommentKind::Article, rect: r, .. } => vec![
+            Rect { bottom: r.top, ..*r },
+            Rect { top: r.bottom, ..*r },
+            Rect { right: r.left, ..*r },
+            Rect { left: r.right, ..*r },
+        ],
         _ => box_of(mark).into_iter().collect(),
     }
 }
@@ -418,6 +429,20 @@ impl PagifyApp {
                 self.arm_tool(crate::Tool::Comment(CommentTool::Stamp(Some(words.into()))), page);
                 return Ok(format!("click where \"{words}\" goes."));
             }
+            Ask::Article(rect) => {
+                self.tab_mut().panels.article_title = words.into();
+                self.add_marks(page, vec![Annotation::Comment {
+                    what: CommentKind::Article,
+                    rect: *rect,
+                    points: Vec::new(),
+                    text: words.into(),
+                    color: VIOLET,
+                    words: Vec::new(),
+                    rules: Vec::new(),
+                    look: String::new(),
+                }])?;
+                return Ok(format!("article box added to \"{words}\" — `undo` takes it off."));
+            }
             Ask::Note(at) => {
                 let (x, y) = (at.x as f32, at.y as f32);
                 let rect = Rect { left: x, top: y, right: x + 20.0, bottom: y + 20.0 };
@@ -495,6 +520,7 @@ impl PagifyApp {
                 return Ok("change the words, then Add to Page. Escape leaves the comment as it was.".into());
             }
             Annotation::Comment { what: CommentKind::Stamp, .. } => Ask::Stamp,
+            Annotation::Comment { what: CommentKind::Article, rect, .. } => Ask::Article(*rect),
             Annotation::Comment { what: CommentKind::Replace, .. } => Ask::Replace(Vec::new()),
             Annotation::Comment { .. } => Ask::Insert(AppPoint::new(0.0, 0.0)),
             _ => Ask::Note(AppPoint::new(0.0, 0.0)),
@@ -728,6 +754,7 @@ impl PagifyApp {
             Ask::Insert(_) => ("Insert Text", "The words to insert"),
             Ask::Replace(_) => ("Replace Text", "The words to put there instead"),
             Ask::Stamp => ("Stamp", "Or type your own"),
+            Ask::Article(_) => ("Article Box", "The article's title"),
         };
         let editing = pending.edits.is_some();
         let mut open = true;
@@ -752,7 +779,12 @@ impl PagifyApp {
                     });
                     ui.add_space(6.0);
                 }
-                let field = if stamp {
+                let article = matches!(pending.ask, Ask::Article(_));
+                if article {
+                    ui.weak("Boxes with the same title are read as one article, in page order.");
+                    ui.add_space(6.0);
+                }
+                let field = if stamp || article {
                     egui::TextEdit::singleline(&mut pending.words)
                 } else {
                     egui::TextEdit::multiline(&mut pending.words).desired_rows(3).return_key(NEW_LINE)
