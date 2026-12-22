@@ -1287,6 +1287,8 @@ impl Document for PdfiumDocument {
         let mut run_list: Option<Vec<crate::document::TextRun>> = None;
 
         let mut looks = HashMap::new();
+        // What each font's codes spell, read once.
+        let mut spelled: HashMap<Vec<u8>, crate::pdf::cmap::ToUnicode> = HashMap::new();
         for run in self.text_runs_some(page_index, wanted)? {
             let order = text_objects.binary_search(&run.object).ok().map(|which| (which, text_objects.len()));
             // A piece whose operator cannot be found has no look to read; it is
@@ -1307,8 +1309,18 @@ impl Document for PdfiumDocument {
                 .unwrap_or(1)
                 .max(1);
             let operation = &operations[found.origin.operation];
-            let count = codes_of(operation, width).len();
-            let tracking = content::tracking(operation, 0..count, width, &vec![false; count])
+            let codes = codes_of(operation, width);
+            // **The spaces apart, as the writer counts them.** A datasheet line under a tight
+            // `Tc` undoes it with a number after every letter, and ends in more blanks with none:
+            // counted together the blanks won, and the box drew the letters on top of each other.
+            let spaces = found.font.as_ref().zip(fonts.as_ref()).map_or_else(Vec::new, |(name, dict)| {
+                let spelled = spelled.entry(name.clone()).or_insert_with(|| {
+                    Self::font_to_unicode(&file, &base.bytes, dict, name)
+                        .unwrap_or_else(|| if width == 1 { assumed_codes(&file, dict, name) } else { Default::default() })
+                });
+                space_codes(&codes.iter().map(|code| spelled.get(code).cloned()).collect::<Vec<_>>())
+            });
+            let tracking = content::tracking(operation, 0..codes.len(), width, &spaces)
                 .map_or(0.0, |t| -t.glyph / 1000.0 * state.size * state.horizontal_scale * scale);
             let mut look = crate::document::RunTextLook {
                 // A character's spacing is stretched by the horizontal scaling along with it.

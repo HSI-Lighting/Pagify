@@ -1004,3 +1004,15 @@ fn a_producers_tracking_is_read_beside_its_tc() {
     let hello = run_saying(&runs(&plain), "Hello").object;
     assert_eq!(looks_of(&plain, &[hello])[&hello].tracking, 0.0);
 }
+
+/// Reported from use on a datasheet whose lines end in dozens of blanks: the blanks carry no
+/// number (or another one), and counted with the letters they hid the numbers the letters have.
+#[test]
+fn blanks_at_the_end_of_a_line_do_not_hide_its_tracking() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _serial = serial();
+    let doc = open(b"BT /F1 1 Tf 8 0 0 8 72 700 Tm -0.164 Tc [(H)-124(e)-124(l)-124(l)-124(o)-164( )40(            )] TJ ET");
+    let hello = run_saying(&runs(&doc), "Hello").object;
+    let look = looks_of(&doc, &[hello])[&hello];
+    assert!((look.tracking - 0.992).abs() < 0.01, "the letters' numbers in points: {look:?}");
+}

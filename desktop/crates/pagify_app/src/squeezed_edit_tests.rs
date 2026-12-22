@@ -127,3 +127,21 @@ fn a_line_added_below_is_squeezed_too() {
     let (added, own) = (right - left, was.right - was.left);
     assert!((added / own - 1.0).abs() < 0.08, "the added line is {added} pt wide beside one of {own}");
 }
+
+/// A datasheet line under a tight `Tc` that a number after every letter undoes, with a tail of
+/// blanks that have none: the box drew the letters on top of each other while it was typed in.
+#[test]
+fn a_line_with_a_tail_of_blanks_is_not_clumped_while_typed() {
+    let numbered: String = WORDS.chars().map(|c| format!("({c})-152 ")).collect();
+    let blanks = " ".repeat(60);
+    let content = format!("BT /F1 1 Tf 20 0 0 20 100 700 Tm -0.192 Tc [{numbered}( )40({blanks})] TJ ET\n");
+    let (mut h, _) = opened("blanks", &content, 0.1);
+    let words = "delta WIDE ilicit MOMENTUM";
+    edit_words(&mut h, words);
+    let shown = shown_width_pt(&h);
+    h.state_mut().apply_editing_page();
+    h.run_steps(2);
+    let page = letters(&mut h, words);
+    let written = page.last().unwrap().right - page[0].left;
+    assert!((shown / written - 1.0).abs() < 0.03, "shown {shown} pt wide, written {written}");
+}
