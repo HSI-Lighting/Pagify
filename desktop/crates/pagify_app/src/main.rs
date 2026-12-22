@@ -4666,12 +4666,15 @@ impl PagifyApp {
                         } else if row.hovered() {
                             ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
                         }
+                        // The faint inks cannot be read on the filled row.
+                        let filled = self.ui_state.suggestion_at == Some(i);
+                        let (dim, faint) = if filled { (theme::ink(), theme::ink()) } else { (theme::ink_dim(), theme::ink_faint()) };
                         let y = rect.center().y;
                         let painter = ui.painter();
                         painter.text(egui::pos2(rect.left() + 14.0, y), egui::Align2::CENTER_CENTER, s.glyph, icon_font(16.0), theme::ink());
                         let name = painter.text(egui::pos2(rect.left() + 30.0, y), egui::Align2::LEFT_CENTER, s.label, egui::FontId::proportional(13.0), theme::ink());
-                        painter.text(egui::pos2(name.right() + 10.0, y), egui::Align2::LEFT_CENTER, s.shown_command(), egui::FontId::monospace(12.0), theme::ink_dim());
-                        painter.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, s.tab, egui::FontId::proportional(12.0), theme::ink_faint());
+                        painter.text(egui::pos2(name.right() + 10.0, y), egui::Align2::LEFT_CENTER, s.shown_command(), egui::FontId::monospace(12.0), dim);
+                        painter.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, s.tab, egui::FontId::proportional(12.0), faint);
                         if row.clicked() {
                             clicked = Some(i);
                         }
