@@ -438,6 +438,8 @@ pub enum Verb {
     /// Report the calibration currently in force.
     Scale,
     Measure(MeasureKind),
+    /// Take up one of the Comment tab's own tools.
+    Comment(CommentTool),
     /// Every measurement in the document to a CSV file; `None` asks where.
     ExportMeasurements(Option<PathBuf>),
 
@@ -657,6 +659,21 @@ pub struct AppPointArg {
     pub y: f64,
 }
 
+/// The Comment tab's own tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentTool {
+    Note,
+    AreaHighlight,
+    Textbox,
+    Callout,
+    /// The words it says; `None` asks for them first.
+    Stamp(Option<String>),
+    Insert,
+    /// Works on selected text, like the highlighter.
+    Replace,
+    Pencil,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasureKind {
     Distance,
@@ -786,7 +803,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("addlink", "the editing phase", "the Link tool"),
     ("addshape", "the editing phase", "the Add Shapes tool"),
     ("alttext", "the accessibility phase", "the Set Alternate Text tool"),
-    ("areahighlight", "the annotation phase", "the Area Highlight tool"),
     ("assistant", "the viewing phase", "the Assistant tool"),
     ("attach", "the editing phase", "the File Attachment tool"),
     ("attachcomment", "the annotation phase", "the File tool"),
@@ -795,7 +811,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("autotag", "the accessibility phase", "the Autotag Document tool"),
     ("calcorder", "the forms phase", "the Calculation Order tool"),
     ("calculator", "the annotation phase", "the Accounting Calculator tool"),
-    ("callout", "the annotation phase", "the Callout tool"),
     ("changecolor", "the viewing phase", "the Change Color tool"),
     ("clipboard", "the capture phase", "the Clipboard tool"),
     ("cloudstorage", "the sharing phase", "the Cloud Storage tool"),
@@ -804,7 +819,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("compare", "the viewing phase", "the Compare tool"),
     ("createform", "the forms phase", "the Form tool"),
     ("crossref", "the editing phase", "the Cross Reference tool"),
-    ("customstamp", "the annotation phase", "the Custom Stamp tool"),
     ("drawing", "the annotation phase", "the Drawing tool"),
     ("editxfa", "the forms phase", "the Edit Static XFA Form tool"),
     ("email", "the sharing phase", "the Email tool"),
@@ -830,7 +844,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("fromscanner", "the scanning phase", "the From Scanner tool"),
     ("fromtemplate", "the conversion phase", "the From Template tool"),
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
-    ("inserttext", "the annotation phase", "the Insert Text tool"),
     ("interleave", "the page phase", "the Interleaving tool"),
     ("javascript", "the forms phase", "the JavaScript tool"),
     ("keeptool", "the annotation phase", "the Keep Tool Selected tool"),
@@ -840,7 +853,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("onlineform", "the signing phase", "the Create Online Form tool"),
     ("pagemarks", "the page phase", "the Page Marks tool"),
     ("pagetemplates", "the forms phase", "the Page Templates tool"),
-    ("pencil", "the annotation phase", "the Pencil tool"),
     ("portfolio", "the conversion phase", "the PDF Portfolio tool"),
     ("preflight", "the conversion phase", "the Preflight tool"),
     ("quickstart", "the documentation phase", "the Quick Start tool"),
@@ -849,7 +861,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("readingorder", "the accessibility phase", "the Reading Order tool"),
     ("rearrange", "the page phase", "the Rearrange tool"),
     ("replacepage", "the page phase", "the Replace tool"),
-    ("replacetext", "the annotation phase", "the Replace Text tool"),
     ("reportissue", "the documentation phase", "the Report an Issue tool"),
     ("requestsignature", "the signing phase", "the Request Signature tool"),
     ("resetform", "the forms phase", "the Reset Form tool"),
@@ -863,10 +874,7 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("signbranding", "the signing phase", "the Add E-Sign Branding tool"),
     ("snapshot", "the capture phase", "the Snapshot tool"),
     ("split", "the page phase", "the Split tool"),
-    ("stamp", "the annotation phase", "the Stamp tool"),
     ("tagspanel", "the accessibility phase", "the Tags Panel tool"),
-    ("textbox", "the annotation phase", "the Textbox tool"),
-    ("tickmark", "the annotation phase", "the TickMark tool"),
     ("tohtml", "the conversion phase", "the To HTML tool"),
     ("toimage", "the conversion phase", "the To Image tool"),
     ("tooffice", "the conversion phase", "the To MS Office tool"),
@@ -1023,7 +1031,7 @@ pub fn claimed_tokens() -> Vec<&'static str> {
         // and distance from anyone who also uses SIMLUX. The guard test in
         // tests/command_box.rs is what caught every one of them.
         "extract", "import", "deletepage", "delpage", "insertpage", "movepage",
-        "highlight", "hl", "note", "calibrate", "cal", "pagescale", "measure",
+        "highlight", "hl", "note", "areahighlight", "textbox", "callout", "inserttext", "replacetext", "pencil", "stamp", "customstamp", "tickmark", "calibrate", "cal", "pagescale", "measure",
         "find", "findnext", "fn", "findprev", "fp", "replace", "spelling", "bookmark",
         "articlebox", "weblinks", "jointext", "reflow",
         "pick", "textlayer", "whytext",
@@ -1147,7 +1155,7 @@ fn parse_fill_and_sign(head: &str, rest: &[&str], tail: &str) -> Option<Result<V
         // tab has a button for each, and each of them said "not built yet"
         // about a mark this program had been making since `fillsign` was wired.
         // Aliases rather than tools: one implementation, three doors.
-        "signcheck" => Ok(Verb::FillSign(Some("tick".into()))),
+        "signcheck" | "tickmark" => Ok(Verb::FillSign(Some("tick".into()))),
         "signcross" => Ok(Verb::FillSign(Some("cross".into()))),
         "signdot" => Ok(Verb::FillSign(Some("dot".into()))),
         "documentstatus" | "status" => Ok(Verb::DocumentStatus),
@@ -1544,7 +1552,7 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "note" => {
             let text = rest.join(" ");
             if text.trim().is_empty() {
-                Err("usage: note <what it says>".into())
+                Ok(Verb::Comment(CommentTool::Note))
             } else {
                 Ok(Verb::Note(text))
             }
@@ -1561,6 +1569,13 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
             },
             _ => Ok(Verb::Calibrate(None)),
         },
+        "areahighlight" => Ok(Verb::Comment(CommentTool::AreaHighlight)),
+        "textbox" => Ok(Verb::Comment(CommentTool::Textbox)),
+        "callout" => Ok(Verb::Comment(CommentTool::Callout)),
+        "inserttext" => Ok(Verb::Comment(CommentTool::Insert)),
+        "replacetext" => Ok(Verb::Comment(CommentTool::Replace)),
+        "pencil" => Ok(Verb::Comment(CommentTool::Pencil)),
+        "stamp" | "customstamp" => Ok(Verb::Comment(CommentTool::Stamp((!tail.is_empty()).then(|| tail.to_string())))),
         "pagescale" => Ok(Verb::Scale),
         "measure" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {
             None | Some("distance") | Some("d") => Ok(Verb::Measure(MeasureKind::Distance)),

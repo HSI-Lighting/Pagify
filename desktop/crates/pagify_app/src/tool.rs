@@ -39,7 +39,7 @@ use pagify_shell::command::Kind;
 use pagify_shell::measure::{self, Calibration};
 use pagify_shell::page_space::AppPoint;
 use pagify_shell::tools;
-use pagify_shell::verbs::{MeasureKind, Markup};
+use pagify_shell::verbs::{CommentTool, MeasureKind, Markup};
 
 pub(crate) struct ArmedTool {
     pub(crate) kind: Tool,
@@ -129,6 +129,9 @@ pub(crate) enum Tool {
     /// rubbed out in a row.
     EraseMark,
     Measure(MeasureKind),
+    /// One of the Comment tab's own tools — see [`crate::commenting`]. `Pencil` is
+    /// never one: what it draws is a shape, [`DrawKind::Pencil`].
+    Comment(CommentTool),
     Modify(tools::Pick),
     /// Two corners of an area to hide, sealed under a passcode.
     Lock,
@@ -175,7 +178,10 @@ impl Tool {
             | Tool::SignLine
             | Tool::Lock
             | Tool::ArticleBox => 2,
-            Tool::Draw(DrawKind::Line | DrawKind::Circle | DrawKind::Rectangle | DrawKind::Arrow) => 2,
+            Tool::Draw(DrawKind::Line | DrawKind::Circle | DrawKind::Rectangle | DrawKind::Arrow | DrawKind::Pencil) => 2,
+            Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_)) => 1,
+            Tool::Comment(CommentTool::Replace) => 0,
+            Tool::Comment(_) => 2,
             Tool::Draw(DrawKind::Polyline | DrawKind::Spline | DrawKind::Cloud) => usize::MAX,
             Tool::Measure(MeasureKind::Distance) => 2,
             Tool::Measure(MeasureKind::Perimeter | MeasureKind::Area) => usize::MAX,
@@ -266,6 +272,19 @@ impl Tool {
                     if text.chars().count() > 24 { "…" } else { "" }
                 )
             }
+            Tool::Comment(tool) => match (tool, points_done) {
+                (CommentTool::Note, _) => "note: click where it goes".into(),
+                (CommentTool::Insert, _) => "insert text: click between the letters where the words go in".into(),
+                (CommentTool::Stamp(_), _) => "stamp: click where it goes. Escape puts it down.".into(),
+                (CommentTool::Callout, 0) => "callout: click what it points at".into(),
+                (CommentTool::Callout, _) => "callout: click where its box goes".into(),
+                (CommentTool::Textbox, 0) => "text box: first corner".into(),
+                (CommentTool::Textbox, _) => "text box: opposite corner".into(),
+                (CommentTool::AreaHighlight, 0) => "area highlight: first corner".into(),
+                (CommentTool::AreaHighlight, _) => "area highlight: opposite corner".into(),
+                (CommentTool::Replace, _) => "replace text — drag across the words to replace. Escape puts it down.".into(),
+                (CommentTool::Pencil, _) => String::new(),
+            },
             Tool::Draw(kind) => match (kind, points_done) {
                 (DrawKind::Line, 0) => "line: from".into(),
                 (DrawKind::Line, _) => "line: to".into(),
@@ -273,6 +292,7 @@ impl Tool {
                 (DrawKind::Circle, _) => "circle: a point on it".into(),
                 (DrawKind::Rectangle, 0) => "rectangle: first corner".into(),
                 (DrawKind::Rectangle, _) => "rectangle: opposite corner".into(),
+                (DrawKind::Pencil, _) => "pencil: press and draw. Escape puts it down.".into(),
                 (DrawKind::Arrow, 0) => "arrow: from".into(),
                 (DrawKind::Arrow, _) => "arrow: to — the point the head lands on".into(),
                 (DrawKind::Polyline, n) => {
@@ -356,7 +376,15 @@ impl Tool {
     /// instead of another run, rather than putting the tool down right
     /// back where `edittext` would have to undo it.
     pub(crate) fn repeats(&self) -> bool {
-        !matches!(self, Tool::Signature | Tool::PlaceImage { .. } | Tool::PlaceText | Tool::Calibrate(_))
+        !matches!(
+            self,
+            Tool::Signature
+                | Tool::PlaceImage { .. }
+                | Tool::PlaceText
+                | Tool::Calibrate(_)
+                // These hand over to a box or a window to type in.
+                | Tool::Comment(CommentTool::Textbox | CommentTool::Callout | CommentTool::Note | CommentTool::Insert)
+        )
     }
 
     /// The identity that arms this, so its ribbon button can show itself
@@ -389,6 +417,17 @@ impl Tool {
             Tool::Draw(DrawKind::Arrow) => Some(ToolId::Arrow),
             Tool::Draw(DrawKind::Spline) => Some(ToolId::Spline),
             Tool::Draw(DrawKind::Cloud) => Some(ToolId::Cloud),
+            Tool::Draw(DrawKind::Pencil) => Some(ToolId::Pencil),
+            Tool::Comment(tool) => Some(match tool {
+                CommentTool::Note => ToolId::Note,
+                CommentTool::AreaHighlight => ToolId::AreaHighlight,
+                CommentTool::Textbox => ToolId::Textbox,
+                CommentTool::Callout => ToolId::Callout,
+                CommentTool::Stamp(_) => ToolId::Stamp,
+                CommentTool::Insert => ToolId::InsertText,
+                CommentTool::Replace => ToolId::ReplaceText,
+                CommentTool::Pencil => ToolId::Pencil,
+            }),
             Tool::EraseMark => Some(ToolId::EraseMark),
             Tool::Measure(MeasureKind::Distance) => Some(ToolId::MeasureDistance),
             Tool::Measure(MeasureKind::Perimeter) => Some(ToolId::MeasurePerimeter),
@@ -416,7 +455,7 @@ impl Tool {
     /// and to exempt them from the page-binding a part-way point/object
     /// pick needs (they never collect either, so there is nothing to bind).
     pub(crate) fn wants_selection(&self) -> bool {
-        matches!(self, Tool::Markup(_) | Tool::Link | Tool::MatchProperties { .. })
+        matches!(self, Tool::Markup(_) | Tool::Link | Tool::MatchProperties { .. } | Tool::Comment(CommentTool::Replace))
     }
 
     /// Whether the pointer should be pulled to nearby geometry.
@@ -432,7 +471,8 @@ impl Tool {
     /// point at all: it means "the words there", and the nearest drawn
     /// line has nothing to do with it.
     pub(crate) fn wants_snapping(&self) -> bool {
-        matches!(self, Tool::Calibrate(_) | Tool::Draw(_) | Tool::Measure(_) | Tool::Modify(_))
+        !matches!(self, Tool::Draw(DrawKind::Pencil))
+            && matches!(self, Tool::Calibrate(_) | Tool::Draw(_) | Tool::Measure(_) | Tool::Modify(_))
     }
 
     /// Whether cancelling this kind mid-collection should drop the markup
@@ -450,6 +490,7 @@ impl Tool {
                 | Tool::Fill(_)
                 | Tool::Redact
                 | Tool::Whiteout
+                | Tool::Comment(_)
         )
     }
 }
@@ -615,6 +656,7 @@ impl Tool {
                 None => Err("nothing was clicked.".into()),
             },
             Tool::Measure(kind) => app.finish_measuring(kind, page, points),
+            Tool::Comment(tool) => app.place_comment(tool, page, &points),
             Tool::Modify(pick) => Self::modify_clicked(app, page, pick, &objects, &points, height),
             Tool::Lock => match (points.first(), points.get(1)) {
                 (Some(a), Some(b)) => match area_between(*a, *b) {
@@ -717,7 +759,7 @@ impl Tool {
                         }
                         Ok(if draw_fill { "filled rectangle added." } else { "rectangle added." }.into())
                     }
-                    DrawKind::Polyline => {
+                    DrawKind::Polyline | DrawKind::Pencil => {
                         if p.len() < 2 {
                             Err("polyline: needs at least two points.".into())
                         } else {
@@ -729,7 +771,10 @@ impl Tool {
                                 closed: false,
                                 widths: Vec::new(),
                             }));
-                            Ok(format!("polyline of {} points added.", p.len()))
+                            Ok(match kind {
+                                DrawKind::Pencil => "pencil line added.".into(),
+                                _ => format!("polyline of {} points added.", p.len()),
+                            })
                         }
                     }
                     DrawKind::Arrow => {
@@ -839,13 +884,15 @@ impl Tool {
             | Tool::Write(_)
             | Tool::EraseMark
             | Tool::Modify(_)
-            | Tool::PickText => {}
+            | Tool::PickText
+            | Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_) | CommentTool::Replace | CommentTool::Pencil) => {}
             // A box, violet.
             Tool::PlaceText
             | Tool::Whiteout
             | Tool::SignRectangle
             | Tool::Draw(DrawKind::Rectangle)
             | Tool::Lock
+            | Tool::Comment(CommentTool::Textbox | CommentTool::AreaHighlight)
             | Tool::ArticleBox => {
                 if let Some(first) = points.first().copied() {
                     ui.painter().rect_stroke(
@@ -872,6 +919,7 @@ impl Tool {
             // only after the second click — PdfCraft reads the same way.
             Tool::Calibrate(_)
             | Tool::SignLine
+            | Tool::Comment(CommentTool::Callout)
             | Tool::Draw(DrawKind::Line)
             | Tool::Measure(MeasureKind::Distance) => {
                 if let Some(first) = points.first().copied() {
@@ -954,9 +1002,12 @@ impl Tool {
             // curve isn't known until enough points exist to tessellate
             // it. An area measurement is the same shape: the boundary so
             // far, trailing to the pointer.
-            Tool::Draw(DrawKind::Polyline | DrawKind::Spline)
+            Tool::Draw(DrawKind::Polyline | DrawKind::Spline | DrawKind::Pencil)
             | Tool::Measure(MeasureKind::Perimeter | MeasureKind::Area) => {
                 let mut path: Vec<egui::Pos2> = points.iter().map(|p| view.to_screen(*p)).collect();
+                if points.is_empty() {
+                    return;
+                }
                 path.push(view.to_screen(at));
                 ui.painter().add(egui::Shape::line(path, egui::Stroke::new(1.0, theme::violet_bright())));
                 // The area of the ring so far, including the pointer: the same
@@ -1006,6 +1057,10 @@ impl Tool {
             Tool::Markup(kind) => {
                 app.mark_selection(*kind);
                 app.tab_mut().selection.text_selection = None;
+                ToolEffect::None
+            }
+            Tool::Comment(CommentTool::Replace) => {
+                app.begin_replace_text();
                 ToolEffect::None
             }
             Tool::Link => {
@@ -1090,6 +1145,14 @@ pub(crate) enum ToolId {
     Arrow,
     Spline,
     Cloud,
+    Pencil,
+    Note,
+    AreaHighlight,
+    Textbox,
+    Callout,
+    Stamp,
+    InsertText,
+    ReplaceText,
     EraseMark,
     MeasureDistance,
     MeasurePerimeter,
@@ -1172,6 +1235,8 @@ pub(crate) enum DrawKind {
     Circle,
     Rectangle,
     Polyline,
+    /// Freehand, one press of the mouse at a time: a polyline of where it went.
+    Pencil,
     /// A line with an arrowhead pre-picked on its end — see `PagifyApp::
     /// draw_shape_properties`'s "ends" control for turning one on or off
     /// after the fact, on this or any other line.

@@ -218,6 +218,24 @@ impl crate::PagifyApp {
                 let page = self.tab_mut().view_state.page;
                 self.arm_tool(Tool::Measure(kind), page);
             }
+            Effect::ArmComment(_) if self.tab().doc.is_none() => self.say_error("nothing open."),
+            Effect::ArmComment(tool) => {
+                use pagify_shell::verbs::CommentTool;
+                let page = self.tab().view_state.page;
+                match tool {
+                    CommentTool::Replace => self.begin_replace_text(),
+                    CommentTool::Pencil => self.arm_tool(Tool::Draw(DrawKind::Pencil), page),
+                    CommentTool::Stamp(None) => {
+                        self.tab_mut().panels.pending_comment = Some(crate::commenting::PendingComment {
+                            page,
+                            ask: crate::commenting::Ask::Stamp,
+                            words: String::new(),
+                            focused: false,
+                        });
+                    }
+                    tool => self.arm_tool(Tool::Comment(tool), page),
+                }
+            }
             Effect::ExportMeasurements(path) => self.export_measurements(path),
             Effect::SayError(text) => self.say_error(text),
             Effect::TakePick(at) => self.take_pick(at),

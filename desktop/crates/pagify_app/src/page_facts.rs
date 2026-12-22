@@ -37,6 +37,8 @@ pub(crate) struct PageFacts {
     foreign: Vec<(usize, Vec<Rect>)>,
     /// The listing numbers of those that are links.
     link_numbers: HashSet<usize>,
+    /// What each comment says, by the same listing number.
+    says: Vec<(usize, String)>,
     /// Links to another page of this document.
     links: Vec<InternalLink>,
     /// The page's words, one box each.
@@ -65,6 +67,9 @@ pub(crate) fn foreign_rects(marks: &[IndexedAnnotation]) -> Vec<(usize, Vec<Rect
                 Annotation::Note { rect, .. } => vec![*rect],
                 Annotation::Image { rect, .. } => vec![*rect],
                 Annotation::Link { rect, .. } => vec![*rect],
+                Annotation::Comment { rect: r, .. } => {
+                    vec![Rect { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 }]
+                }
                 Annotation::Measure { what, points, label, turns, .. } => {
                     crate::measuring::hit_rects(*what, points, label, *turns)
                 }
@@ -91,7 +96,7 @@ impl PageFacts {
             ends
         });
         let Ok(reads) = session.page_reads(page) else {
-            return PageFacts { epoch, generation, weight: None, foreign: Vec::new(), link_numbers: HashSet::new(), links: Vec::new(), characters: None, line_ends };
+            return PageFacts { epoch, generation, weight: None, foreign: Vec::new(), says: Vec::new(), link_numbers: HashSet::new(), links: Vec::new(), characters: None, line_ends };
         };
         let marks = reads.annotations.unwrap_or_default();
         let link_numbers = marks
@@ -101,11 +106,17 @@ impl PageFacts {
             .map(|(n, _)| n + 1)
             .collect();
         let foreign = foreign_rects(&marks);
+        let says = marks
+            .iter()
+            .enumerate()
+            .filter_map(|(n, m)| crate::commenting::says(&m.annotation).map(|words| (n + 1, words.to_owned())))
+            .collect();
         PageFacts {
             epoch,
             generation,
             weight: reads.scale.ok(),
             foreign,
+            says,
             link_numbers,
             links: reads.links.unwrap_or_default(),
             characters: reads.characters.ok().map(Characters::new),
@@ -121,6 +132,13 @@ impl PageFacts {
         let first = self.foreign.iter().find(|(_, rects)| rects.iter().any(|r| contains(r, x, y)));
         first.is_some_and(|(n, _)| self.link_numbers.contains(n))
             || self.links.iter().any(|l| contains(&l.rect, x, y))
+    }
+
+    /// What the comment under `at` says.
+    pub(crate) fn says_at(&self, at: AppPoint) -> Option<&str> {
+        let (x, y) = (at.x as f32, at.y as f32);
+        let (n, _) = self.foreign.iter().find(|(_, rects)| rects.iter().any(|r| contains(r, x, y)))?;
+        self.says.iter().find(|(of, _)| of == n).map(|(_, words)| words.as_str())
     }
 
     /// The end of a line of the page's own nearest `at`, within `reach`.

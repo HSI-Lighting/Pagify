@@ -17,6 +17,7 @@
 //! does not exist.
 
 use super::*;
+use pagify_shell::verbs::CommentTool;
 
 /// **Rule: placing a signature, picture, or text box disarms the tool.**
 /// `repeats() == false` is the whole mechanism — `resolve_tool`'s tail only
@@ -134,6 +135,14 @@ fn every_tool_ids_ribbon_command_matches_what_the_ribbon_table_expects() {
         (Tool::Draw(DrawKind::Arrow), "arrow"),
         (Tool::Draw(DrawKind::Spline), "spline"),
         (Tool::Draw(DrawKind::Cloud), "cloud"),
+        (Tool::Draw(DrawKind::Pencil), "pencil"),
+        (Tool::Comment(CommentTool::Note), "note"),
+        (Tool::Comment(CommentTool::AreaHighlight), "areahighlight"),
+        (Tool::Comment(CommentTool::Textbox), "textbox"),
+        (Tool::Comment(CommentTool::Callout), "callout"),
+        (Tool::Comment(CommentTool::Stamp(None)), "stamp"),
+        (Tool::Comment(CommentTool::Insert), "inserttext"),
+        (Tool::Comment(CommentTool::Replace), "replacetext"),
         (Tool::EraseMark, "erase"),
         (Tool::Measure(MeasureKind::Distance), "measure distance"),
         (Tool::Measure(MeasureKind::Perimeter), "measure perimeter"),

@@ -6,7 +6,7 @@
 use crate::overlay::{self, PageView};
 use crate::theme;
 use crate::{
-    icon_font, raster_scale, reveal_axis, short, view_height, Awaiting, Grab, Handle,
+    icon_font, raster_scale, DrawKind, reveal_axis, short, view_height, Awaiting, Grab, Handle,
     OrganizeDrag, PlacedImageSelected, Reveal, SignatureSelected, Tab, Tool, ToolEffect, ZoomMode,
     GRID_GAP_PT, HANDLE_PX, ROTATE_HANDLE_PX,
 };
@@ -2036,6 +2036,13 @@ impl crate::PagifyApp {
         let facts = self.page_facts(ui.ctx(), page);
         if self.render_state.async_render {
             if let Some(facts) = facts.filter(|_| no_click_tool_armed) {
+                if let Some(words) = facts.says_at(at) {
+                    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with("comment-says"), egui::PopupAnchor::Pointer)
+                        .show(|ui| {
+                            ui.set_max_width(320.0);
+                            ui.label(words);
+                        });
+                }
                 if facts.link_at(at) {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 } else if facts.word_at(at) {
@@ -2083,6 +2090,9 @@ impl crate::PagifyApp {
         // tool does would swallow that drag as a wandered-click pick instead.
         if self.tab_mut().tool.as_ref().is_some_and(|t| !t.kind.wants_selection()) {
             self.tab_mut().selection.text_drag = None;
+            if self.drawn_by_dragging(response, at, answered_above) {
+                return true;
+            }
             // Not the click the click-away block above has already answered —
             // see `answered_above`.
             if response.drag_started() && !answered_above {
@@ -2103,6 +2113,53 @@ impl crate::PagifyApp {
             return true;
         }
         false
+    }
+
+    /// The tools a drag alone finishes: the pencil, and a comment of two points,
+    /// which may also be clicked one after the other. `true` when it was one.
+    fn drawn_by_dragging(&mut self, response: &egui::Response, at: AppPoint, answered_above: bool) -> bool {
+        let Some(armed) = self.tab_mut().tool.as_mut() else { return false };
+        let far = |a: AppPoint, b: AppPoint, by: f64| (a.x - b.x).hypot(a.y - b.y) > by;
+        match &armed.kind {
+            Tool::Draw(DrawKind::Pencil) => {
+                if response.drag_started() && !answered_above {
+                    armed.points = vec![at];
+                } else if response.dragged() && armed.points.last().is_some_and(|last| far(*last, at, 0.75)) {
+                    armed.points.push(at);
+                }
+                if response.drag_stopped() {
+                    if armed.points.len() > 1 {
+                        self.resolve_tool();
+                    } else {
+                        armed.points.clear();
+                    }
+                }
+                true
+            }
+            kind @ Tool::Comment(_) if kind.wants_points() == 2 => {
+                if response.drag_started() && !answered_above {
+                    let first = armed.points.is_empty();
+                    self.tab_mut().selection.drag_from = Some(at);
+                    if first {
+                        self.take_pick(at);
+                    }
+                }
+                if response.drag_stopped() {
+                    if let Some(from) = self.tab_mut().selection.drag_from.take() {
+                        // A click that wandered is one point, not two.
+                        let second = self.tab().tool.as_ref().and_then(|t| t.points.first()).is_some_and(|p| *p != from);
+                        if second || far(from, at, HIT_TOLERANCE_PT) {
+                            self.take_pick(at);
+                        }
+                    }
+                }
+                if response.clicked() && !answered_above {
+                    self.take_pick(at);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Everything a drag on the page does when no armed tool owns it: the
@@ -2258,9 +2315,12 @@ impl crate::PagifyApp {
                 // it can be named and taken away, which is the difference
                 // between a document you can work on and one you can only look
                 // at.
-                self.say_info(format!(
-                    "annotation {n} on this page — `removemark {n}` takes it off."
-                ));
+                let marks = self.tab().doc.as_ref().and_then(|d| d.session.annotations(page).ok()).unwrap_or_default();
+                let words = marks.get(n - 1).and_then(|m| crate::commenting::says(&m.annotation));
+                self.say_info(match words {
+                    Some(words) => format!("\"{words}\" — `removemark {n}` takes it off."),
+                    None => format!("annotation {n} on this page — `removemark {n}` takes it off."),
+                });
             } else {
                 self.tab_mut().selection.text_selection = None;
                 let height = view_height(self, page);

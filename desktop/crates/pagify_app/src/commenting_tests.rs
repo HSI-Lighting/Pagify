@@ -1,0 +1,258 @@
+//! The Comment tab's tools, with a real mouse on a real page.
+
+use super::ui_tests::{async_harness, click, fixture, harness};
+use super::*;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use pdf_core::document::{Annotation, CommentKind};
+
+fn on_screen(h: &Harness<'static, PagifyApp>, x: f64, y: f64) -> egui::Pos2 {
+    h.state().tab().view_state.last_view.expect("the page was never drawn").to_screen(AppPoint { x, y })
+}
+
+fn click_page(h: &mut Harness<'static, PagifyApp>, x: f64, y: f64) {
+    let at = on_screen(h, x, y);
+    click(h, at);
+    h.run_steps(2);
+}
+
+fn drag_page(h: &mut Harness<'static, PagifyApp>, along: &[(f64, f64)]) {
+    let along: Vec<_> = along.iter().map(|&(x, y)| on_screen(h, x, y)).collect();
+    h.hover_at(along[0]);
+    h.run_steps(1);
+    h.drag_at(along[0]);
+    h.run_steps(1);
+    for p in &along[1..] {
+        h.hover_at(*p);
+        h.run_steps(1);
+    }
+    h.drop_at(along[along.len() - 1]);
+    h.run_steps(2);
+}
+
+fn arm(h: &mut Harness<'static, PagifyApp>, command: &str) {
+    h.state_mut().submit(command);
+    h.run_steps(2);
+}
+
+/// Type into the open window and press its button.
+fn answer(h: &mut Harness<'static, PagifyApp>, words: &str, button: &str) {
+    h.state_mut().tab_mut().panels.pending_comment.as_mut().expect("nothing asked for the words").words = words.into();
+    h.run_steps(2);
+    let at = h.get_by_label(button).rect().center();
+    click(h, at);
+    h.run_steps(2);
+}
+
+fn on_page(h: &Harness<'static, PagifyApp>) -> Vec<Annotation> {
+    let session = &h.state().tab().doc.as_ref().unwrap().session;
+    session.annotations(0).expect("read").into_iter().map(|m| m.annotation).collect()
+}
+
+fn said(h: &Harness<'static, PagifyApp>) -> String {
+    h.state().cmd.history().iter().map(|e| e.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 3.0
+}
+
+#[test]
+fn a_note_goes_where_it_is_clicked_and_says_what_was_typed() {
+    let mut h = harness("single-page.pdf");
+    arm(&mut h, "note");
+    click_page(&mut h, 60.0, 80.0);
+    assert!(on_page(&h).is_empty(), "placed before it said anything");
+    answer(&mut h, "Check this wall", "Add");
+    let marks = on_page(&h);
+    let [Annotation::Note { rect, contents, .. }] = marks.as_slice() else { panic!("{marks:?}\n{}", said(&h)) };
+    assert_eq!(contents, "Check this wall");
+    assert!(close(rect.left, 60.0) && close(rect.top, 80.0), "{rect:?}");
+    assert!(h.state().tab().panels.pending_comment.is_none());
+
+    let facts = h.state().tab().doc.as_ref().unwrap().session.annotations(0).unwrap();
+    assert_eq!(commenting::says(&facts[0].annotation), Some("Check this wall"));
+
+    // The Eraser leaves a note alone, and says what does take it off.
+    let refused = h.state_mut().erase_mark_at(0, AppPoint { x: 68.0, y: 88.0 }).expect_err("erased");
+    assert!(refused.contains("removemark 1"), "{refused}");
+    h.state_mut().submit("removemark 1");
+    assert!(on_page(&h).is_empty(), "{}", said(&h));
+}
+
+/// What a comment says is shown while the pointer rests on it, and only then.
+#[test]
+fn pointing_at_a_comment_shows_what_it_says() {
+    let mut h = async_harness(&fixture("single-page.pdf"));
+    let caret = commenting::PendingComment {
+        page: 0,
+        ask: commenting::Ask::Insert(AppPoint { x: 60.0, y: 80.0 }),
+        words: "one more door".into(),
+        focused: false,
+    };
+    h.state_mut().finish_comment(&caret).expect("placed");
+    let shown = |h: &mut Harness<'static, PagifyApp>, x: f64, y: f64, wanted: bool| {
+        let at = on_screen(h, x, y);
+        // The page is read on another thread; give it a moment.
+        for _ in 0..200 {
+            h.hover_at(at);
+            h.run_steps(1);
+            if h.query_by_label("one more door").is_some() == wanted {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+    h.run_steps(5);
+    assert!(shown(&mut h, 60.0, 83.0, true), "nothing was shown over the comment");
+    assert!(shown(&mut h, 150.0, 150.0, false), "still shown away from it");
+}
+
+#[test]
+fn an_area_is_highlighted_by_a_drag_or_by_two_clicks() {
+    let mut h = harness("single-page.pdf");
+    arm(&mut h, "areahighlight");
+    drag_page(&mut h, &[(40.0, 40.0), (80.0, 60.0), (140.0, 90.0)]);
+    click_page(&mut h, 40.0, 120.0);
+    click_page(&mut h, 100.0, 150.0);
+    let marks = on_page(&h);
+    assert_eq!(marks.len(), 2, "{marks:?}\n{}", said(&h));
+    for (mark, wanted) in marks.iter().zip([(40.0, 40.0, 140.0, 90.0), (40.0, 120.0, 100.0, 150.0)]) {
+        let Annotation::Highlight { rects, .. } = mark else { panic!("{mark:?}") };
+        let r = rects[0];
+        // A drag is only known for one once the mouse has moved a little.
+        assert!((r.left - wanted.0).abs() < 45.0 && close(r.right, wanted.2) && close(r.bottom, wanted.3), "{r:?}");
+    }
+}
+
+#[test]
+fn the_pencil_draws_where_the_mouse_went() {
+    let mut h = harness("single-page.pdf");
+    arm(&mut h, "pencil");
+    drag_page(&mut h, &[(40.0, 40.0), (50.0, 48.0), (70.0, 44.0), (90.0, 60.0), (120.0, 58.0)]);
+    let shapes = |h: &Harness<'static, PagifyApp>| h.state().tab().markup.existing(0).map_or(0, |l| l.len());
+    assert_eq!(shapes(&h), 1, "{}", said(&h));
+    drag_page(&mut h, &[(40.0, 90.0), (60.0, 95.0), (90.0, 92.0)]);
+    assert_eq!(shapes(&h), 2, "the pencil let go after one line");
+    h.state_mut().submit("undo");
+    assert_eq!(shapes(&h), 1);
+}
+
+#[test]
+fn a_text_box_and_a_callout_are_typed_on_the_page_and_kept_as_comments() {
+    let mut h = harness("single-page.pdf");
+    for (command, clicks, kind) in [
+        ("textbox", [(30.0, 40.0), (180.0, 80.0)], CommentKind::Textbox),
+        ("callout", [(30.0, 180.0), (45.0, 130.0)], CommentKind::Callout),
+    ] {
+        arm(&mut h, command);
+        for (x, y) in clicks {
+            click_page(&mut h, x, y);
+        }
+        let open = h.state_mut().tab_mut().edit.new_text_box.as_mut().expect("no box to type in");
+        open.buffer = "سلام door".into();
+        h.run_steps(2);
+        let at = h.get_by_label("Add to Page").rect().center();
+        click(&mut h, at);
+        h.run_steps(2);
+        let marks = on_page(&h);
+        let Some(Annotation::Comment { what, rect, points, text, words, .. }) = marks.last() else {
+            panic!("{marks:?}\n{}", said(&h))
+        };
+        assert_eq!((*what, text.as_str()), (kind, "سلام door"));
+        assert!(words.iter().flat_map(|w| &w.glyphs).all(|g| g.id != 0 && g.y > rect.top && g.y < rect.bottom), "{words:?}");
+        if kind == CommentKind::Callout {
+            assert!(close(points[0].x, 30.0) && close(points[0].y, 180.0), "{points:?}");
+            assert!(close(points[2].x, rect.left) && close(points[2].x, 45.0), "{points:?} {rect:?}");
+        }
+    }
+    h.state_mut().submit("undo");
+    assert_eq!(on_page(&h).len(), 1, "one undo is one comment");
+}
+
+#[test]
+fn a_stamp_is_chosen_then_placed_round_the_click() {
+    let mut h = harness("single-page.pdf");
+    arm(&mut h, "stamp");
+    let at = h.get_by_label("Approved").rect().center();
+    click(&mut h, at);
+    h.run_steps(2);
+    click_page(&mut h, 100.0, 100.0);
+    let marks = on_page(&h);
+    let [Annotation::Comment { what: CommentKind::Stamp, rect, text, .. }] = marks.as_slice() else {
+        panic!("{marks:?}\n{}", said(&h))
+    };
+    assert_eq!(text, "Approved");
+    assert!(close((rect.left + rect.right) / 2.0, 100.0) && close((rect.top + rect.bottom) / 2.0, 100.0), "{rect:?}");
+    assert!(rect.right - rect.left > 70.0 && rect.right - rect.left < 130.0, "{rect:?}");
+}
+
+/// The struck-out words and the caret are one comment: placed, undone and erased
+/// together.
+#[test]
+fn replacing_and_inserting_words_mark_the_text_they_are_about() {
+    let mut h = harness("two-column.pdf");
+    arm(&mut h, "note"); // Any tool: Replace Text takes over from it.
+    h.state_mut().tab_mut().selection.text_selection = Some(0..5);
+    h.state_mut().tab_mut().organize.selection_page = 0;
+    arm(&mut h, "replacetext");
+    answer(&mut h, "better", "Add");
+    let marks = on_page(&h);
+    let [Annotation::StrikeOut { rects, .. }, Annotation::Comment { what: CommentKind::Replace, points, .. }] = marks.as_slice()
+    else {
+        panic!("{marks:?}\n{}", said(&h))
+    };
+    assert!(close(points[1].x, rects[0].right) && close(points[1].y, rects[0].bottom), "{points:?} {rects:?}");
+
+    h.state_mut().submit("undo");
+    assert!(on_page(&h).is_empty(), "undo left half of it");
+    h.state_mut().submit("redo");
+    assert_eq!(on_page(&h).len(), 2);
+    let struck = rects[0];
+    let middle = AppPoint { x: ((struck.left + struck.right) / 2.0) as f64, y: ((struck.top + struck.bottom) / 2.0) as f64 };
+    h.state_mut().erase_mark_at(0, middle).expect("erased");
+    assert!(on_page(&h).is_empty(), "the Eraser left half of it");
+
+    h.state_mut().escape();
+    arm(&mut h, "inserttext");
+    h.state_mut().take_pick(AppPoint { x: struck.right as f64 + 1.0, y: struck.top as f64 + 2.0 });
+    h.run_steps(2);
+    answer(&mut h, "very", "Add");
+    let marks = on_page(&h);
+    let [Annotation::Comment { what: CommentKind::Insert, points, .. }] = marks.as_slice() else { panic!("{marks:?}") };
+    assert!(close(points[1].y, struck.bottom), "the caret is not at the foot of the line: {points:?} {struck:?}");
+}
+
+/// Kept for a look, and only when asked: every comment, on one page, as saved.
+#[test]
+#[ignore = "writes a sample file"]
+fn write_a_sample() {
+    let mut h = harness("single-page.pdf");
+    let app = h.state_mut();
+    app.tab_mut().panels.pending_comment = None;
+    use pagify_shell::verbs::CommentTool;
+    let p = |x: f64, y: f64| AppPoint { x, y };
+    app.place_comment(CommentTool::AreaHighlight, 0, &[p(10.0, 10.0), p(90.0, 30.0)]).unwrap();
+    app.place_comment(CommentTool::Stamp(Some("Not Approved".into())), 0, &[p(100.0, 60.0)]).unwrap();
+    app.place_comment(CommentTool::Stamp(Some("تأیید شد".into())), 0, &[p(100.0, 100.0)]).unwrap();
+    app.place_comment(CommentTool::Note, 0, &[p(150.0, 10.0)]).unwrap();
+    let mut note = app.tab_mut().panels.pending_comment.take().unwrap();
+    note.words = "A note".into();
+    app.finish_comment(&note).unwrap();
+    h.state_mut().place_comment(CommentTool::Callout, 0, &[p(20.0, 200.0), p(40.0, 150.0)]).unwrap();
+    h.run_steps(2);
+    h.state_mut().tab_mut().edit.new_text_box.as_mut().unwrap().buffer = "Move this سلام دنیا, it is too close to the edge of the page".into();
+    h.run_steps(2);
+    let at = h.get_by_label("Add to Page").rect().center();
+    click(&mut h, at);
+    h.run_steps(2);
+    let to = std::env::var("PAGIFY_SAMPLE").expect("where to");
+    h.state_mut().submit(&format!("saveas {to}"));
+    let shown = h.state().tab().doc.as_ref().unwrap().session.render_page(0, 2.0).expect("render");
+    image::RgbaImage::from_raw(shown.width as u32, shown.height as u32, shown.pixels.to_vec())
+        .expect("whole picture")
+        .save(format!("{to}.pagify.png"))
+        .expect("kept");
+    println!("{}", said(&h));
+}

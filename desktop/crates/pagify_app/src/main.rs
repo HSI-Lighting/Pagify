@@ -34,6 +34,7 @@ mod overlay;
 mod page_facts;
 mod previews;
 mod edit;
+mod commenting;
 mod measuring;
 mod panels;
 mod picking;
@@ -598,6 +599,8 @@ struct PanelsState {
     pending_article_box: Option<PendingArticleBox>,
     /// Calibrate's two points, waiting for the real length between them.
     pending_scale: Option<PendingScale>,
+    /// A comment waiting for its words.
+    pending_comment: Option<commenting::PendingComment>,
     /// The Bookmarks panel, while it is open.
     bookmark_panel: Option<BookmarkPanel>,
     find_needle: String,
@@ -1053,7 +1056,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, pending_scale: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -2163,6 +2166,8 @@ struct NewTextBox {
     /// — egui's to decide, so Add to Page lays them out again at the very same width.
     /// Unbounded until the box is first drawn, which is before anything can add it.
     wrap_px: f32,
+    /// Added as a comment, not as page content; inside, what a callout points at.
+    comment: Option<Option<pdf_core::document::Point>>,
 }
 
 impl NewTextBox {
@@ -2995,7 +3000,7 @@ fn describe_where(annotation: &pdf_core::document::Annotation) -> String {
         A::Note { rect, .. } => Some(*rect),
         A::Image { rect, .. } => Some(*rect),
         A::Link { rect, .. } => Some(*rect),
-        A::Measure { .. } => annotation.bounds(),
+        A::Measure { .. } | A::Comment { .. } => annotation.bounds(),
         A::Ink { .. } | A::Text { .. } | A::Fill { .. } => None,
     };
     match first {
@@ -3530,6 +3535,7 @@ impl PagifyApp {
         self.draw_print_window(&ctx);
         self.draw_article_box_prompt(&ctx);
         self.draw_scale_prompt(&ctx);
+        self.draw_comment_prompt(&ctx);
 
         // The close button is how people actually quit, and it bypasses every
         // verb. Without this the whole guard is decoration: `quit` refuses
@@ -11138,6 +11144,9 @@ impl PagifyApp {
             // page down.
             reading.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if self.tab_mut().panels.pending_comment.take().is_some() {
+            self.say_info("nothing was added.");
+        }
         if self.tab_mut().panels.pending_scale.take().is_some() {
             self.say_info("the scale was left as it was.");
         }
@@ -11880,6 +11889,9 @@ impl PagifyApp {
             self.say_info("nothing was linked.");
         }
         if self.tab_mut().panels.pending_article_box.take().is_some() {
+            self.say_info("nothing was added.");
+        }
+        if self.tab_mut().panels.pending_comment.take().is_some() {
             self.say_info("nothing was added.");
         }
         if self.tab_mut().panels.pending_scale.take().is_some() {
@@ -14721,6 +14733,7 @@ impl PagifyApp {
             align: TextAlign::Left,
             focused: false,
             wrap_px: f32::INFINITY,
+            comment: None,
         });
         Ok("type into the box — the panel on the right sets its look, and Add to Page adds it to the page.".into())
     }
@@ -14970,6 +14983,7 @@ impl PagifyApp {
             more: parts,
             rules,
         };
+        let annotation = Self::box_as_comment(new_text, annotation);
         Ok((pdf_core::command::Command::AddAnnotation { page_index: new_text.page, annotation }, notes))
     }
 
@@ -15434,10 +15448,7 @@ impl PagifyApp {
         };
 
         let what = mark.annotation.describe().to_lowercase();
-        let outcome = session.execute(pdf_core::command::Command::RemoveAnnotation {
-            page_index: page,
-            index: mark.index,
-        });
+        let outcome = self.remove_annotations_at(page, &commenting::with_partner(&marks, n - 1));
         match outcome {
             Ok(_) => {
                 if let Some(doc) = &mut self.tab_mut().doc {
@@ -15465,20 +15476,22 @@ impl PagifyApp {
             return Err("no highlight there — click on one to erase it.".into());
         };
         let index = number - 1;
-        let what = {
+        let (what, gone) = {
             let doc = self.tab().doc.as_ref().ok_or_else(|| "nothing open.".to_string())?;
             let marks = doc.session.annotations(page).map_err(|e| e.to_string())?;
-            match marks.get(index).map(|m| &m.annotation) {
+            let what = match marks.get(index).map(|m| &m.annotation) {
                 Some(A::Highlight { .. }) => "highlight",
                 Some(A::Underline { .. }) => "underline",
                 Some(A::StrikeOut { .. }) => "strike-out",
                 Some(A::Squiggly { .. }) => "squiggle",
                 Some(A::Measure { .. }) => "measurement",
-                Some(_) => return Err("that is not a highlight, underline, strike-out or measurement — the Eraser leaves it alone.".into()),
+                Some(A::Comment { .. }) => "comment",
+                Some(_) => return Err(format!("that is not a highlight, underline, strike-out, text comment or measurement — the Eraser leaves it alone; `removemark {number}` takes it off.")),
                 None => return Err("no highlight there — click on one to erase it.".into()),
-            }
+            };
+            (what, commenting::with_partner(&marks, index))
         };
-        self.remove_annotation_at(page, index)?;
+        self.remove_annotations_at(page, &gone)?;
         if let Some(doc) = &mut self.tab_mut().doc {
             doc.rendered_is_stale();
         }
@@ -15491,9 +15504,16 @@ impl PagifyApp {
     /// reader. Shared by the Delete key's two annotation branches so the
     /// `session.execute`/error-mapping is written once.
     fn remove_annotation_at(&self, page: usize, index: usize) -> Result<(), String> {
+        self.remove_annotations_at(page, &[index])
+    }
+
+    /// The same for several, given last first, as one step to undo.
+    fn remove_annotations_at(&self, page: usize, indices: &[usize]) -> Result<(), String> {
+        use pdf_core::command::Command;
         let doc = self.tab().doc.as_ref().ok_or_else(|| "nothing open.".to_string())?;
+        let commands = indices.iter().map(|&index| Command::RemoveAnnotation { page_index: page, index }).collect();
         doc.session
-            .execute(pdf_core::command::Command::RemoveAnnotation { page_index: page, index })
+            .execute(Command::Batch { commands })
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -17636,6 +17656,15 @@ fn wrap_typed_last_line(
             egui::StrokeKind::Outside,
         );
 
+        // What a callout points at, joined to the box as it will be.
+        if let Some(Some(tip)) = new_text.comment {
+            let line = commenting::leader(tip, &new_text.rect)
+                .into_iter()
+                .map(|p| view.to_screen(AppPoint { x: p.x as f64, y: p.y as f64 }))
+                .collect();
+            ui.painter().add(egui::Shape::line(line, egui::Stroke::new(1.0, theme::violet_bright())));
+        }
+
         let id = egui::Id::new(("new-text-box", page));
         // **Drawn from the box's own model**: each run in its face, size, colour and
         // decoration (`rich_preview::box_job`) — the rows Add to Page writes.
@@ -19061,6 +19090,8 @@ mod object_hover_tests;
 mod turned_page_tests;
 #[cfg(test)]
 mod page_facts_tests;
+#[cfg(test)]
+mod commenting_tests;
 #[cfg(test)]
 mod text_style_tests;
 
