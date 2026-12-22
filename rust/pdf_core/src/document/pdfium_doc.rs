@@ -5772,6 +5772,40 @@ impl DocumentMut for PdfiumDocument {
         Ok(())
     }
 
+    fn move_comment(&mut self, page_index: usize, index: usize, by: Point) -> Result<()> {
+        self.validate_page_index(page_index)?;
+        let out_of_range = || PdfError::InvalidArgument(format!("annotation index {index} is out of range"));
+        let page_number = i32::try_from(page_index).map_err(|_| out_of_range())?;
+        let annot_index = i32::try_from(index).map_err(|_| out_of_range())?;
+        let page = RawPage::open(self.document.handle(), page_number)?;
+        let space = page.space()?;
+        let bindings = pdfium()?.bindings();
+        let annot = unsafe { bindings.FPDFPage_GetAnnot(page.handle, annot_index) };
+        if annot.is_null() {
+            return Err(out_of_range());
+        }
+        // Only what is wholly placed by its `/Rect`: a highlight or a line has
+        // points of its own that would stay behind.
+        let placed_by_rect = unsafe { bindings.FPDFAnnot_GetSubtype(annot) } == ANNOT_TEXT
+            || read_annotation_string(annot, crate::pdf::comment::COMMENT_KEY).is_some();
+        let (from, to) = (space.to_pdf(0.0, 0.0), space.to_pdf(by.x, by.y));
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let mut rect = FS_RECTF { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 };
+        // The appearance maps its box onto `/Rect`, so it follows.
+        let moved = placed_by_rect && unsafe {
+            bindings.FPDFAnnot_GetRect(annot, &mut rect) != 0 && {
+                rect = FS_RECTF { left: rect.left + dx, bottom: rect.bottom + dy, right: rect.right + dx, top: rect.top + dy };
+                bindings.FPDFAnnot_SetRect(annot, &rect) != 0
+            }
+        };
+        unsafe { bindings.FPDFPage_CloseAnnot(annot) };
+        if !moved {
+            return Err(PdfError::Pdfium("that comment could not be moved".into()));
+        }
+        self.touch_annotation();
+        Ok(())
+    }
+
     fn set_image_signature_rect(&mut self, page_index: usize, index: usize, rect: Rect) -> Result<()> {
         self.validate_page_index(page_index)?;
         let page_number = i32::try_from(page_index).map_err(|_| PdfError::PageOutOfRange {

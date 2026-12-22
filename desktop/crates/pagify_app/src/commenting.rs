@@ -41,6 +41,99 @@ pub(crate) enum Ask {
     Stamp,
 }
 
+/// A placed comment picked with no tool in hand.
+#[derive(Debug, Clone)]
+pub(crate) struct CommentSelected {
+    pub(crate) page: usize,
+    /// The mark as it was read. Looked up again before anything is done to it: an
+    /// undo or a removal since has moved the numbers on.
+    pub(crate) mark: Annotation,
+    /// The document's own count when it was read: once that moves on, what is
+    /// outlined may not be there.
+    generation: u64,
+    /// The drag in hand.
+    drag: Option<Drag>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    from: AppPoint,
+    by: (f32, f32),
+    /// Of what a callout points at, not of its box.
+    tip: bool,
+}
+
+/// The box round a comment or a measurement.
+fn box_of(mark: &Annotation) -> Option<Rect> {
+    match mark {
+        Annotation::Note { rect, .. } | Annotation::Comment { rect, .. } => Some(*rect),
+        Annotation::Measure { points, .. } => points.iter().map(|p| Rect { left: p.x, top: p.y, right: p.x, bottom: p.y }).reduce(|a, b| Rect {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        }),
+        _ => None,
+    }
+}
+
+/// Where a comment is picked up: its box, or a measurement's lines and figure.
+/// Not a room's whole floor, which would take every click inside it.
+pub(crate) fn grips(mark: &Annotation) -> Vec<Rect> {
+    match mark {
+        Annotation::Measure { what, points, label, turns, .. } => crate::measuring::hit_rects(*what, points, label, *turns),
+        _ => box_of(mark).into_iter().collect(),
+    }
+}
+
+/// What a callout points at.
+pub(crate) fn tip_of(mark: &Annotation) -> Option<Point> {
+    match mark {
+        Annotation::Comment { what: CommentKind::Callout, points, .. } => points.first().copied(),
+        _ => None,
+    }
+}
+
+/// How near the end of a callout's line picks that up, in points.
+pub(crate) const TIP_REACH: f32 = 6.0;
+
+fn within(r: &Rect, at: AppPoint, by: f32) -> bool {
+    let (x, y) = (at.x as f32, at.y as f32);
+    x >= r.left - by && x <= r.right + by && y >= r.top - by && y <= r.bottom + by
+}
+
+/// `mark` with its box, or what it points at, `by` further on.
+fn carried(mark: &Annotation, by: (f32, f32), tip: bool) -> Annotation {
+    let mut mark = mark.clone();
+    let slide = |p: &mut Point| (p.x, p.y) = (p.x + by.0, p.y + by.1);
+    let slide_box = |r: &mut Rect| {
+        *r = Rect { left: r.left + by.0, top: r.top + by.1, right: r.right + by.0, bottom: r.bottom + by.1 }
+    };
+    match &mut mark {
+        Annotation::Note { rect, .. } => slide_box(rect),
+        Annotation::Measure { points, .. } => points.iter_mut().for_each(slide),
+        Annotation::Comment { what, rect, points, words, rules, .. } => {
+            let callout = *what == CommentKind::Callout;
+            if !tip {
+                slide_box(rect);
+                words.iter_mut().flat_map(|w| &mut w.glyphs).for_each(|g| (g.x, g.y) = (g.x + by.0, g.y + by.1));
+                rules.iter_mut().flat_map(|r| [&mut r.from, &mut r.to]).for_each(slide);
+            }
+            if !callout {
+                points.iter_mut().for_each(slide);
+            } else if let Some(mut at) = points.first().copied() {
+                // What it points at stays where it is when the box moves.
+                if tip {
+                    slide(&mut at);
+                }
+                *points = leader(at, rect);
+            }
+        }
+        _ => {}
+    }
+    mark
+}
+
 /// What a comment says, for a pointer resting on it.
 pub(crate) fn says(mark: &Annotation) -> Option<&str> {
     match mark {
@@ -299,6 +392,211 @@ impl PagifyApp {
         doc.session.execute(Command::Batch { commands }).map_err(|e| e.to_string())?;
         doc.rendered_is_stale();
         Ok(())
+    }
+
+    /// The topmost comment under `at`, and whether it is the end of a callout's
+    /// line that is.
+    fn comment_at(&self, page: usize, at: AppPoint) -> Option<(Annotation, bool)> {
+        let marks = self.tab().doc.as_ref()?.session.annotations(page).ok()?;
+        marks.into_iter().rev().find_map(|m| {
+            let near = |t: Point| (t.x - at.x as f32).hypot(t.y - at.y as f32) <= TIP_REACH;
+            let tip = tip_of(&m.annotation).is_some_and(near);
+            (tip || grips(&m.annotation).iter().any(|r| within(r, at, 2.0))).then_some((m.annotation, tip))
+        })
+    }
+
+    fn undo_generation(&self) -> u64 {
+        self.tab().doc.as_ref().map_or(0, |d| d.session.undo_generation())
+    }
+
+    /// Where the comment picked is in the page's list now.
+    fn selected_comment(&self) -> Option<(usize, Vec<IndexedAnnotation>, usize)> {
+        let held = self.tab().selection.comment_selected.as_ref()?;
+        let marks = self.tab().doc.as_ref()?.session.annotations(held.page).ok()?;
+        let n = marks.iter().position(|m| m.annotation == held.mark)?;
+        Some((held.page, marks, n))
+    }
+
+    /// Pick a comment with a click; move it with a drag. `true` when the pointer
+    /// was for one.
+    pub(crate) fn interact_comments(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        page: usize,
+        at: AppPoint,
+        pressed: AppPoint,
+    ) -> bool {
+        if response.clicked() || response.drag_started() {
+            let spot = if response.clicked() { at } else { pressed };
+            // Asked of what the worker has read, where it has: the engine takes
+            // seconds over a heavy page.
+            if self.page_facts(ui.ctx(), page).is_some_and(|facts| !facts.comment_at(spot)) {
+                return false;
+            }
+            let Some((mark, tip)) = self.comment_at(page, spot) else { return false };
+            let drag = response.drag_started().then_some(Drag { from: pressed, by: (0.0, 0.0), tip });
+            if drag.is_none() {
+                let words = if let Annotation::Measure { label, .. } = &mark { Some(label.as_str()) } else { says(&mark) };
+                self.say_info(match words {
+                    Some(words) => format!("\"{words}\" — drag to move it, Delete takes it off."),
+                    None => "comment selected — drag to move it, Delete takes it off.".into(),
+                });
+            }
+            let generation = self.undo_generation();
+            let selection = &mut self.tab_mut().selection;
+            selection.selected = None;
+            selection.group.clear();
+            selection.signature_selected = None;
+            selection.placed_image_selected = None;
+            selection.text_selection = None;
+            selection.comment_selected = Some(CommentSelected { page, mark, generation, drag });
+            if let Some(layer) = self.tab_mut().markup.existing_mut(page) {
+                layer.clear_selection();
+            }
+            if response.clicked() {
+                return true;
+            }
+        }
+        let shift = ui.input(|i| i.modifiers.shift);
+        let Some(held) = self.tab_mut().selection.comment_selected.as_mut().filter(|c| c.page == page) else { return false };
+        let Some(drag) = held.drag.as_mut() else { return false };
+        if response.dragged() || response.drag_stopped() {
+            let by = ((at.x - drag.from.x) as f32, (at.y - drag.from.y) as f32);
+            drag.by = if shift { Self::one_axis(by) } else { by };
+            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
+        }
+        if response.drag_stopped() {
+            let drag = *drag;
+            held.drag = None;
+            match self.move_comment(drag.by, drag.tip) {
+                Ok(()) => {}
+                Err(e) => self.say_error(e),
+            }
+        }
+        true
+    }
+
+    /// Move the comment picked, or what it points at, as one step to undo.
+    fn move_comment(&mut self, by: (f32, f32), tip: bool) -> Result<(), String> {
+        if by.0.abs() < 0.5 && by.1.abs() < 0.5 {
+            return Ok(());
+        }
+        self.refresh_scales();
+        let Some((page, marks, n)) = self.selected_comment() else {
+            self.tab_mut().selection.comment_selected = None;
+            return Err("that comment has changed — click it again.".into());
+        };
+        let mark = &marks[n].annotation;
+        if matches!(mark, Annotation::Comment { what: CommentKind::Replace, .. }) {
+            return Err("that belongs to the struck-out words beside it, so it stays with them.".into());
+        }
+        let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
+        // Never off the page, where nobody could pick it up again.
+        let (w, h) = doc.strip.size_of(page).unwrap_or((612.0, 792.0));
+        let r = match tip_of(mark).filter(|_| tip) {
+            Some(t) => Rect { left: t.x, top: t.y, right: t.x, bottom: t.y },
+            None => box_of(mark).ok_or("that is not a comment.")?,
+        };
+        let keep = |by: f32, from: f32, to: f32, size: f32| by.min(size - to).max(-from);
+        let by = (keep(by.0, r.left, r.right, w), keep(by.1, r.top, r.bottom, h));
+        let index = marks[n].index;
+        // A callout's line is a new shape and a measurement's points are its own, so
+        // those are drawn again. ponytail: replies another program hung on one lose
+        // what they answer; redraw in place if that is met.
+        let redrawn = tip_of(mark).is_some() || matches!(mark, Annotation::Measure { .. });
+        let command = if redrawn {
+            let mut moved = carried(mark, by, tip);
+            self.reread(page, mark, &mut moved);
+            Command::Batch {
+                commands: vec![
+                    Command::RemoveAnnotation { page_index: page, index },
+                    Command::AddAnnotation { page_index: page, annotation: moved },
+                ],
+            }
+        } else {
+            Command::MoveComment { page_index: page, index, by: Point { x: by.0, y: by.1 } }
+        };
+        doc.session.execute(command).map_err(|e| e.to_string())?;
+        let now = doc.session.annotations(page).map_err(|e| e.to_string())?;
+        let moved = if redrawn { now.last() } else { now.get(n) }.map(|m| m.annotation.clone());
+        let generation = self.undo_generation();
+        self.tab_mut().selection.comment_selected = moved.map(|mark| CommentSelected { page, mark, generation, drag: None });
+        if let Some(doc) = &mut self.tab_mut().doc {
+            doc.rendered_is_stale();
+        }
+        Ok(())
+    }
+
+    /// A measurement carried from one drawing on the page to another at a different
+    /// scale: the old figure would be a wrong size there.
+    fn reread(&self, page: usize, was: &Annotation, moved: &mut Annotation) {
+        let start = |m: &Annotation| match m {
+            Annotation::Measure { points, .. } => points.first().map(|p| AppPoint::new(p.x as f64, p.y as f64)),
+            _ => None,
+        };
+        let (Some(from), Some(to)) = (start(was), start(moved)) else { return };
+        let (here, there) = (self.scale_at(page, Some(from)), self.scale_at(page, Some(to)));
+        if !there.is_calibrated() || (here.units_per_point() == there.units_per_point() && here.unit == there.unit) {
+            return;
+        }
+        if let Annotation::Measure { what, points, label, units_per_point, unit, .. } = moved {
+            let over: Vec<AppPoint> = points.iter().map(|p| AppPoint::new(p.x as f64, p.y as f64)).collect();
+            *label = crate::measuring::reading(crate::measuring::as_shown(*what), &there, &over).render_value();
+            (*units_per_point, *unit) = (there.units_per_point(), there.unit.clone());
+        }
+    }
+
+    /// The Delete key on the comment picked; `false` when none is.
+    pub(crate) fn delete_comment(&mut self) -> bool {
+        let found = self.selected_comment();
+        self.tab_mut().selection.comment_selected = None;
+        let Some((page, marks, n)) = found else { return false };
+        match self.remove_annotations_at(page, &with_partner(&marks, n)) {
+            Ok(()) => {
+                if let Some(doc) = &mut self.tab_mut().doc {
+                    doc.rendered_is_stale();
+                }
+                self.say_info("comment removed — `undo` puts it back.");
+            }
+            Err(e) => self.say_error(e),
+        }
+        true
+    }
+
+    /// A box round the comment picked, and where a drag would put it.
+    pub(crate) fn draw_comment_selection(&self, ui: &egui::Ui, page: usize, view: crate::overlay::PageView) {
+        let Some(held) = self.tab().selection.comment_selected.as_ref().filter(|c| c.page == page && c.generation == self.undo_generation()) else { return };
+        let on_screen = |p: Point| view.to_screen(AppPoint::new(p.x as f64, p.y as f64));
+        let outline = |mark: &Annotation, color: egui::Color32| {
+            if let Annotation::Measure { what, points, .. } = mark {
+                let mut line: Vec<egui::Pos2> = points.iter().map(|p| on_screen(*p)).collect();
+                if *what == pdf_core::document::MeasureKind::Area {
+                    line.extend(line.first().copied());
+                }
+                for p in &line {
+                    ui.painter().circle_filled(*p, 4.0, color);
+                }
+                ui.painter().add(egui::Shape::line(line, egui::Stroke::new(2.5, color)));
+            } else if let Some(r) = box_of(mark) {
+                let r = egui::Rect::from_min_max(on_screen(Point { x: r.left, y: r.top }), on_screen(Point { x: r.right, y: r.bottom }));
+                ui.painter().rect_stroke(r.expand(2.0), 0.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Outside);
+            }
+            if let Some(tip) = tip_of(mark) {
+                ui.painter().circle_filled(on_screen(tip), 4.0, color);
+            }
+        };
+        match held.drag {
+            Some(drag) => {
+                let going = carried(&held.mark, drag.by, drag.tip);
+                outline(&going, crate::theme::violet_bright());
+                if let Annotation::Comment { what: CommentKind::Callout, points, .. } = &going {
+                    let line = points.iter().map(|p| on_screen(*p)).collect();
+                    ui.painter().add(egui::Shape::line(line, egui::Stroke::new(1.5, crate::theme::violet_bright())));
+                }
+            }
+            None => outline(&held.mark, crate::theme::violet()),
+        }
     }
 
     /// The window that asks for a comment's words.

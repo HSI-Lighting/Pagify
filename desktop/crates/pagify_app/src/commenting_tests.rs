@@ -224,6 +224,122 @@ fn replacing_and_inserting_words_mark_the_text_they_are_about() {
     assert!(close(points[1].y, struck.bottom), "the caret is not at the foot of the line: {points:?} {struck:?}");
 }
 
+/// Dragged with no tool in hand: the words go with the box, a callout keeps
+/// pointing at the same place, one undo brings either back, Delete removes it.
+#[test]
+fn a_placed_comment_is_dragged_and_deleted() {
+    use pagify_shell::verbs::CommentTool;
+    let mut h = harness("single-page.pdf");
+    h.state_mut().place_comment(CommentTool::Stamp(Some("Draft".into())), 0, &[AppPoint { x: 60.0, y: 60.0 }]).unwrap();
+    h.state_mut().place_comment(CommentTool::Callout, 0, &[AppPoint { x: 20.0, y: 200.0 }, AppPoint { x: 40.0, y: 150.0 }]).unwrap();
+    h.run_steps(2);
+    h.state_mut().tab_mut().edit.new_text_box.as_mut().unwrap().buffer = "Move it".into();
+    h.run_steps(2);
+    let add = h.get_by_label("Add to Page").rect().center();
+    click(&mut h, add);
+    h.run_steps(3);
+    let shape = |m: &Annotation| match m {
+        Annotation::Comment { rect, points, words, .. } => (*rect, points.clone(), words[0].glyphs[0].x - rect.left),
+        other => panic!("{other:?}"),
+    };
+    let before = on_page(&h);
+    let (stamp, _, gap) = shape(&before[0]);
+
+    drag_page(&mut h, &[(60.0, 60.0), (70.0, 75.0), (90.0, 100.0)]);
+    let after = on_page(&h);
+    let (moved, _, gap_now) = shape(&after[0]);
+    assert!(close(moved.left - stamp.left, 30.0) && close(moved.top - stamp.top, 40.0), "{stamp:?} {moved:?}\n{}", said(&h));
+    assert!((gap - gap_now).abs() < 0.1, "the words were left behind");
+    h.state_mut().submit("undo");
+    h.run_steps(1);
+    assert!(close(shape(&on_page(&h)[0]).0.left, stamp.left), "undo did not bring it back");
+
+    // The box of the callout, then what it points at.
+    let (box_, line, _) = shape(&before[1]);
+    let middle = (((box_.left + box_.right) / 2.0) as f64, ((box_.top + box_.bottom) / 2.0) as f64);
+    drag_page(&mut h, &[middle, (middle.0, middle.1 + 10.0), (middle.0, middle.1 + 60.0)]);
+    let (box_now, line_now, _) = shape(&on_page(&h)[1]);
+    assert!(close(box_now.top - box_.top, 60.0), "{box_:?} {box_now:?}");
+    assert!(close(line_now[0].x, line[0].x) && close(line_now[0].y, line[0].y), "it points somewhere else: {line_now:?}");
+    drag_page(&mut h, &[(20.0, 200.0), (24.0, 210.0), (20.0, 270.0)]);
+    let (box_then, line_then, _) = shape(&on_page(&h)[1]);
+    assert_eq!(box_then, box_now, "the box moved with what it points at");
+    assert!(close(line_then[0].y, 270.0), "{line_then:?}");
+
+    // Never off the page, whatever the drag.
+    drag_page(&mut h, &[(60.0, 60.0), (40.0, 40.0), (2.0, 2.0)]);
+    let r = shape(&on_page(&h)[0]).0;
+    assert!(r.left >= -0.1 && r.top >= -0.1, "{r:?}");
+
+    let count = on_page(&h).len();
+    h.state_mut().delete_selection();
+    assert_eq!(on_page(&h).len(), count - 1, "{}", said(&h));
+    h.state_mut().submit("undo");
+    assert_eq!(on_page(&h).len(), count);
+}
+
+/// A measurement is picked up by its line and moved without a new figure; a click
+/// inside a measured room is not for the room. With the page's facts read ahead,
+/// as in the app, and with a real Delete key.
+#[test]
+fn a_measurement_is_picked_moved_and_deleted() {
+    use pdf_core::document::{Color, MeasureKind, Point};
+    let mut h = async_harness(&fixture("single-page.pdf"));
+    let measure = |what, points: &[(f32, f32)], label: &str| Annotation::Measure {
+        what,
+        points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
+        label: label.into(),
+        color: Color { r: 220, g: 30, b: 30, a: 255 },
+        width: 1.0,
+        units_per_point: 0.05,
+        unit: "m".into(),
+        turns: 0,
+    };
+    let session = h.state().tab().doc.as_ref().unwrap().session.clone();
+    for annotation in [
+        measure(MeasureKind::Distance, &[(30.0, 30.0), (130.0, 30.0)], "5 m"),
+        measure(MeasureKind::Area, &[(30.0, 100.0), (150.0, 100.0), (150.0, 200.0), (30.0, 200.0)], "30 sq m"),
+    ] {
+        session.execute(pdf_core::command::Command::AddAnnotation { page_index: 0, annotation }).unwrap();
+    }
+    let settle = |h: &mut Harness<'static, PagifyApp>| {
+        for _ in 0..200 {
+            h.step();
+            let ctx = h.ctx.clone();
+            if h.state_mut().page_facts(&ctx, 0).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the page was never read");
+    };
+    settle(&mut h);
+    drag_page(&mut h, &[(40.0, 30.0), (45.0, 38.0), (50.0, 50.0)]);
+    let lengths = |h: &Harness<'static, PagifyApp>| {
+        on_page(h).into_iter().filter_map(|m| match m {
+            Annotation::Measure { what: MeasureKind::Distance, points, label, .. } => Some((points, label)),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let now = lengths(&h);
+    assert_eq!(now.len(), 1);
+    let (points, label) = &now[0];
+    assert!(close(points[0].x, 40.0) && close(points[0].y, 50.0) && close(points[1].x, 140.0), "{points:?} {}", said(&h));
+    assert_eq!(label, "5 m");
+
+    settle(&mut h);
+    click_page(&mut h, 40.0, 180.0);
+    assert!(h.state().tab().selection.comment_selected.is_none(), "the inside of a room was taken");
+    click_page(&mut h, 60.0, 50.0);
+    assert!(h.state().tab().selection.comment_selected.is_some(), "{}", said(&h));
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(lengths(&h).is_empty(), "Delete left it: {}", said(&h));
+    assert_eq!(on_page(&h).len(), 1);
+    h.state_mut().submit("undo");
+    assert_eq!(lengths(&h).len(), 1);
+}
+
 /// Kept for a look, and only when asked: every comment, on one page, as saved.
 #[test]
 #[ignore = "writes a sample file"]

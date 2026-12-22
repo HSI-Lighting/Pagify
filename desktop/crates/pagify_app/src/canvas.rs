@@ -1206,6 +1206,7 @@ impl crate::PagifyApp {
                         self.draw_markup_selection(ui, page, view);
                         self.draw_signature_selection(ui, page, view);
                         self.draw_placed_image_selection(ui, page, view);
+                        self.draw_comment_selection(ui, page, view);
                         self.draw_paste_ghost(ui, page, rect, view);
                         // The measurement just finished, still on the page
                         // until the next one starts or Escape — over the page,
@@ -1801,6 +1802,8 @@ impl crate::PagifyApp {
             let organize = &mut self.tab_mut().organize;
             organize.organize_selected.clear();
             organize.organize_anchor = None;
+            // And a comment's: it is picked again below if that is what was pressed.
+            self.tab_mut().selection.comment_selected = None;
         }
 
         // **Click elsewhere applies the paragraph being edited, rather than
@@ -1945,6 +1948,15 @@ impl crate::PagifyApp {
             return;
         }
 
+        // A placed comment: only with nothing in hand, Edit Object included, since
+        // that is where somebody goes to move things.
+        if self.tab().tool.is_none() {
+            let pressed = Self::pressed_at(ui, view, at);
+            if self.interact_comments(ui, &response, page, at, pressed) {
+                return;
+            }
+        }
+
         // The object tool takes the pointer whole while it is in hand — its
         // clicks select and its drags move or resize, none of which is a mark
         // or a text selection.
@@ -2043,7 +2055,9 @@ impl crate::PagifyApp {
                             ui.label(words);
                         });
                 }
-                if facts.link_at(at) {
+                if facts.comment_at(at) {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grab);
+                } else if facts.link_at(at) {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 } else if facts.word_at(at) {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);

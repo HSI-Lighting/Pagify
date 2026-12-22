@@ -25,7 +25,7 @@ fn as_kept(kind: MeasureKind) -> Kept {
     }
 }
 
-fn as_shown(kind: Kept) -> MeasureKind {
+pub(crate) fn as_shown(kind: Kept) -> MeasureKind {
     match kind {
         Kept::Distance => MeasureKind::Distance,
         Kept::Perimeter => MeasureKind::Perimeter,

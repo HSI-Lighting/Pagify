@@ -39,6 +39,8 @@ pub(crate) struct PageFacts {
     link_numbers: HashSet<usize>,
     /// What each comment says, by the same listing number.
     says: Vec<(usize, String)>,
+    /// Where each comment can be picked up, a callout's far end included.
+    comments: Vec<Rect>,
     /// Links to another page of this document.
     links: Vec<InternalLink>,
     /// The page's words, one box each.
@@ -96,7 +98,7 @@ impl PageFacts {
             ends
         });
         let Ok(reads) = session.page_reads(page) else {
-            return PageFacts { epoch, generation, weight: None, foreign: Vec::new(), says: Vec::new(), link_numbers: HashSet::new(), links: Vec::new(), characters: None, line_ends };
+            return PageFacts { epoch, generation, weight: None, foreign: Vec::new(), says: Vec::new(), comments: Vec::new(), link_numbers: HashSet::new(), links: Vec::new(), characters: None, line_ends };
         };
         let marks = reads.annotations.unwrap_or_default();
         let link_numbers = marks
@@ -111,12 +113,22 @@ impl PageFacts {
             .enumerate()
             .filter_map(|(n, m)| crate::commenting::says(&m.annotation).map(|words| (n + 1, words.to_owned())))
             .collect();
+        let grown = |r: Rect, by: f32| Rect { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by };
+        let comments = marks
+            .iter()
+            .flat_map(|m| {
+                let tip = crate::commenting::tip_of(&m.annotation)
+                    .map(|t| grown(Rect { left: t.x, top: t.y, right: t.x, bottom: t.y }, crate::commenting::TIP_REACH));
+                crate::commenting::grips(&m.annotation).into_iter().map(|r| grown(r, 2.0)).chain(tip)
+            })
+            .collect();
         PageFacts {
             epoch,
             generation,
             weight: reads.scale.ok(),
             foreign,
             says,
+            comments,
             link_numbers,
             links: reads.links.unwrap_or_default(),
             characters: reads.characters.ok().map(Characters::new),
@@ -132,6 +144,11 @@ impl PageFacts {
         let first = self.foreign.iter().find(|(_, rects)| rects.iter().any(|r| contains(r, x, y)));
         first.is_some_and(|(n, _)| self.link_numbers.contains(n))
             || self.links.iter().any(|l| contains(&l.rect, x, y))
+    }
+
+    /// Whether a comment can be picked up at `at`.
+    pub(crate) fn comment_at(&self, at: AppPoint) -> bool {
+        self.comments.iter().any(|r| contains(r, at.x as f32, at.y as f32))
     }
 
     /// What the comment under `at` says.

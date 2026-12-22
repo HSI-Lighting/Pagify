@@ -769,6 +769,8 @@ struct SelectionState {
     /// A drag in progress on [`Self::placed_image_selected`] — see
     /// [`Self::signature_grab`].
     placed_image_grab: Option<Grab>,
+    /// A placed comment picked with no tool in hand — see [`commenting`].
+    comment_selected: Option<commenting::CommentSelected>,
     /// When the arrow keys last moved the selection, on egui's clock — set while
     /// their moves are still building up in whichever `*_grab` they filled in.
     /// See `nudge.rs`.
@@ -1064,7 +1066,7 @@ impl DocTab {
             secure_state: SecureState { asking_to_secure: None, secure_in_place_confirmed: false, asking_to_redact: None, awaiting_password: None, held_passcode: None, password_typed: zeroize::Zeroizing::new(String::new()), password_field_focused: false, password_problem: None, password_plus: false, },
             tool_state: ToolState { object_tool: None, hand_shown_before_any_tool_is_picked: false },
             undo_state: UndoState { prefer_layer_undo: false, last_layer_edits: 0, last_doc_generation: 0 },
-            selection: SelectionState { selected: None, group: Vec::new(), grab: None, marquee: None, rotate_snap: false, group_grab: None, text_selection: None, text_drag: None, drag_from: None, markup_grab: None, last_snap: None, aim: None, right_clicked_at: None, right_click_text_actions: None, opacity_draft: None, selected_image: None, picked_layer: None, signature_selected: None, signature_grab: None, placed_image_selected: None, placed_image_grab: None, nudge_at: None, },
+            selection: SelectionState { selected: None, group: Vec::new(), grab: None, marquee: None, rotate_snap: false, group_grab: None, text_selection: None, text_drag: None, drag_from: None, markup_grab: None, last_snap: None, aim: None, right_clicked_at: None, right_click_text_actions: None, opacity_draft: None, selected_image: None, picked_layer: None, signature_selected: None, signature_grab: None, placed_image_selected: None, placed_image_grab: None, comment_selected: None, nudge_at: None, },
             ribbon: Tab::Home,
             closing: None,
             reading: None,
@@ -11139,6 +11141,9 @@ impl PagifyApp {
             self.tab_mut().selection.placed_image_grab = None;
             self.say_info("picture deselected.");
         }
+        if self.tab_mut().selection.comment_selected.take().is_some() {
+            self.say_info("comment deselected.");
+        }
         if let Some(reading) = &self.tab_mut().reading {
             // A real stop: the worker checks this between lines and puts the
             // page down.
@@ -15532,6 +15537,9 @@ impl PagifyApp {
     /// (rather than staying inline in `ui()`) so it can be called directly
     /// from a test without a real frame to drive `keys.delete` through.
     fn delete_selection(&mut self) {
+        if self.delete_comment() {
+            return;
+        }
         let page = self.tab_mut().view_state.page;
         if let Some(sel) = self.tab_mut().selection.signature_selected.clone().filter(|s| s.page == page) {
             match self.remove_annotation_at(sel.page, sel.index) {

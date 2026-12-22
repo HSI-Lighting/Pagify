@@ -360,3 +360,48 @@ fn comments_are_saved_as_the_standard_kinds() {
         assert_eq!(comments(read(&again)).len(), wanted.len());
     }
 }
+
+/// Moved in place, before a save and after one: the words go with the box, undo
+/// brings it back, and what another program hung on it is still there.
+#[test]
+fn a_comment_is_moved_in_place() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("single-page.pdf");
+    let mut history = CommandHistory::new(20);
+    let rect = Rect { left: 20.0, top: 20.0, right: 140.0, bottom: 50.0 };
+    let note = Annotation::Note { rect: Rect { left: 20.0, top: 80.0, right: 40.0, bottom: 100.0 }, contents: "n".into(), color: Color { r: 1, g: 2, b: 3, a: 255 } };
+    for annotation in [comment(CommentKind::Textbox, rect, &[], "Check this"), note,
+        Annotation::Highlight { rects: vec![rect], color: Color { r: 255, g: 224, b: 102, a: 128 } }] {
+        history.execute(Command::AddAnnotation { page_index: 0, annotation }, &mut doc).expect("place");
+    }
+    let place = |doc: &PdfiumDocument, n: usize| match &doc.annotations(0).expect("read")[n].annotation {
+        Annotation::Comment { rect, words, .. } => (rect.left, rect.top, words[0].glyphs[0].x - rect.left),
+        Annotation::Note { rect, .. } => (rect.left, rect.top, 0.0),
+        other => panic!("{other:?}"),
+    };
+    let near = |a: (f32, f32, f32), b: (f32, f32, f32)| assert!((a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05, "{a:?} {b:?}");
+    let by = Point { x: 30.0, y: 12.0 };
+    for saved in [false, true] {
+        if saved {
+            let mut bytes = Vec::new();
+            doc.save_full_copy(&mut bytes).expect("save");
+            doc = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
+            history = CommandHistory::new(20);
+        }
+        for n in [0, 1] {
+            let before = place(&doc, n);
+            history.execute(Command::MoveComment { page_index: 0, index: n, by }, &mut doc).expect("move");
+            near(place(&doc, n), (before.0 + 30.0, before.1 + 12.0, before.2));
+            history.undo(&mut doc).expect("undo");
+            near(place(&doc, n), before);
+            history.redo(&mut doc).expect("redo");
+        }
+        assert!(history.execute(Command::MoveComment { page_index: 0, index: 2, by }, &mut doc).is_err(), "a highlight was moved");
+    }
+    let mut bytes = Vec::new();
+    doc.save_full_copy(&mut bytes).expect("save");
+    let again = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
+    near(place(&again, 0), (80.0, 44.0, 4.0));
+    near(place(&again, 1), (80.0, 104.0, 0.0));
+}

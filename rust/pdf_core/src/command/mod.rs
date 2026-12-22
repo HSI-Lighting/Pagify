@@ -200,6 +200,13 @@ pub enum Command {
         rect: crate::document::Rect,
         was: crate::document::Rect,
     },
+    /// Slide a note or a text comment by `by`, in place: another program's author,
+    /// date and replies hang on the annotation, and go if it is taken off and added.
+    MoveComment {
+        page_index: usize,
+        index: usize,
+        by: crate::document::Point,
+    },
     /// Turn a placed picture or a picture signature to `degrees`; `was` is the
     /// angle it had. See [`Command::SetPlacedImageRect`].
     TurnPlacedImage {
@@ -577,6 +584,12 @@ pub enum UndoRecord {
         index: usize,
         rect: crate::document::Rect,
     },
+    /// See [`Command::MoveComment`]: back by as much.
+    MoveComment {
+        page_index: usize,
+        index: usize,
+        by: crate::document::Point,
+    },
     /// See [`Command::TurnPlacedImage`]: back to the angle it had.
     TurnPlacedImage {
         page_index: usize,
@@ -787,6 +800,14 @@ impl Command {
             Command::SetPlacedImageRect { page_index, index, rect, was } => {
                 doc.set_image_signature_rect(*page_index, *index, *rect)?;
                 Ok(UndoRecord::SetPlacedImageRect { page_index: *page_index, index: *index, rect: *was })
+            }
+            Command::MoveComment { page_index, index, by } => {
+                doc.move_comment(*page_index, *index, *by)?;
+                Ok(UndoRecord::MoveComment {
+                    page_index: *page_index,
+                    index: *index,
+                    by: crate::document::Point { x: -by.x, y: -by.y },
+                })
             }
             Command::TurnPlacedImage { page_index, index, degrees, was } => {
                 doc.rotate_image_signature(*page_index, *index, *degrees)?;
@@ -1052,6 +1073,7 @@ impl Command {
             Command::MoveObjectsEach { page_index, moves } => {
                 format!("Move {} things on page {}", moves.len(), page_index + 1)
             }
+            Command::MoveComment { page_index, .. } => format!("Move a comment on page {}", page_index + 1),
             Command::SetPlacedImageRect { page_index, rect, was, .. } => {
                 let same_size = ((rect.right - rect.left) - (was.right - was.left)).abs() < 0.01
                     && ((rect.bottom - rect.top) - (was.bottom - was.top)).abs() < 0.01;
@@ -1140,6 +1162,7 @@ impl Command {
             | Command::MoveObjectsEach { page_index, .. }
             | Command::ScaleObjects { page_index, .. }
             | Command::SetPlacedImageRect { page_index, .. }
+            | Command::MoveComment { page_index, .. }
             | Command::TurnPlacedImage { page_index, .. }
             | Command::ScaleObject { page_index, .. }
             | Command::RotateObject { page_index, .. }
@@ -1255,6 +1278,7 @@ impl UndoRecord {
             UndoRecord::SetPlacedImageRect { page_index, index, rect } => {
                 doc.set_image_signature_rect(page_index, index, rect)
             }
+            UndoRecord::MoveComment { page_index, index, by } => doc.move_comment(page_index, index, by),
             UndoRecord::TurnPlacedImage { page_index, index, degrees } => {
                 doc.rotate_image_signature(page_index, index, degrees)
             }
