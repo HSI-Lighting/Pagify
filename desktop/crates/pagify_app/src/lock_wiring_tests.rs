@@ -5467,7 +5467,7 @@ fn unsecure_then_save_writes_a_file_anyone_can_open() {
     let file = pdf_core::pdf::File::parse(&bytes).expect("parse");
     assert!(file.trailer().get(b"Encrypt").is_none(), "the saved file still carries /Encrypt");
     pdf_core::registry::exclusive(|| {
-        pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), None)
+        pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), None).map(drop)
     })
     .expect("the saved file still wants a password");
 }
@@ -5507,14 +5507,14 @@ fn changing_a_password_and_saving_over_the_file_takes_effect() {
 
     let bytes = std::fs::read(&out).expect("read it back");
     assert!(
-        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), Some("pagify")))
+        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), Some("pagify")).map(drop))
             .is_err(),
         "the old password still opens it"
     );
     pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(
         bytes,
         Some("New-Password-99!"),
-    ))
+    ).map(drop))
     .expect("the new password does not open it");
     let _ = std::fs::remove_file(&out);
 }
@@ -5536,7 +5536,7 @@ fn a_first_password_over_a_plain_original_is_still_held_back() {
     assert!(app.tab_mut().secure_state.asking_to_secure.is_some(), "it wrote over the only plain copy without asking");
     let bytes = std::fs::read(&out).expect("read");
     assert!(
-        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes, None)).is_ok(),
+        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes, None).map(drop)).is_ok(),
         "the plain original was encrypted in place after all"
     );
     let _ = std::fs::remove_file(&out);
@@ -5624,14 +5624,14 @@ fn a_documents_password_can_be_changed_by_giving_the_current_one() {
     let bytes = std::fs::read(&out).expect("nothing was written");
 
     assert!(
-        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), Some("pagify")))
+        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), Some("pagify")).map(drop))
             .is_err(),
         "the old password still opens it"
     );
     pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(
         bytes,
         Some("Correct-Horse-99-Battery"),
-    ))
+    ).map(drop))
     .expect("the new password does not open it");
     let _ = std::fs::remove_file(&out);
 }
@@ -5697,11 +5697,11 @@ fn a_password_typed_in_the_app_opens_the_file_it_saved() {
         // The file must refuse everyone else and open for this password.
         let bytes = std::fs::read(&out).expect("read back");
         assert!(
-            pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), None))
+            pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes.clone(), None).map(drop))
                 .is_err(),
             "{password:?}: the file opened with no password at all"
         );
-        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes, Some(password)))
+        pdf_core::registry::exclusive(|| pdf_core::document::pdfium_doc::PdfiumDocument::open_bytes(bytes, Some(password)).map(drop))
             .unwrap_or_else(|e| {
                 panic!("{password:?}: the password that was set does not open it: {e}")
             });

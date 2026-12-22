@@ -75,19 +75,19 @@ fn save_as_writes_a_placed_picture_into_the_page() {
     let out = dir.join("with-picture.pdf");
     assert_eq!(app.save_as(out.clone()), SaveOutcome::Done);
 
-    let opened = pdf_core::registry::exclusive(|| {
-        pdf_core::document::pdfium_doc::PdfiumDocument::open_path(out.to_str().expect("path"), None)
-    })
-    .expect("the saved file opens");
-    assert_eq!(
-        opened.annotations(0).expect("annotations").len(),
-        annotations - 1,
-        "the picture is still only an annotation in the saved file"
-    );
-    assert!(
-        opened.drawn_objects(0).expect("drawn").iter().any(|o| o.kind == DrawnKind::Picture && o.depth == 0),
-        "the page draws no picture of its own"
-    );
+    // Read and closed inside the lock as well as opened: PDFium is not thread-safe, and a
+    // test beside this one using it at the same moment took the whole run down.
+    let (marks, picture) = pdf_core::registry::exclusive(|| {
+        let opened = pdf_core::document::pdfium_doc::PdfiumDocument::open_path(out.to_str().expect("path"), None)
+            .expect("the saved file opens");
+        let drawn = opened.drawn_objects(0).expect("drawn");
+        (
+            opened.annotations(0).expect("annotations").len(),
+            drawn.iter().any(|o| o.kind == DrawnKind::Picture && o.depth == 0),
+        )
+    });
+    assert_eq!(marks, annotations - 1, "the picture is still only an annotation in the saved file");
+    assert!(picture, "the page draws no picture of its own");
     assert_eq!(session.placed_image_marks(0).expect("marks").len(), 1, "the open document lost its handles");
 }
 

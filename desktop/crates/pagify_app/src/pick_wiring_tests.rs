@@ -1919,7 +1919,7 @@ fn a_baked_markups_drawing_is_not_offered_or_picked_by_edit_object() {
     let _turn = one_at_a_time();
     let path = std::env::temp_dir().join(format!("pagify-baked-drawing-{}.pdf", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    {
+    pdf_core::registry::exclusive(|| {
         let mut doc = pdf_core::document::pdfium_doc::PdfiumDocument::open_path(
             &fixture("two-column.pdf"),
             None,
@@ -1943,7 +1943,7 @@ fn a_baked_markups_drawing_is_not_offered_or_picked_by_edit_object() {
         doc.save_full_copy_with_fixups(&mut saved, &pdf_core::document::SaveFixups { find_face: &finder })
             .expect("the save that bakes the drawing into the page");
         std::fs::write(&path, saved).expect("write the baked file");
-    }
+    });
 
     let app = PagifyApp::new(Some(path.to_str().expect("a path")));
     assert!(app.tab().doc.is_some(), "the baked file did not open");
