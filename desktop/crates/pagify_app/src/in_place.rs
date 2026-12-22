@@ -142,6 +142,72 @@ pub(crate) fn fit_rows(mut galley: Arc<egui::Galley>, widths: &[Option<f32>]) ->
     galley
 }
 
+/// `galley` with the letters of row *i* drawn `squeeze[i]` times as wide, a row past the last
+/// taking the last one's: what the page's own matrices do to a heading set at 40%, which the
+/// box's font knows nothing of. `spacing` is how much of the gap after each character (counted
+/// through the whole text) is letter spacing, which is not squeezed with the letters.
+pub(crate) fn squeeze_rows(mut galley: Arc<egui::Galley>, squeeze: &[f32], spacing: impl Fn(usize) -> f32) -> Arc<egui::Galley> {
+    if squeeze.iter().all(|k| (k - 1.0).abs() < 1e-3) {
+        return galley;
+    }
+    let g = Arc::make_mut(&mut galley);
+    let mut bounds = Rect::NOTHING;
+    let mut meshes = Rect::NOTHING;
+    let mut index = 0usize;
+    for (n, placed) in g.rows.iter_mut().enumerate() {
+        let k = squeeze.get(n).or(squeeze.last()).copied().unwrap_or(1.0);
+        let row = Arc::make_mut(&mut placed.row);
+        let mut spaced = 0.0f32;
+        let natural = row.size.x;
+        // Lines under or through the letters first; each letter's own corners are set after.
+        let was: Vec<f32> = row.visuals.mesh.vertices.iter().map(|v| v.pos.x).collect();
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos.x *= k;
+        }
+        for glyph in &mut row.glyphs {
+            let gap = spacing(index);
+            index += 1;
+            let old = glyph.pos.x;
+            glyph.pos.x = (old - spaced) * k + spaced;
+            glyph.advance_width = (glyph.advance_width - gap) * k + gap;
+            spaced += gap;
+            if !glyph.uv_rect.is_nothing() {
+                let first = glyph.first_vertex as usize;
+                for (vertex, was) in row.visuals.mesh.vertices.iter_mut().zip(&was).skip(first).take(4) {
+                    vertex.pos.x = glyph.pos.x + (was - old) * k;
+                }
+            }
+        }
+        index += usize::from(placed.ends_with_newline);
+        row.size.x = row.glyphs.last().map_or(natural * k, |g| g.pos.x + g.advance_width);
+        row.visuals.mesh_bounds = row.visuals.mesh.vertices.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos)));
+        bounds = bounds.union(Rect::from_min_size(placed.pos, placed.row.size));
+        meshes = meshes.union(placed.row.visuals.mesh_bounds.translate(placed.pos.to_vec2()));
+    }
+    g.rect = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(bounds.right().max(0.0), bounds.bottom().max(0.0)));
+    g.mesh_bounds = meshes;
+    galley
+}
+
+/// `galley` with every letter of row *i* where the page draws it: `letters[i]` holds each one's left
+/// and right, in px from the row's start. **Only for a box that is still the page's own words**,
+/// whose letters are not drawn: it is the caret, the selection and a click that land on them. A row
+/// with no letters, or not as many as it has, is left as it is.
+pub(crate) fn place_letters(mut galley: Arc<egui::Galley>, letters: &[Option<Vec<(f32, f32)>>]) -> Arc<egui::Galley> {
+    let g = Arc::make_mut(&mut galley);
+    for (placed, letters) in g.rows.iter_mut().zip(letters) {
+        let Some(letters) = letters.as_ref().filter(|l| l.len() == placed.row.glyphs.len()) else { continue };
+        let row = Arc::make_mut(&mut placed.row);
+        for (n, glyph) in row.glyphs.iter_mut().enumerate() {
+            let (left, right) = letters[n];
+            let next = letters.get(n + 1).map_or(right, |(l, _)| *l);
+            glyph.pos.x = left;
+            glyph.advance_width = (next - left).max(0.0);
+        }
+    }
+    galley
+}
+
 /// The width each row of a box whose words have changed is drawn at, from `widths` (the page's own,
 /// per line, as [`fit_rows`] takes them) — **each line as Apply will write it**: a line that says what
 /// it said is kept as the page has it, and in a justified paragraph a retyped line but the last keeps

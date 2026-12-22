@@ -3151,6 +3151,10 @@ pub struct RunTextLook {
     /// so that whatever draws the words (the Edit Text box) puts them where the page does.
     pub tracking: f32,
     pub width_pct: f32,
+    /// How wide the text and page matrices draw the letters for their height: 0.4 for a heading
+    /// set at 40% by its `Tm`, 1 for ordinary text. **Beside `Tz`, not in it, and never written by
+    /// Apply**, which leaves the matrices as they are; read so the Edit Text box draws the same.
+    pub squeeze: f32,
     pub rise: f32,
     pub underline: bool,
     pub strike: bool,
@@ -3159,7 +3163,7 @@ pub struct RunTextLook {
 impl Default for RunTextLook {
     /// A piece with no look of its own: no spacing, full width, on the baseline.
     fn default() -> Self {
-        RunTextLook { char_spacing: 0.0, width_pct: 100.0, rise: 0.0, underline: false, strike: false, tracking: 0.0 }
+        RunTextLook { char_spacing: 0.0, width_pct: 100.0, rise: 0.0, underline: false, strike: false, tracking: 0.0, squeeze: 1.0 }
     }
 }
 

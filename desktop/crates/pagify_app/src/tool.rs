@@ -688,7 +688,13 @@ impl Tool {
                 _ => Err("article box: two corners are needed.".into()),
             },
             Tool::PickText => match points.first().copied() {
-                Some(at) => app.pick_text_run(page, at),
+                Some(at) => {
+                    let said = app.pick_text_run(page, at);
+                    if let Some(edit) = app.tab_mut().edit.editing_run.as_mut().filter(|e| e.page == page && !e.focused) {
+                        edit.caret_at = Some(at);
+                    }
+                    said
+                }
                 None => Err("nothing was clicked.".into()),
             },
             // Resolved by a text-selection drag, not by `take_pick`'s

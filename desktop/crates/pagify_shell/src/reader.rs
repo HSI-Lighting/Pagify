@@ -528,6 +528,51 @@ impl Characters {
             })
     }
 
+    /// Where each character of `text` is drawn inside `area`, left and right, one for each of its
+    /// characters: a space runs from the letter before it to the one after. `None` unless the ink
+    /// in the area spells `text`'s letters exactly, in order from left to right.
+    pub fn letters_of(&self, text: &str, area: (f32, f32, f32, f32)) -> Option<Vec<(f32, f32)>> {
+        let (left, top, right, bottom) = area;
+        let mut ink = self.text.iter().zip(&self.boxes).filter(|(c, b)| {
+            let (x, y) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+            !c.is_whitespace() && !c.is_control() && x >= left && x <= right && y >= top && y <= bottom
+        });
+        let mut out: Vec<Option<(f32, f32)>> = Vec::new();
+        for c in text.chars() {
+            if c.is_whitespace() {
+                out.push(None);
+                continue;
+            }
+            let (_, b) = ink.next().filter(|(drawn, _)| **drawn == c)?;
+            let (from, to) = (b.left.min(b.right), b.left.max(b.right));
+            // Letters that run backwards are not a line read left to right.
+            if out.iter().rev().flatten().next().is_some_and(|(l, r)| from + to < l + r) {
+                return None;
+            }
+            out.push(Some((from, to)));
+        }
+        if ink.next().is_some() {
+            return None;
+        }
+        // The spaces: whatever is between the letters beside them, shared out.
+        let mut at = 0;
+        while at < out.len() {
+            if out[at].is_some() {
+                at += 1;
+                continue;
+            }
+            let end = (at..out.len()).find(|&i| out[i].is_some()).unwrap_or(out.len());
+            let from = at.checked_sub(1).and_then(|i| out[i]).map_or(left, |(_, r)| r);
+            let to = out.get(end).copied().flatten().map_or(right, |(l, _)| l).max(from);
+            let each = (to - from) / (end - at) as f32;
+            for (n, slot) in out[at..end].iter_mut().enumerate() {
+                *slot = Some((from + n as f32 * each, from + (n + 1) as f32 * each));
+            }
+            at = end;
+        }
+        out.into_iter().collect()
+    }
+
     /// The right edge of the last mark of ink inside `area`: the furthest right of
     /// any character that is not a space and whose box is centred in it. What a line
     /// *shows* ends there, whatever its text object's own box goes on to cover.

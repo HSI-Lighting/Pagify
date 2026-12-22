@@ -819,3 +819,18 @@ fn a_line_of_pieces_is_replaced_by_one_piece_as_wide_as_the_line_was() {
     assert!((now.rect.right - line.right).abs() < 0.05, "its right edge is not where the line's last piece ended");
     assert!(same_but_object(&after[1], &before[3]), "the line below changed");
 }
+
+/// A Helvetica line holding an em dash and a curly quote could not be spelled in its own font - only
+/// ASCII was assumed of a font with no `/ToUnicode` - so it came back in another one.
+#[test]
+fn a_win_ansi_line_keeps_its_font_through_a_dash_and_a_curly_quote() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let mut doc = page_with("BT /F1 12 Tf 72 700 Td (SCENE 1 \\227 you\\222ll see) Tj ET");
+    let line = runs(&doc).into_iter().find(|r| r.text.contains("SCENE")).expect("the line");
+    assert_eq!(line.text.trim_end(), "SCENE 1 \u{2014} you\u{2019}ll see");
+    doc.try_set_run_in_stream(0, line.object, "SCENE 2 \u{2014} you\u{2019}ll see").expect("its own font has every one of these");
+    let after = runs(&doc).into_iter().find(|r| r.text.contains("SCENE")).expect("the line");
+    assert_eq!(after.text.trim_end(), "SCENE 2 \u{2014} you\u{2019}ll see");
+    assert_eq!(doc.run_font_name(0, after.object).expect("a font").as_deref(), Some("Helvetica"));
+}

@@ -1315,6 +1315,7 @@ impl Document for PdfiumDocument {
                 char_spacing: state.char_spacing * state.horizontal_scale * scale,
                 tracking,
                 width_pct: state.horizontal_scale * 100.0,
+                squeeze: state.squeeze(),
                 rise: state.rise * scale,
                 ..Default::default()
             };
@@ -8516,7 +8517,7 @@ fn font_to_unicode(
             let Some(width) = code_width(file, fonts, key) else { continue };
             let (map, ink) = match Self::font_to_unicode(file, bytes, fonts, key) {
                 Some(map) => (map, None),
-                None if width == 1 => (assumed_ascii(), crate::pdf::subset::drawable_ascii(file, fonts, key)),
+                None if width == 1 => assumed_spelling(file, fonts, key),
                 None => continue,
             };
             let reverse = spelling_codes(&map, ink.as_ref(), "");
@@ -8604,9 +8605,9 @@ fn font_to_unicode(
             None if width == 1 => {
                 ink = inked
                     .entry(name.to_vec())
-                    .or_insert_with(|| crate::pdf::subset::drawable_ascii(file, fonts, name))
+                    .or_insert_with(|| assumed_spelling(file, fonts, name).1)
                     .clone();
-                assumed_ascii()
+                assumed_codes(file, fonts, name)
             }
             None => return Err(PdfError::Unsupported("that font carries no character map this can read")),
         };
@@ -10143,7 +10144,7 @@ fn font_to_unicode(
             let Some(width) = code_width(&file, fonts, name) else { continue };
             let unicode = match Self::font_to_unicode(&file, bytes, fonts, name) {
                 Some(map) => map,
-                None if width == 1 => assumed_ascii(),
+                None if width == 1 => assumed_codes(&file, fonts, name),
                 None => continue,
             };
             let codes = codes_of(&operations[found.origin.operation], width);
@@ -10379,8 +10380,9 @@ fn font_to_unicode(
         let unicode = match Self::font_to_unicode(&file, &bytes, &fonts, &name) {
             Some(map) => map,
             None if width == 1 => {
-                ink = crate::pdf::subset::drawable_ascii(&file, &fonts, &name);
-                assumed_ascii()
+                let (codes, drawable) = assumed_spelling(&file, &fonts, &name);
+                ink = drawable;
+                codes
             }
             None => {
                 return Err(PdfError::Unsupported(
@@ -13532,12 +13534,41 @@ impl EmbedBatch {
     }
 }
 
-/// What a single-byte font with no `/ToUnicode` is taken to spell: printable
-/// ASCII, one code each.
-fn assumed_ascii() -> crate::pdf::cmap::ToUnicode {
-    (0x20u32..0x7F)
-        .filter_map(|code| char::from_u32(code).map(|c| (code, c.to_string())))
+/// What the single-byte font `name`, with no `/ToUnicode`, is taken to spell: printable
+/// ASCII, one code each - and, where the font says its codes are `/WinAnsiEncoding`, the
+/// dashes, curly quotes and accented letters that encoding has. Without those, a Helvetica
+/// line holding an em dash could not be written in its own font and came back in another.
+fn assumed_codes(file: &crate::pdf::File<'_>, fonts: &crate::pdf::Dict, name: &[u8]) -> crate::pdf::cmap::ToUnicode {
+    let win_ansi = fonts
+        .get(name)
+        .and_then(|font| file.resolve(font).ok())
+        .and_then(|font| font.as_dict()?.get(b"Encoding").and_then(|e| file.resolve(e).ok()))
+        .is_some_and(|encoding| encoding.as_name() == Some(b"WinAnsiEncoding"));
+    let last = if win_ansi { 0xFFu8 } else { 0x7E };
+    (0x20..=last)
+        .filter_map(|code| crate::pdf::embed::win_ansi_char(code).map(|c| (u32::from(code), c.to_string())))
         .collect()
+}
+
+/// [`assumed_codes`] with the codes the font can be trusted to draw. **An embedded font is
+/// only asked about ASCII** (`drawable_ascii`), so a code past it counts as not drawable
+/// there unless the run already shows it; a font with no program of its own is the
+/// reader's whole font, and has them all.
+fn assumed_spelling(
+    file: &crate::pdf::File<'_>,
+    fonts: &crate::pdf::Dict,
+    name: &[u8],
+) -> (crate::pdf::cmap::ToUnicode, Option<std::collections::BTreeSet<u32>>) {
+    let embedded = fonts
+        .get(name)
+        .and_then(|font| file.resolve(font).ok())
+        .and_then(|font| font.as_dict()?.get(b"FontDescriptor").and_then(|d| file.resolve(d).ok()))
+        .is_some_and(|d| {
+            d.as_dict().is_some_and(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|key| d.get(key).is_some()))
+        });
+    let ink = crate::pdf::subset::drawable_ascii(file, fonts, name)
+        .or_else(|| embedded.then(|| (0x20u32..0x7F).collect()));
+    (assumed_codes(file, fonts, name), ink)
 }
 
 /// `unicode` read backwards — which code spells each character — **less the

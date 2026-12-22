@@ -1961,6 +1961,12 @@ struct EditingRun {
     /// Each line's spacing apart from its `Tc`, in points after each glyph (`RunTextLook::tracking`):
     /// what the box adds to the rows it draws so retyped words sit where the page puts them.
     line_tracking: Vec<f32>,
+    /// How wide the page draws each line's letters for their height (`RunTextLook::squeeze`): a
+    /// heading set at 40% is drawn at 40% in the box too, and so is a line added below it.
+    line_squeeze: Vec<f32>,
+    /// Where on the page the click that opened the box landed: the caret goes there on the first
+    /// frame, and this is spent.
+    caret_at: Option<AppPoint>,
     /// The box's frame on screen as last drawn: its rows, or the width its handles were dragged to.
     frame: Option<egui::Rect>,
     /// The alignment chosen in the panel, and the one the paragraph opened with
@@ -13932,6 +13938,8 @@ impl PagifyApp {
             shown: None,
             look: None,
             line_tracking: Vec::new(),
+            line_squeeze: Vec::new(),
+            caret_at: None,
             frame: None,
             align: Default::default(),
             align_was: Default::default(),
@@ -14022,6 +14030,7 @@ impl PagifyApp {
         style: &pdf_core::document::TextStyle,
         face: Option<&str>,
         extra_lines: &[&str],
+        squeeze: f32,
     ) -> Result<Option<String>, String> {
         let size = style.size.unwrap_or(12.0);
         let color = style
@@ -14039,7 +14048,8 @@ impl PagifyApp {
             if extra.is_empty() {
                 continue;
             }
-            self.write_styled_line_at(page, (base_x, y), extra, size, color, face.as_deref())?;
+            // As narrow as the line it grew from.
+            self.write_styled_line_at(page, (base_x, y), extra, size, color, face.as_deref(), squeeze)?;
         }
         Ok(swapped)
     }
@@ -14765,8 +14775,15 @@ impl PagifyApp {
         size: f32,
         color: pdf_core::document::Color,
         face: Option<&str>,
+        squeeze: f32,
     ) -> Result<(), String> {
-        let (command, _) = self.styled_line_command(page, origin, text, size, color, face, 1.0)?;
+        let (mut command, other) = self.styled_line_command(page, origin, text, size, color, face, squeeze)?;
+        // The advances are squeezed by `track`; the letters by the mark's own `scale_x`.
+        if let (None, pdf_core::command::Command::AddAnnotation { annotation: pdf_core::document::Annotation::Text { scale_x, .. }, .. }) =
+            (other, &mut command)
+        {
+            *scale_x = squeeze;
+        }
         let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
         doc.session.execute(command).map_err(|e| format!("{e}"))?;
         Ok(())
@@ -15932,6 +15949,28 @@ impl PagifyApp {
         areas.into_iter().map(|area| characters.ink_right_in(area)).collect()
     }
 
+    /// Where the page draws each character of each line of the open box, left and right in page
+    /// points: what puts the caret, the selection and a click on the very letter the page shows.
+    /// `None` for a line whose words the page's letters do not spell one for one (a hyphen the box
+    /// took out, a bold drawn twice); nothing on a page too heavy to read its letters.
+    fn line_letters(&mut self, page: usize) -> Vec<Option<Vec<(f32, f32)>>> {
+        let lines: Vec<(String, (f32, f32, f32, f32))> =
+            match self.tab().edit.editing_run.as_ref().filter(|e| e.page == page && e.in_place() && !e.changed()) {
+                Some(edit) => edit
+                    .buffer
+                    .split('\n')
+                    .zip(&edit.lines)
+                    .map(|(text, (_, r))| (text.to_string(), (r.left, r.top, r.right, r.bottom)))
+                    .collect(),
+                None => return Vec::new(),
+            };
+        if self.page_weight(page).filter(page_is_heavy).is_some() {
+            return Vec::new();
+        }
+        let Some(characters) = self.characters(page) else { return Vec::new() };
+        lines.into_iter().map(|(text, area)| characters.letters_of(&text, area)).collect()
+    }
+
     /// Whether the page without the open paragraph is held and good for it: this paragraph's
     /// objects, this document as it is, this turn.
     fn textless_ready(&self, page: usize) -> bool {
@@ -16967,6 +17006,8 @@ impl PagifyApp {
 
         let cover = self.editor_cover(page);
         let ink_rights = self.line_ink_rights(page);
+        let line_letters = self.line_letters(page);
+        let page_width = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(page)).map(|(width, _)| width);
 
         let Some(edit) = self.tab_mut().edit.editing_run.as_mut() else { return };
         if edit.page != page {
@@ -17127,7 +17168,15 @@ impl PagifyApp {
         if std::mem::take(&mut edit.box_resize.reflow) && edit.lines.len() <= 1 {
             edit.buffer = edit.buffer.replace('\n', " ");
         }
-        Self::wrap_typed_last_line(edit, ui, &font_id, ink, max_width);
+        // **A line grows along the page before it folds.** Folding it at the width it opened
+        // with put a heading's last word on top of whatever was below it as soon as one letter
+        // was added. A width the reader dragged the box to is still the width.
+        let squeeze = edit.line_squeeze.last().copied().unwrap_or(1.0);
+        let fold_at = match (edit.box_resize.width_pt, page_width) {
+            (None, Some(page_width)) => ((page_width - edit.rect.left.min(edit.rect.right)) * view.scale).max(max_width),
+            _ => max_width,
+        };
+        Self::wrap_typed_last_line(edit, ui, &font_id, ink, fold_at / squeeze);
 
         // **Wide enough for what is actually typed, not just what the run
         // started at.** Ordinarily `max_width` above already keeps every
@@ -17135,7 +17184,7 @@ impl PagifyApp {
         // just above that deliberately overflows instead of cutting a word
         // in half. Reported from use, before wrapping existed at all, as
         // text cut off at the box's own edge.
-        let text_width = Self::run_editor_text_width(edit, ui, &font_id, ink);
+        let text_width = Self::run_editor_text_width(edit, ui, &font_id, ink) * squeeze;
         let width = max_width.max(text_width + 8.0);
         // **As tall as the lines it holds.** The first line stays where the run
         // is and the others fall below it, so the box grows downwards — it used
@@ -17245,6 +17294,20 @@ impl PagifyApp {
         } else {
             Vec::new()
         };
+        // Where the page draws each letter of each line, in px from the line's start.
+        let letters: Vec<Option<Vec<(f32, f32)>>> = if in_place_now {
+            edit.lines
+                .iter()
+                .zip(line_letters)
+                .map(|((_, line), letters)| {
+                    let left = line.left.min(line.right);
+                    letters.map(|l| l.iter().map(|(a, b)| ((a - left) * view.scale, (b - left) * view.scale)).collect())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let line_squeeze = edit.line_squeeze.clone();
         let leading = match targets.as_slice() {
             [.., before, last] => last.baseline - before.baseline,
             _ => glyph_size * 1.2,
@@ -17304,12 +17367,18 @@ impl PagifyApp {
                 None => editor_layout_job(buf.as_str(), justify, wrap_width, &format, &fallback, &covered, &mut measure),
             };
             let galley = ui.fonts_mut(|f| f.layout_job(job));
+            // As narrow as the page draws the letters. The spacing the looks add is already
+            // measured on the page, so it is left as it is.
+            let spacing = |index: usize| {
+                looks.as_ref().map_or(0.0, |l| l.rich.look_at(index).letter_spacing_pt * l.base_px / l.base_size.max(0.01))
+            };
+            let galley = in_place::squeeze_rows(galley, &line_squeeze, spacing);
             // On the page: rows onto its lines, and - while it is still the page's own
             // words, spread to the page's own widths - drawn in no colour at all. Words it draws
             // itself take the page's spacing apart from `Tc` too.
             let same = in_place::unchanged(buf.as_str(), &original, look_dirty);
             let galley = if in_place_now && same {
-                in_place::fit_rows(galley, &widths)
+                in_place::place_letters(in_place::fit_rows(galley, &widths), &letters)
             } else {
                 // Reported from use (0.1.119): one letter deleted on the datasheet and every line of
                 // the box grew 10-13% wider, spread to the box's own width. The lines Apply keeps as
@@ -17417,6 +17486,14 @@ impl PagifyApp {
             // whatever else the user clicked afterwards.
             if !edit.focused {
                 edit.focused = true;
+                // The caret goes where the click that opened the box landed; egui's own
+                // choice for a field given the focus is the end of its text.
+                if let (Some(at), Some((galley, corner))) = (edit.caret_at.take(), edit.shown.as_ref()) {
+                    let caret = galley.cursor_from_pos(view.to_screen(at) - *corner);
+                    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(caret)));
+                    state.store(ui.ctx(), id);
+                }
                 response.request_focus();
             }
         }
@@ -17629,7 +17706,7 @@ fn wrap_typed_last_line(
         // dragged narrower than the run it opened on.
         let max_width = match edit.box_resize.width_pt {
             Some(width_pt) => (width_pt * view_scale).max(1.0),
-            None => (base_screen_width * grow).max(original_width),
+            None => (base_screen_width * grow).max(original_width * edit.line_squeeze.last().copied().unwrap_or(1.0)),
         };
         max_width
     }
@@ -19316,3 +19393,6 @@ mod save_size_tests;
 
 #[cfg(test)]
 mod in_place_tests;
+
+#[cfg(test)]
+mod squeezed_edit_tests;

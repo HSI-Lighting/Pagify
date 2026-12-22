@@ -293,6 +293,8 @@ impl crate::PagifyApp {
             shown: None,
             look: None,
             line_tracking: vec![looks.get(&run.object).map_or(0.0, |look| look.tracking)],
+            line_squeeze: vec![looks.get(&run.object).map_or(1.0, |look| look.squeeze)],
+            caret_at: None,
             frame: None,
             align: Default::default(),
             align_was: Default::default(),
@@ -784,6 +786,11 @@ impl crate::PagifyApp {
             .iter()
             .map(|line| line.objects.iter().find_map(|o| looks.get(o)).map_or(0.0, |look| look.tracking))
             .collect();
+        // How much the page squeezes each line's letters, from the same piece.
+        let line_squeeze: Vec<f32> = lines
+            .iter()
+            .map(|line| line.objects.iter().find_map(|o| looks.get(o)).map_or(1.0, |look| look.squeeze))
+            .collect();
         // Where each line shows its ink, and the alignment the paragraph has: what the panel
         // shows, and what another alignment moves the lines from.
         let line_inks: Vec<Option<(f32, f32)>> = lines.iter().map(|line| self.line_ink(page, &line.rect)).collect();
@@ -822,6 +829,8 @@ impl crate::PagifyApp {
             shown: None,
             look: None,
             line_tracking,
+            line_squeeze,
+            caret_at: None,
             frame: None,
             align: align_was,
             align_was,
@@ -1154,6 +1163,7 @@ impl crate::PagifyApp {
                         &edit.style,
                         face.as_deref(),
                         &extra_lines,
+                        edit.line_squeeze.last().copied().unwrap_or(1.0),
                     ) {
                         Ok(Some(other)) => self.say_info(format!(
                             "changed to \"{typed}\". The new line is written in {other} — the document's                              own font here has only the letters it already uses, so it will not match                              its neighbours. `undo` puts it back."
@@ -1325,6 +1335,7 @@ impl crate::PagifyApp {
                 &edit.style,
                 surplus.face.as_deref(),
                 &lines,
+                edit.line_squeeze.last().copied().unwrap_or(1.0),
             ) {
                 Ok(other) => new_lines_face = other,
                 Err(e) => self.say_error(format!("a new line could not be added: {e}")),

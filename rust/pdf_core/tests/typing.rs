@@ -151,7 +151,8 @@ fn with_no_font_to_type_with_it_says_how_to_provide_one() {
     };
 
     // No typing fonts at all, which is the default.
-    match doc.try_set_run_in_stream(0, target.object, "Zwölf Ünique") {
+    // Letters its Helvetica's `/WinAnsiEncoding` has no code for.
+    match doc.try_set_run_in_stream(0, target.object, "Zażółć gęślą") {
         Err(e) => {
             let said = e.to_string();
             // Either it cannot place the run, or it cannot spell the words —

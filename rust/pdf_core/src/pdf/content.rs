@@ -305,6 +305,19 @@ pub struct State {
     pub render_mode: i32,
 }
 
+impl State {
+    /// How wide the text and page matrices draw a glyph for its height: 1 where they
+    /// magnify both alike, 0.4 for a heading squeezed to 40% by its `Tm`. The height is
+    /// taken square to the baseline, so slanted or turned text is not squeezed by it.
+    pub fn squeeze(&self) -> f32 {
+        let at = multiply(self.text, self.ctm);
+        let along = at[0].hypot(at[1]);
+        let height = (at[0] * at[3] - at[1] * at[2]).abs() / along.max(1e-6);
+        let squeeze = along / height.max(1e-6);
+        if squeeze.is_finite() && (0.05..=20.0).contains(&squeeze) { squeeze } else { 1.0 }
+    }
+}
+
 /// Whether a show-text operator has already drawn on the line `at` belongs to.
 ///
 /// **Why the walk cannot answer this for itself.** [`states`] keeps no glyph
