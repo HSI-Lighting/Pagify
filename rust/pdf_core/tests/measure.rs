@@ -301,6 +301,7 @@ fn comment(what: CommentKind, rect: Rect, points: &[(f32, f32)], says: &str) -> 
         color: ink,
         words: if drawn { vec![part] } else { Vec::new() },
         rules: Vec::new(),
+        look: "as set".into(),
     }
 }
 
@@ -404,4 +405,62 @@ fn a_comment_is_moved_in_place() {
     let again = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
     near(place(&again, 0), (80.0, 44.0, 4.0));
     near(place(&again, 1), (80.0, 104.0, 0.0));
+}
+
+/// Reworded in place, before the first save and after it; undo says the old words.
+#[test]
+fn a_note_and_a_caret_are_reworded_in_place() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("single-page.pdf");
+    let mut history = CommandHistory::new(20);
+    let rect = Rect { left: 20.0, top: 80.0, right: 40.0, bottom: 100.0 };
+    let color = Color { r: 1, g: 2, b: 3, a: 255 };
+    let note = Annotation::Note { rect, contents: "nota".into(), color };
+    let caret = comment(CommentKind::Insert, rect, &[(20.0, 100.0), (30.0, 80.0), (40.0, 100.0)], "nota");
+    for annotation in [note, caret, comment(CommentKind::Textbox, rect, &[], "drawn")] {
+        history.execute(Command::AddAnnotation { page_index: 0, annotation }, &mut doc).expect("place");
+    }
+    let says = |doc: &PdfiumDocument, n: usize| match &doc.annotations(0).expect("read")[n].annotation {
+        Annotation::Note { contents, .. } => contents.clone(),
+        Annotation::Comment { text, look, .. } => {
+            assert_eq!(look, "as set");
+            text.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    for (from, to) in [("nota", "note <1>"), ("note <1>", "یادداشت")] {
+        for n in [0, 1] {
+            assert_eq!(says(&doc, n), from);
+            history.execute(Command::RewordComment { page_index: 0, index: n, text: to.into() }, &mut doc).expect("reword");
+            assert_eq!(says(&doc, n), to);
+            history.undo(&mut doc).expect("undo");
+            assert_eq!(says(&doc, n), from);
+            history.redo(&mut doc).expect("redo");
+        }
+        let drawn = Command::RewordComment { page_index: 0, index: 2, text: to.into() };
+        assert!(history.execute(drawn, &mut doc).is_err(), "it would still show the old words");
+        let mut bytes = Vec::new();
+        doc.save_full_copy(&mut bytes).expect("save");
+        doc = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
+        history = CommandHistory::new(20);
+        assert_eq!((says(&doc, 0), says(&doc, 1), says(&doc, 2)), (to.into(), to.into(), "drawn".into()));
+    }
+}
+
+/// A lock seals what is over it, so nothing is moved onto one either.
+#[test]
+fn a_comment_is_not_moved_onto_a_lock() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("single-page.pdf");
+    let mut history = CommandHistory::new(20);
+    let area = Rect { left: 100.0, top: 100.0, right: 160.0, bottom: 140.0 };
+    doc.lock_area(&pdf_core::document::Redaction::new(0, area), b"pagify", None).expect("lock");
+    let rect = Rect { left: 20.0, top: 110.0, right: 40.0, bottom: 130.0 };
+    let note = Annotation::Note { rect, contents: "n".into(), color: Color { r: 1, g: 2, b: 3, a: 255 } };
+    let n = doc.add_annotation(0, &note).expect("note");
+    let by = Point { x: 90.0, y: 0.0 };
+    assert!(history.execute(Command::MoveComment { page_index: 0, index: n, by }, &mut doc).is_err(), "moved onto a lock");
+    history.execute(Command::MoveComment { page_index: 0, index: n, by: Point { x: 0.0, y: 60.0 } }, &mut doc).expect("beside it");
 }

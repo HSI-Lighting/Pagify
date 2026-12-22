@@ -207,7 +207,7 @@ fn carry_annotation(annotation: Annotation, f: Frame, back: bool) -> Annotation 
         Annotation::Fill { outline, fill_color, stroke_color, width } => {
             Annotation::Fill { outline: points(outline), fill_color, stroke_color, width }
         }
-        Annotation::Comment { what, rect, points: ps, text, color, mut words, mut rules } => {
+        Annotation::Comment { what, rect, points: ps, text, color, mut words, mut rules, look } => {
             for part in &mut words {
                 carry_glyphs(&mut part.glyphs, f, back);
             }
@@ -215,7 +215,7 @@ fn carry_annotation(annotation: Annotation, f: Frame, back: bool) -> Annotation 
                 rule.from = carry_point(f, rule.from, back);
                 rule.to = carry_point(f, rule.to, back);
             }
-            Annotation::Comment { what, rect: carry_rect(f, rect, back), points: points(ps), text, color, words, rules }
+            Annotation::Comment { what, rect: carry_rect(f, rect, back), points: points(ps), text, color, words, rules, look }
         }
         Annotation::Measure { what, points: ps, label, color, width, units_per_point, unit, turns } => Annotation::Measure {
             what,

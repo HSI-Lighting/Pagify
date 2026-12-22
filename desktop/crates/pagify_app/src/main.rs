@@ -2170,6 +2170,8 @@ struct NewTextBox {
     wrap_px: f32,
     /// Added as a comment, not as page content; inside, what a callout points at.
     comment: Option<Option<pdf_core::document::Point>>,
+    /// The placed comment these words are of, which Add to Page puts them in place of.
+    edits: Option<pdf_core::document::Annotation>,
 }
 
 impl NewTextBox {
@@ -14722,6 +14724,7 @@ impl PagifyApp {
         }
         self.tab_mut().selection.signature_selected = None;
         self.tab_mut().selection.placed_image_selected = None;
+        self.tab_mut().selection.comment_selected = None;
 
         // The usual default, unless the box itself is smaller than that in
         // either direction — then the size follows the box down instead of
@@ -14739,6 +14742,7 @@ impl PagifyApp {
             focused: false,
             wrap_px: f32::INFINITY,
             comment: None,
+            edits: None,
         });
         Ok("type into the box — the panel on the right sets its look, and Add to Page adds it to the page.".into())
     }
@@ -14853,7 +14857,11 @@ impl PagifyApp {
         let Some(mut new_text) = self.tab_mut().edit.new_text_box.take() else { return };
         new_text.rich.edit(&new_text.buffer);
         if new_text.buffer.trim().is_empty() {
-            self.say_info("nothing typed — the box was left empty.");
+            self.say_info(if new_text.edits.is_some() {
+                "no words left, so the comment was left as it was — select it and press Delete to take it off."
+            } else {
+                "nothing typed — the box was left empty."
+            });
             return;
         }
         let page = new_text.page;
@@ -14864,6 +14872,7 @@ impl PagifyApp {
             Ok(notes)
         });
         match written {
+            Ok(notes) if new_text.edits.is_some() => self.say_info(format!("comment changed — `undo` puts the old words back.{notes}")),
             Ok(notes) => self.say_info(format!("text added to page {}.{notes}", page + 1)),
             Err(e) => {
                 self.tab_mut().edit.new_text_box = Some(new_text);
@@ -14988,8 +14997,7 @@ impl PagifyApp {
             more: parts,
             rules,
         };
-        let annotation = Self::box_as_comment(new_text, annotation);
-        Ok((pdf_core::command::Command::AddAnnotation { page_index: new_text.page, annotation }, notes))
+        Ok((self.box_written(new_text, annotation)?, notes))
     }
 
     fn add_image_dialog(&mut self) {

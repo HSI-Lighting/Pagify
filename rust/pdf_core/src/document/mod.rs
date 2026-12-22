@@ -2165,6 +2165,11 @@ pub trait DocumentMut {
         Err(PdfError::Unsupported("moving a comment on this document"))
     }
 
+    /// See [`crate::command::Command::RewordComment`]. What it said before.
+    fn reword_comment(&mut self, _page_index: usize, _index: usize, _text: &str) -> Result<String> {
+        Err(PdfError::Unsupported("rewording a comment on this document"))
+    }
+
     /// Turn a placed picture signature `degrees` clockwise about its own
     /// centre, before it is applied — the picture and where its (unrotated)
     /// footprint sits are both untouched, only the angle it is drawn at.
@@ -2658,6 +2663,10 @@ pub enum Annotation {
         words: Vec<TextPart>,
         #[serde(default)]
         rules: Vec<TextRule>,
+        /// How whoever wrote it set the words, for opening them again: theirs to
+        /// read, and only carried here. The letters above are already placed.
+        #[serde(default)]
+        look: String,
     },
     /// A distance, perimeter or area read off the page, with its figure.
     ///

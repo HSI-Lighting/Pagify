@@ -207,6 +207,12 @@ pub enum Command {
         index: usize,
         by: crate::document::Point,
     },
+    /// Change what a note or a caret comment says, in place for the same reason.
+    RewordComment {
+        page_index: usize,
+        index: usize,
+        text: String,
+    },
     /// Turn a placed picture or a picture signature to `degrees`; `was` is the
     /// angle it had. See [`Command::SetPlacedImageRect`].
     TurnPlacedImage {
@@ -590,6 +596,12 @@ pub enum UndoRecord {
         index: usize,
         by: crate::document::Point,
     },
+    /// See [`Command::RewordComment`]: what it said.
+    RewordComment {
+        page_index: usize,
+        index: usize,
+        text: String,
+    },
     /// See [`Command::TurnPlacedImage`]: back to the angle it had.
     TurnPlacedImage {
         page_index: usize,
@@ -808,6 +820,10 @@ impl Command {
                     index: *index,
                     by: crate::document::Point { x: -by.x, y: -by.y },
                 })
+            }
+            Command::RewordComment { page_index, index, text } => {
+                let text = doc.reword_comment(*page_index, *index, text)?;
+                Ok(UndoRecord::RewordComment { page_index: *page_index, index: *index, text })
             }
             Command::TurnPlacedImage { page_index, index, degrees, was } => {
                 doc.rotate_image_signature(*page_index, *index, *degrees)?;
@@ -1073,6 +1089,7 @@ impl Command {
             Command::MoveObjectsEach { page_index, moves } => {
                 format!("Move {} things on page {}", moves.len(), page_index + 1)
             }
+            Command::RewordComment { page_index, .. } => format!("Reword a comment on page {}", page_index + 1),
             Command::MoveComment { page_index, .. } => format!("Move a comment on page {}", page_index + 1),
             Command::SetPlacedImageRect { page_index, rect, was, .. } => {
                 let same_size = ((rect.right - rect.left) - (was.right - was.left)).abs() < 0.01
@@ -1163,6 +1180,7 @@ impl Command {
             | Command::ScaleObjects { page_index, .. }
             | Command::SetPlacedImageRect { page_index, .. }
             | Command::MoveComment { page_index, .. }
+            | Command::RewordComment { page_index, .. }
             | Command::TurnPlacedImage { page_index, .. }
             | Command::ScaleObject { page_index, .. }
             | Command::RotateObject { page_index, .. }
@@ -1277,6 +1295,9 @@ impl UndoRecord {
             }
             UndoRecord::SetPlacedImageRect { page_index, index, rect } => {
                 doc.set_image_signature_rect(page_index, index, rect)
+            }
+            UndoRecord::RewordComment { page_index, index, text } => {
+                doc.reword_comment(page_index, index, &text).map(|_| ())
             }
             UndoRecord::MoveComment { page_index, index, by } => doc.move_comment(page_index, index, by),
             UndoRecord::TurnPlacedImage { page_index, index, degrees } => {

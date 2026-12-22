@@ -5772,11 +5772,47 @@ impl DocumentMut for PdfiumDocument {
         Ok(())
     }
 
+    fn reword_comment(&mut self, page_index: usize, index: usize, text: &str) -> Result<String> {
+        self.validate_page_index(page_index)?;
+        let out_of_range = || PdfError::InvalidArgument(format!("annotation index {index} is out of range"));
+        let page_number = i32::try_from(page_index).map_err(|_| out_of_range())?;
+        let annot_index = i32::try_from(index).map_err(|_| out_of_range())?;
+        let page = RawPage::open(self.document.handle(), page_number)?;
+        let bindings = pdfium()?.bindings();
+        let annot = unsafe { bindings.FPDFPage_GetAnnot(page.handle, annot_index) };
+        if annot.is_null() {
+            return Err(out_of_range());
+        }
+        // Only what does not draw its own words: those would go on saying the old ones.
+        let kept = read_annotation_string(annot, crate::pdf::comment::COMMENT_KEY)
+            .and_then(|kept| serde_json::from_str::<crate::pdf::comment::Kept>(&kept).ok());
+        let was = match kept.map(|k| k.mark) {
+            Some(Annotation::Comment { words, text, .. }) if words.is_empty() => Some(text),
+            None if unsafe { bindings.FPDFAnnot_GetSubtype(annot) } == ANNOT_TEXT => Some(String::new()),
+            _ => None,
+        };
+        let was = was.map(|made| read_annotation_string(annot, "Contents").unwrap_or(made));
+        let mut set = was.is_some() && set_annotation_string(annot, "Contents", text);
+        // The same words with formatting, which readers show in preference.
+        if set && read_annotation_string(annot, "RC").is_some() {
+            let plain = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br/>");
+            let rich = format!("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>{plain}</p></body>");
+            set = set_annotation_string(annot, "RC", &rich);
+        }
+        unsafe { bindings.FPDFPage_CloseAnnot(annot) };
+        let Some(was) = was.filter(|_| set) else {
+            return Err(PdfError::Pdfium("that comment could not be reworded".into()));
+        };
+        self.touch_annotation();
+        Ok(was)
+    }
+
     fn move_comment(&mut self, page_index: usize, index: usize, by: Point) -> Result<()> {
         self.validate_page_index(page_index)?;
         let out_of_range = || PdfError::InvalidArgument(format!("annotation index {index} is out of range"));
         let page_number = i32::try_from(page_index).map_err(|_| out_of_range())?;
         let annot_index = i32::try_from(index).map_err(|_| out_of_range())?;
+        let locked = self.locked_items_on(page_index)?;
         let page = RawPage::open(self.document.handle(), page_number)?;
         let space = page.space()?;
         let bindings = pdfium()?.bindings();
@@ -5791,14 +5827,19 @@ impl DocumentMut for PdfiumDocument {
         let (from, to) = (space.to_pdf(0.0, 0.0), space.to_pdf(by.x, by.y));
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let mut rect = FS_RECTF { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 };
+        let read = placed_by_rect && unsafe { bindings.FPDFAnnot_GetRect(annot, &mut rect) } != 0;
+        rect = FS_RECTF { left: rect.left + dx, bottom: rect.bottom + dy, right: rect.right + dx, top: rect.top + dy };
+        // Not onto a lock, for the reasons `add_annotation` gives.
+        let (l, t) = space.to_top_left(rect.left, rect.top);
+        let (r, b) = space.to_top_left(rect.right, rect.bottom);
+        let locked = read
+            && locked.iter().any(|item| l < item.rect.right && r > item.rect.left && t < item.rect.bottom && b > item.rect.top);
         // The appearance maps its box onto `/Rect`, so it follows.
-        let moved = placed_by_rect && unsafe {
-            bindings.FPDFAnnot_GetRect(annot, &mut rect) != 0 && {
-                rect = FS_RECTF { left: rect.left + dx, bottom: rect.bottom + dy, right: rect.right + dx, top: rect.top + dy };
-                bindings.FPDFAnnot_SetRect(annot, &rect) != 0
-            }
-        };
+        let moved = read && !locked && unsafe { bindings.FPDFAnnot_SetRect(annot, &rect) } != 0;
         unsafe { bindings.FPDFPage_CloseAnnot(annot) };
+        if locked {
+            return Err(PdfError::InvalidArgument("that part of the page is locked — unlock it before marking it".into()));
+        }
         if !moved {
             return Err(PdfError::Pdfium("that comment could not be moved".into()));
         }
@@ -18042,7 +18083,7 @@ impl PdfiumDocument {
     /// it so that it can be read, erased and put back.
     fn build_comment(&self, annot: FPDF_ANNOTATION, mark: &Annotation, space: &PageSpace, rect: &FS_RECTF) -> Result<()> {
         use crate::document::CommentKind;
-        let Annotation::Comment { what, rect: box_, points, text, color, words, rules } = mark else {
+        let Annotation::Comment { what, rect: box_, points, text, color, words, rules, .. } = mark else {
             return Err(PdfError::InvalidArgument("not a comment".into()));
         };
         if points.len() < match what {

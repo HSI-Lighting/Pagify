@@ -5,7 +5,8 @@
 //! wrapping and right-to-left words are the same. All of them are saved as the
 //! standard comments other programs list — see `pdf_core::pdf::comment`.
 
-use crate::{AppPoint, NewTextBox, PagifyApp};
+use crate::{AppPoint, NewTextBox, PagifyApp, TextAlign};
+use pagify_shell::rich_text::{CharLook, RichText};
 use pagify_shell::verbs::CommentTool;
 use pdf_core::command::Command;
 use pdf_core::document::{Annotation, Color, CommentKind, IndexedAnnotation, Point, Rect, TextPart};
@@ -27,6 +28,8 @@ pub(crate) struct PendingComment {
     pub(crate) words: String,
     /// Whether the field has been given the keyboard yet.
     pub(crate) focused: bool,
+    /// The comment these words are for, when it is already placed.
+    pub(crate) edits: Option<Annotation>,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +181,16 @@ pub(crate) fn leader(tip: Point, r: &Rect) -> Vec<Point> {
     vec![tip, knee, end]
 }
 
+/// `mark` in place of the one at `index`, as one step to undo.
+fn replaced(page: usize, index: usize, mark: Annotation) -> Command {
+    Command::Batch {
+        commands: vec![
+            Command::RemoveAnnotation { page_index: page, index },
+            Command::AddAnnotation { page_index: page, annotation: mark },
+        ],
+    }
+}
+
 /// A caret with its tip at `tip`.
 fn caret(what: CommentKind, tip: Point, says: &str) -> Annotation {
     let rect = Rect { left: tip.x - 4.0, top: tip.y, right: tip.x + 4.0, bottom: tip.y + 7.0 };
@@ -189,7 +202,39 @@ fn caret(what: CommentKind, tip: Point, says: &str) -> Annotation {
         color: BLUE,
         words: Vec::new(),
         rules: Vec::new(),
+        look: String::new(),
     }
+}
+
+/// How the words of a box are set, kept with the comment so that it opens again as
+/// it was left: where each run ends and its look, and which side the lines keep to.
+fn look_of_box(open: &NewTextBox) -> String {
+    let align = match open.align {
+        TextAlign::Left => 0u8,
+        TextAlign::Center => 1,
+        TextAlign::Right => 2,
+    };
+    serde_json::to_string(&(align, open.rich.runs())).unwrap_or_default()
+}
+
+/// The inverse, for `text`; without one, all of it as its first letters were drawn.
+fn box_look(look: &str, text: &str, words: &[TextPart]) -> (TextAlign, RichText) {
+    let kept: Option<(u8, Vec<(usize, CharLook)>)> = serde_json::from_str(look).ok();
+    let count = text.chars().count();
+    if let Some((align, runs)) = kept.filter(|(_, runs)| runs.last().is_some_and(|(end, _)| *end == count)) {
+        let align = [TextAlign::Left, TextAlign::Center, TextAlign::Right].get(align as usize).copied().unwrap_or(TextAlign::Left);
+        let looks: Vec<CharLook> =
+            (0..count).filter_map(|i| runs.iter().find(|(end, _)| i < *end).map(|(_, look)| look.clone())).collect();
+        return (align, RichText::from_looks(text, &looks));
+    }
+    let look = words.first().map_or_else(
+        || CharLook::plain("Helvetica", 12.0, [20, 20, 20, 255]),
+        |p| {
+            let c = p.color;
+            CharLook::plain(p.font_asset.clone().unwrap_or_else(|| p.font.clone()), p.size, [c.r, c.g, c.b, c.a])
+        },
+    );
+    (TextAlign::Left, RichText::from_looks(text, &[look]))
 }
 
 fn point(at: AppPoint) -> Point {
@@ -217,7 +262,7 @@ impl PagifyApp {
             }
             CommentTool::Stamp(None) | CommentTool::Replace | CommentTool::Pencil => return Err("that is not placed by a click.".into()),
         };
-        self.tab_mut().panels.pending_comment = Some(PendingComment { page, ask, words: String::new(), focused: false });
+        self.tab_mut().panels.pending_comment = Some(PendingComment { page, ask, words: String::new(), focused: false, edits: None });
         Ok("type what it says, then Add.".into())
     }
 
@@ -279,10 +324,17 @@ impl PagifyApp {
             color: RED,
             words,
             rules: rules.clone(),
+            look: look_of_box(open),
         }
     }
 
     fn stamp_words(&mut self, page: usize, at: AppPoint, says: &str) -> Result<String, String> {
+        let stamp = self.stamp(page, at, says)?;
+        self.add_marks(page, vec![stamp])?;
+        Ok(format!("stamped \"{says}\" — click again for another, or Escape."))
+    }
+
+    fn stamp(&mut self, page: usize, at: AppPoint, says: &str) -> Result<Annotation, String> {
         const SIZE: f32 = 18.0;
         const PAD: f32 = 8.0;
         let color = match says.to_lowercase().as_str() {
@@ -305,7 +357,7 @@ impl PagifyApp {
         for g in &mut glyphs {
             (g.x, g.y) = (g.x + rect.left + PAD, g.y + cy + SIZE * 0.35);
         }
-        self.add_marks(page, vec![Annotation::Comment {
+        Ok(Annotation::Comment {
             what: CommentKind::Stamp,
             rect,
             points: Vec::new(),
@@ -313,8 +365,8 @@ impl PagifyApp {
             color,
             words: vec![TextPart { font, font_asset, size: SIZE, color, glyphs, scale_x: 1.0 }],
             rules: Vec::new(),
-        }])?;
-        Ok(format!("stamped \"{says}\" — click again for another, or Escape."))
+            look: String::new(),
+        })
     }
 
     /// Replace Text on the words selected, or in hand until some are.
@@ -335,7 +387,7 @@ impl PagifyApp {
             return self.say_error("that selection has nothing to replace.");
         }
         self.tab_mut().panels.pending_comment =
-            Some(PendingComment { page, ask: Ask::Replace(rects), words: String::new(), focused: false });
+            Some(PendingComment { page, ask: Ask::Replace(rects), words: String::new(), focused: false, edits: None });
         self.say_info("type the words to put there instead, then Add.");
     }
 
@@ -357,6 +409,9 @@ impl PagifyApp {
             return Err("type some words first.".into());
         }
         let page = pending.page;
+        if let Some(mark) = &pending.edits {
+            return self.reword(page, mark, words);
+        }
         match &pending.ask {
             Ask::Stamp => {
                 let page = self.tab().view_state.page;
@@ -417,6 +472,64 @@ impl PagifyApp {
         Some((held.page, marks, n))
     }
 
+    /// Where `mark` is in the engine's own list of the page now.
+    fn index_of(&self, page: usize, mark: &Annotation) -> Result<usize, String> {
+        let marks = self.tab().doc.as_ref().ok_or("nothing open.")?.session.annotations(page).map_err(|e| e.to_string())?;
+        let found = marks.into_iter().find(|m| m.annotation == *mark).map(|m| m.index);
+        found.ok_or_else(|| "that comment has changed since — open it again.".into())
+    }
+
+    /// Open the words of a placed comment again, where they were typed.
+    fn open_comment(&mut self, page: usize, mark: Annotation) -> Result<String, String> {
+        let ask = match &mark {
+            Annotation::Measure { .. } => return Err("a measurement's figure comes from the page's scale, so it is not typed.".into()),
+            Annotation::Comment { what: CommentKind::Textbox | CommentKind::Callout, rect, text, words, look, .. } => {
+                let corner = |x: f32, y: f32| AppPoint::new(x as f64, y as f64);
+                self.begin_text_box(page, corner(rect.left, rect.top), corner(rect.right, rect.bottom))?;
+                let (align, rich) = box_look(look, text, words);
+                let open = self.tab_mut().edit.new_text_box.as_mut().ok_or("nothing open.")?;
+                open.buffer = text.clone();
+                (open.align, open.rich) = (align, rich);
+                open.comment = Some(tip_of(&mark));
+                open.edits = Some(mark);
+                return Ok("change the words, then Add to Page. Escape leaves the comment as it was.".into());
+            }
+            Annotation::Comment { what: CommentKind::Stamp, .. } => Ask::Stamp,
+            Annotation::Comment { what: CommentKind::Replace, .. } => Ask::Replace(Vec::new()),
+            Annotation::Comment { .. } => Ask::Insert(AppPoint::new(0.0, 0.0)),
+            _ => Ask::Note(AppPoint::new(0.0, 0.0)),
+        };
+        let words = says(&mark).unwrap_or_default().to_owned();
+        self.tab_mut().panels.pending_comment = Some(PendingComment { page, ask, words, focused: false, edits: Some(mark) });
+        Ok("change what it says, then Change.".into())
+    }
+
+    fn reword(&mut self, page: usize, mark: &Annotation, words: &str) -> Result<String, String> {
+        let index = self.index_of(page, mark)?;
+        let command = match mark {
+            Annotation::Comment { what: CommentKind::Stamp, rect, .. } => {
+                let middle = AppPoint::new(((rect.left + rect.right) / 2.0) as f64, ((rect.top + rect.bottom) / 2.0) as f64);
+                let stamp = self.stamp(page, middle, words)?;
+                replaced(page, index, stamp)
+            }
+            _ => Command::RewordComment { page_index: page, index, text: words.into() },
+        };
+        let doc = self.tab_mut().doc.as_mut().ok_or("nothing open.")?;
+        doc.session.execute(command).map_err(|e| e.to_string())?;
+        doc.rendered_is_stale();
+        Ok("comment changed — `undo` puts the old words back.".into())
+    }
+
+    /// The command that writes an open box: over the comment it was opened from,
+    /// where it was.
+    pub(crate) fn box_written(&self, open: &NewTextBox, written: Annotation) -> Result<Command, String> {
+        let written = Self::box_as_comment(open, written);
+        Ok(match &open.edits {
+            Some(mark) => replaced(open.page, self.index_of(open.page, mark)?, written),
+            None => Command::AddAnnotation { page_index: open.page, annotation: written },
+        })
+    }
+
     /// Pick a comment with a click; move it with a drag. `true` when the pointer
     /// was for one.
     pub(crate) fn interact_comments(
@@ -435,12 +548,25 @@ impl PagifyApp {
                 return false;
             }
             let Some((mark, tip)) = self.comment_at(page, spot) else { return false };
+            // egui calls it a triple when any click, wherever it was, came just before.
+            if response.double_clicked() || response.triple_clicked() {
+                match self.open_comment(page, mark) {
+                    Ok(said) => self.say_info(said),
+                    Err(e) => self.say_error(e),
+                }
+                return true;
+            }
             let drag = response.drag_started().then_some(Drag { from: pressed, by: (0.0, 0.0), tip });
             if drag.is_none() {
                 let words = if let Annotation::Measure { label, .. } = &mark { Some(label.as_str()) } else { says(&mark) };
+                let how = match &mark {
+                    Annotation::Measure { .. } => "drag to move it, Delete takes it off.",
+                    Annotation::Comment { what: CommentKind::Replace, .. } => "double-click to change its words, Delete takes it off.",
+                    _ => "drag to move it, double-click to change its words, Delete takes it off.",
+                };
                 self.say_info(match words {
-                    Some(words) => format!("\"{words}\" — drag to move it, Delete takes it off."),
-                    None => "comment selected — drag to move it, Delete takes it off.".into(),
+                    Some(words) => format!("\"{words}\" — {how}"),
+                    None => format!("comment selected — {how}"),
                 });
             }
             let generation = self.undo_generation();
@@ -508,12 +634,7 @@ impl PagifyApp {
         let command = if redrawn {
             let mut moved = carried(mark, by, tip);
             self.reread(page, mark, &mut moved);
-            Command::Batch {
-                commands: vec![
-                    Command::RemoveAnnotation { page_index: page, index },
-                    Command::AddAnnotation { page_index: page, annotation: moved },
-                ],
-            }
+            replaced(page, index, moved)
         } else {
             Command::MoveComment { page_index: page, index, by: Point { x: by.0, y: by.1 } }
         };
@@ -608,6 +729,7 @@ impl PagifyApp {
             Ask::Replace(_) => ("Replace Text", "The words to put there instead"),
             Ask::Stamp => ("Stamp", "Or type your own"),
         };
+        let editing = pending.edits.is_some();
         let mut open = true;
         let (mut add, mut cancel) = (false, false);
         egui::Window::new(title)
@@ -645,13 +767,13 @@ impl PagifyApp {
                 add |= enter && (field.lost_focus() || field.has_focus());
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    add |= ui.button(if stamp { "Place" } else { "Add" }).clicked();
+                    add |= ui.button(if editing { "Change" } else if stamp { "Place" } else { "Add" }).clicked();
                     cancel |= ui.button("Cancel").clicked();
                 });
             });
         cancel |= !open || ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if cancel {
-            return self.say_info("nothing was added.");
+            return self.say_info(if editing { "the comment was left as it was." } else { "nothing was added." });
         }
         if add {
             match self.finish_comment(&pending) {

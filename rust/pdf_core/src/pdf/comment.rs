@@ -51,7 +51,10 @@ pub(crate) fn standard(annot: &mut Dict) -> bool {
     };
     annot.set(b"Subtype", name(subtype));
     annot.set(b"Subj", text(subject));
-    annot.set(b"Contents", text(&words));
+    // Reworded since it was placed: that is what it says.
+    if annot.get(b"Contents").is_none() {
+        annot.set(b"Contents", text(&words));
+    }
     match what {
         CommentKind::Textbox | CommentKind::Callout => {
             let (size, ink) = parts.first().map_or((12.0, color), |p| (p.size, p.color));

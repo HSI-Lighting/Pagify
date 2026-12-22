@@ -231,6 +231,7 @@ impl crate::PagifyApp {
                             ask: crate::commenting::Ask::Stamp,
                             words: String::new(),
                             focused: false,
+                            edits: None,
                         });
                     }
                     tool => self.arm_tool(Tool::Comment(tool), page),

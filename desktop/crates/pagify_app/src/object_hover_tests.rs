@@ -128,7 +128,7 @@ fn the_box_follows_a_thing_that_was_moved() {
 }
 
 /// Two clicks a frame or two apart, as a hand makes them.
-fn double_click(h: &mut egui_kittest::Harness<'static, PagifyApp>, at: egui::Pos2) {
+pub(crate) fn double_click(h: &mut egui_kittest::Harness<'static, PagifyApp>, at: egui::Pos2) {
     use egui::{Event, PointerButton};
     h.input_mut().events.push(Event::PointerMoved(at));
     h.run_steps(2);

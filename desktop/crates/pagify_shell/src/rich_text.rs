@@ -11,7 +11,7 @@
 use std::ops::Range;
 
 /// Superscript, subscript, or neither.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Script {
     #[default]
     Normal,
@@ -20,7 +20,7 @@ pub enum Script {
 }
 
 /// How a character looks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharLook {
     /// The font, by the name `pdf_core::text` knows it by.
     pub face: String,

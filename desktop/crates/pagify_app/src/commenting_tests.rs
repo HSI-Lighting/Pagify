@@ -89,6 +89,7 @@ fn pointing_at_a_comment_shows_what_it_says() {
         ask: commenting::Ask::Insert(AppPoint { x: 60.0, y: 80.0 }),
         words: "one more door".into(),
         focused: false,
+        edits: None,
     };
     h.state_mut().finish_comment(&caret).expect("placed");
     let shown = |h: &mut Harness<'static, PagifyApp>, x: f64, y: f64, wanted: bool| {
@@ -338,6 +339,76 @@ fn a_measurement_is_picked_moved_and_deleted() {
     assert_eq!(on_page(&h).len(), 1);
     h.state_mut().submit("undo");
     assert_eq!(lengths(&h).len(), 1);
+}
+
+/// Double-clicked, a comment opens with its words in it, keeps its place and its
+/// look, and one undo says the old words again.
+#[test]
+fn a_double_click_changes_what_a_comment_says() {
+    use pagify_shell::rich_text::CharChange;
+    use pagify_shell::verbs::CommentTool;
+    let mut h = super::ui_tests::harness_60fps(&fixture("single-page.pdf"), false);
+    let twice = |h: &mut Harness<'static, PagifyApp>, x: f64, y: f64| {
+        let at = on_screen(h, x, y);
+        super::object_hover_tests::double_click(h, at);
+    };
+    let texts = |h: &Harness<'static, PagifyApp>| {
+        on_page(h).iter().map(|m| commenting::says(m).unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    let rect = pdf_core::document::Rect { left: 20.0, top: 20.0, right: 40.0, bottom: 40.0 };
+    let note = Annotation::Note { rect, contents: "a tpyo".into(), color: crate::MARKUP_INK };
+    let session = h.state().tab().doc.as_ref().unwrap().session.clone();
+    session.execute(pdf_core::command::Command::AddAnnotation { page_index: 0, annotation: note }).unwrap();
+    h.state_mut().place_comment(CommentTool::Stamp(Some("Draft".into())), 0, &[AppPoint { x: 120.0, y: 60.0 }]).unwrap();
+    h.state_mut().place_comment(CommentTool::Callout, 0, &[AppPoint { x: 20.0, y: 200.0 }, AppPoint { x: 40.0, y: 150.0 }]).unwrap();
+    h.run_steps(2);
+    {
+        let open = h.state_mut().tab_mut().edit.new_text_box.as_mut().unwrap();
+        open.buffer = "Mvoe it".into();
+        open.rich.edit("Mvoe it");
+        open.rich.set_char(5..7, &CharChange { underline: Some(true), ..Default::default() });
+        open.align = TextAlign::Center;
+    }
+    let add = |h: &mut Harness<'static, PagifyApp>| {
+        h.run_steps(2);
+        let at = h.get_by_label("Add to Page").rect().center();
+        click(h, at);
+        h.run_steps(3);
+    };
+    add(&mut h);
+    assert_eq!(texts(&h), ["a tpyo", "Draft", "Mvoe it"]);
+
+    twice(&mut h, 30.0, 30.0);
+    let pending = h.state_mut().tab_mut().panels.pending_comment.as_mut().expect("the note did not open");
+    assert_eq!(pending.words, "a tpyo");
+    pending.words = "a typo".into();
+    h.run_steps(1);
+    h.get_by_label("Change").click();
+    h.run_steps(2);
+    assert_eq!(texts(&h), ["a typo", "Draft", "Mvoe it"], "{}", said(&h));
+
+    let old = on_page(&h)[2].clone();
+    let Annotation::Comment { rect: was, points: line, .. } = &old else { panic!("{old:?}") };
+    twice(&mut h, ((was.left + was.right) / 2.0) as f64, ((was.top + was.bottom) / 2.0) as f64);
+    let open = h.state_mut().tab_mut().edit.new_text_box.as_mut().expect("the callout did not open");
+    assert_eq!((open.buffer.as_str(), open.align), ("Mvoe it", TextAlign::Center));
+    assert!(open.rich.look_at(6).underline && !open.rich.look_at(1).underline, "its look was lost");
+    open.buffer = "Move it".into();
+    add(&mut h);
+    assert_eq!(texts(&h), ["a typo", "Draft", "Move it"], "{}", said(&h));
+    let Annotation::Comment { rect, points, rules, .. } = &on_page(&h)[2] else { panic!() };
+    assert_eq!((rect, points), (was, line), "it moved");
+    assert!(!rules.is_empty(), "the underline was not drawn");
+    h.state_mut().submit("undo");
+    assert_eq!(texts(&h)[2], "Mvoe it");
+
+    twice(&mut h, 120.0, 60.0);
+    h.state_mut().tab_mut().panels.pending_comment.as_mut().expect("the stamp did not open").words = "Final".into();
+    h.run_steps(1);
+    h.get_by_label("Change").click();
+    h.run_steps(2);
+    let now = texts(&h);
+    assert!(now.contains(&"Final".to_owned()) && !now.contains(&"Draft".to_owned()), "{now:?}");
 }
 
 /// Kept for a look, and only when asked: every comment, on one page, as saved.
