@@ -261,7 +261,7 @@ fn a_saved_measurement_can_be_erased_and_brought_back() {
 #[test]
 fn the_ends_of_the_lines_a_page_draws_are_found() {
     let _g = serial();
-    skip_without_pdfium!();
+    let Some(()) = skip_without_pdfium() else { return };
     let form = "0 0 m 10 0 l S";
     let page = "10 20 m 110 20 l S 50 50 30 40 re S 10 100 m 20 199 90 199 100 100 c S q 2 0 0 2 120 60 cm /F Do Q";
     let pdf = format!(
