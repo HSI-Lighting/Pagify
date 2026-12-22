@@ -354,11 +354,14 @@ fn typing_hig_shows_highlight_above_the_box() {
 }
 
 #[test]
-fn down_then_enter_arms_the_highlight_tool() {
+fn the_arrows_then_enter_arm_the_highlight_tool() {
     let mut h = harness("pages-ladder.pdf");
     focus_box(&mut h);
+    // Highlight is highlighted already; Down goes past it and Up comes back.
     type_text(&mut h, "hig");
     press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(h.state().ui_state.suggestion_at, Some(1));
+    press(&mut h, egui::Key::ArrowUp);
     press(&mut h, egui::Key::Enter);
     let armed = h.state().tab().tool.as_ref().and_then(|t| t.kind.id());
     assert_eq!(armed, Some(ToolId::Highlight), "errors: {:?}", errors(&h));
@@ -417,17 +420,97 @@ fn escape_closes_the_list_and_keeps_the_text() {
 }
 
 #[test]
-fn no_list_at_a_password_prompt_or_with_a_tool_in_hand() {
+fn no_list_at_a_password_prompt() {
     let mut h = harness("pages-ladder.pdf");
     h.state_mut().tab_mut().secure_state.awaiting_password = Some(Awaiting::Unlock);
     focus_box(&mut h);
     type_text(&mut h, "hig");
     assert_eq!(suggestion_nodes(&h), 0, "a list over a password");
+}
 
+// -- typing with nothing focused, as in AutoCAD -------------------------------
+
+fn armed(h: &Harness<'static, PagifyApp>) -> Option<ToolId> {
+    h.state().tab().tool.as_ref().and_then(|t| t.kind.id())
+}
+
+/// **Asked for: typing goes to the command bar, and a part of a name is
+/// enough.** No click into the box anywhere here.
+#[test]
+fn typing_over_the_page_and_enter_picks_up_the_closest_tool() {
     let mut h = harness("pages-ladder.pdf");
-    h.state_mut().submit("rectangle");
-    focus_box(&mut h);
-    type_text(&mut h, "hig");
-    assert_eq!(suggestion_nodes(&h), 0, "a list while a tool waits for points");
+    assert!(!box_has_focus(&h));
+    type_text(&mut h, "circ");
+    assert_eq!(h.state().cmd.input(), "circ", "the letters did not reach the box");
+    assert_eq!(armed(&h), None, "something ran before Enter");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(armed(&h), Some(ToolId::Circle), "errors: {:?}", errors(&h));
+    assert_eq!(h.state().cmd.input(), "");
+    assert!(!box_has_focus(&h), "the keyboard did not go back to the page");
+
+    // And with a tool in hand, the next one is typed the same way.
+    type_text(&mut h, "rect");
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        h.state().tab().tool.as_ref().is_some_and(|t| matches!(t.kind, Tool::Draw(DrawKind::Rectangle))),
+        "errors: {:?}",
+        errors(&h)
+    );
+}
+
+#[test]
+fn a_short_name_runs_on_space_or_enter_and_not_before() {
+    for key in [" ", "enter"] {
+        let mut h = harness("pages-ladder.pdf");
+        type_text(&mut h, "et");
+        assert!(h.state().tab().tool.is_none(), "it ran on its last letter");
+        if key == " " { type_text(&mut h, " ") } else { press(&mut h, egui::Key::Enter) }
+        h.run_steps(2);
+        assert!(h.state().tab().tool.as_ref().is_some_and(|t| matches!(t.kind, Tool::PickText)), "{key}: {:?}", errors(&h));
+        assert_eq!(h.state().cmd.input(), "");
+    }
+    let mut h = harness("pages-ladder.pdf");
+    type_text(&mut h, "del ");
+    h.run_steps(2);
+    assert_eq!(h.state().tab().panels.page_ask.as_ref().map(|a| a.tool), Some(pagify_shell::verbs::PageTool::Delete));
+    assert_eq!(h.state().tab().doc.as_ref().map(|d| d.page_count), Some(5), "a page went without being asked");
+}
+
+#[test]
+fn typing_is_left_alone_while_text_is_being_entered() {
+    // A text tool in hand.
+    let mut h = harness("pages-ladder.pdf");
+    h.state_mut().submit("addtext");
+    h.run_steps(2);
+    type_text(&mut h, "line");
+    assert_eq!(h.state().cmd.input(), "");
+    // A window with the screen.
+    let mut h = harness("pages-ladder.pdf");
+    h.state_mut().submit("shortcuts");
+    h.run_steps(3);
+    type_text(&mut h, "line");
+    assert_eq!(h.state().cmd.input(), "", "typed under an open window");
+}
+
+#[test]
+fn the_document_keys_still_work_with_nothing_focused() {
+    let mut h = harness("pages-ladder.pdf");
+    let before = h.state().tab().view_state.zoom;
+    h.input_mut().events.push(key_event(egui::Key::Minus, true));
+    h.input_mut().events.push(egui::Event::Text("-".into()));
+    h.run_steps(2);
+    assert_ne!(h.state().tab().view_state.zoom, before, "- did not zoom");
+    assert_eq!(h.state().cmd.input(), "");
+}
+
+#[test]
+fn tab_writes_the_command_out() {
+    let mut h = harness("pages-ladder.pdf");
+    type_text(&mut h, "delet");
+    press(&mut h, egui::Key::Tab);
+    assert_eq!(h.state().cmd.input(), "deletepage");
+    type_text(&mut h, " 2");
+    assert_eq!(h.state().cmd.input(), "deletepage 2");
+    assert!(box_has_focus(&h));
 }
 

@@ -160,6 +160,14 @@ fn selection_span(layer: &Layer, pivot: Vec2) -> f64 {
         .fold(0.0, f64::max)
 }
 
+const MEANINGLESS: &str = "recognised, and it does not mean anything on a page yet.";
+
+/// Whether a kernel command does anything on a page, found by running it on an
+/// empty one.
+pub fn works_on_a_page(command: &Command) -> bool {
+    !matches!(apply(&mut Layer::new(792.0), command, &mut Defaults::default()), Applied::Nothing(MEANINGLESS))
+}
+
 /// Run a parsed kernel command against a page's markup.
 pub fn apply(layer: &mut Layer, command: &Command, defaults: &mut Defaults) -> Applied {
     match command {
@@ -279,7 +287,7 @@ pub fn apply(layer: &mut Layer, command: &Command, defaults: &mut Defaults) -> A
             Applied::Nothing("undo is the document's, not the layer's — use `undo`.")
         }
 
-        _ => Applied::Nothing("recognised, and it does not mean anything on a page yet."),
+        _ => Applied::Nothing(MEANINGLESS),
     }
 }
 

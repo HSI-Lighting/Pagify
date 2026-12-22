@@ -2517,8 +2517,10 @@ fn the_command_box_is_focused_on_a_fresh_home_screen() {
     }
     h.run_steps(2);
     let history: Vec<String> = h.state().cmd.history().iter().map(|e| e.text.clone()).collect();
+    // `status` is another word for the ribbon's Document Status, which is what
+    // the list highlights and so what is run and echoed.
     assert!(
-        history.iter().any(|line| line == "status"),
+        history.iter().any(|line| line == "documentstatus"),
         "typing \"status\" with nothing clicked first was not submitted: {history:?}; \
          box now reads {:?}; box has focus: {}",
         h.state().cmd.input(),

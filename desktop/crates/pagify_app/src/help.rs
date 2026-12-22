@@ -1,6 +1,6 @@
 //! The Help window: a short manual, the keys, and what this program is.
 
-use pagify_shell::verbs::HelpPage;
+use pagify_shell::verbs::{HelpPage, SHORT_NAMES};
 
 use crate::{theme, PagifyApp};
 
@@ -19,7 +19,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Protect", "Redact removes words for good. Lock hides them behind a passcode, and Unlock brings them back. Secure Document puts a password on the whole file."),
     ("Sign", "PagiSign places your signature as a picture. Sign & Certify, on the Protect tab, signs the file itself with an SM2 certificate, so that later changes can be noticed."),
     ("Undo", "Ctrl+Z takes back the last change, and Ctrl+Shift+Z brings it back. Escape puts down the tool in hand."),
-    ("Type commands", "Every button is also a command. Type its name in the command box; type help there for the whole list."),
+    ("Type commands", "Every button is also a command. With no text tool in hand, just start typing: the closest tool is filled in, Enter runs it, the arrow keys choose another and Tab writes it out. Short names such as ET for Edit Text run with Enter or Space; Keyboard Shortcuts lists them."),
 ];
 
 pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
@@ -97,6 +97,14 @@ impl PagifyApp {
                         });
                         ui.add_space(10.0);
                     }
+                    ui.strong("Short names to type, then Enter or Space");
+                    egui::Grid::new("short names").num_columns(2).min_col_width(170.0).striped(true).show(ui, |ui| {
+                        for (short, command) in SHORT_NAMES {
+                            ui.monospace(short.to_uppercase());
+                            ui.label(crate::suggest::label_of(command));
+                            ui.end_row();
+                        }
+                    });
                 }
                 HelpPage::About => {
                     ui.heading("Pagify");

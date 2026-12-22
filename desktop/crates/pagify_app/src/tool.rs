@@ -193,6 +193,17 @@ impl Tool {
         }
     }
 
+    /// Whether typing is what this tool is for: letters then belong to its
+    /// text, not to the command box.
+    pub(crate) fn enters_text(&self) -> bool {
+        matches!(
+            self,
+            Tool::PlaceText
+                | Tool::PickText
+                | Tool::Comment(CommentTool::Note | CommentTool::Textbox | CommentTool::Callout | CommentTool::Insert | CommentTool::Replace)
+        )
+    }
+
     /// How many objects it still wants, clicked before any points. Zero
     /// for every kind except `Modify`: fillet wants two objects clicked
     /// on, move wants two points, offset wants an object and then a point

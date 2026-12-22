@@ -1324,6 +1324,9 @@ struct UiState {
     more_commands_open: bool,
     /// The tool suggestion the arrows have highlighted over the command box.
     suggestion_at: Option<usize>,
+    /// What is in the command box was typed with nothing focused, so the
+    /// keyboard goes back to the page once it has run.
+    typed_from_page: bool,
     /// Escape closed the suggestions; they stay closed until the text changes.
     suggestions_closed: bool,
     /// How many suggestions the box drew last frame — the list on screen,
@@ -3671,9 +3674,41 @@ impl PagifyApp {
         }
     }
 
+    /// **Typing with nothing focused goes to the command box**, as in AutoCAD.
+    /// Asked for. The box is drawn later in this frame and takes the letter
+    /// itself, so all this does is hand it the keyboard.
+    ///
+    /// Only a letter or a digit starts it: + and - zoom, and Delete, the arrows
+    /// and Enter act on the document. Not while text is what the reader is
+    /// entering — a text tool in hand or its box open — nor under a window that
+    /// has the screen or is asking for words.
+    fn type_into_the_command_box(&mut self, ctx: &egui::Context, focus: &Focus, command_id: egui::Id) {
+        let typed = ctx.input(|i| {
+            !(i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command)
+                && i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t.starts_with(char::is_alphanumeric)))
+        });
+        if !typed || !focus.allows_document_keys() || ctx.memory(|m| m.top_modal_layer()).is_some() {
+            return;
+        }
+        let tab = self.tab();
+        let entering_text = tab.tool.as_ref().is_some_and(|t| t.kind.enters_text())
+            || tab.edit.editing_run.is_some()
+            || tab.edit.new_text_box.is_some()
+            || tab.panels.pending_comment.is_some()
+            || tab.panels.pending_link.is_some()
+            || tab.panels.pending_scale.is_some();
+        if entering_text {
+            return;
+        }
+        self.ui_state.typed_from_page = true;
+        ctx.memory_mut(|m| m.request_focus(command_id));
+        self.caret_to_end_of_command_box(ctx, command_id);
+    }
+
     fn handle_input(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, command_id: egui::Id) {
         // The focus guard — §5.5. Read once, before any widget runs.
         let focus = Focus::capture(&ctx);
+        self.type_into_the_command_box(ctx, &focus, command_id);
         self.give_the_open_box_the_copy_not_its_placeholder(ctx, &focus);
 
         // Arrow-key moves land before anything else acts on the selection; an
@@ -3691,7 +3726,9 @@ impl PagifyApp {
         // ran `extract` before any page could follow it, so no line of more
         // than one word could be typed, and the ribbon's prefill-and-wait
         // buttons (Swap, Note…) could not be completed. Enter, the
-        // Run button and the ribbon are the only ways to submit.
+        // Run button and the ribbon are the only ways to submit — except
+        // that a Space after a short name (`et`) runs it, as in AutoCAD: see
+        // `draw_command_row`.
 
         let mut keys = ctx.input(|i| Keys {
             escape: i.key_pressed(egui::Key::Escape),
@@ -3757,6 +3794,14 @@ impl PagifyApp {
             }
             if keys.up {
                 self.ui_state.suggestion_at = Some(at.map_or(listed - 1, |i| (i + listed - 1) % listed));
+            }
+            // Tab writes the highlighted tool's command out, for one that
+            // takes more words after it.
+            if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+                if let Some(s) = at.and_then(|i| suggest::suggest(self.cmd.input()).into_iter().nth(i)) {
+                    *self.cmd.input_mut() = s.command.to_owned();
+                    self.caret_to_end_of_command_box(ctx, command_id);
+                }
             }
             if keys.escape {
                 self.ui_state.suggestions_closed = true;
@@ -4523,18 +4568,38 @@ impl PagifyApp {
                         .id(command_id)
                         .font(egui::FontId::monospace(13.0))
                         .password(is_password)
+                        // Tab completes while the list shows; see `handle_input`.
+                        .lock_focus(self.ui_state.suggestions_listed > 0)
                         .hint_text(hint_text),
                 );
+                if response.clicked() {
+                    self.ui_state.typed_from_page = false;
+                }
+                // A Space after a short name runs it, as Enter does. Only the
+                // Space just typed: rubbing out what followed one is not it.
+                let mut run = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if response.changed() {
                     self.cmd.note_edited();
-                    self.ui_state.suggestion_at = None;
                     self.ui_state.suggestions_closed = false;
+                    let space = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == " ")));
+                    if space && !is_password && self.cmd.input().ends_with(' ') && pagify_shell::verbs::short_for(self.cmd.input()).is_some() {
+                        let short = self.cmd.input().trim().to_owned();
+                        *self.cmd.input_mut() = short;
+                        response.surrender_focus();
+                        run = true;
+                    }
+                    // The closest tool is highlighted as the letters come, and
+                    // Enter runs it.
+                    self.ui_state.suggestion_at = suggest::completion(self.cmd.input(), &suggest::suggest(self.cmd.input()));
                 }
                 // After the field has taken this frame's typing, so the list
                 // is for the text as it now stands.
-                let suggestions = self.suggestions_showing(response.has_focus() || response.lost_focus());
+                let suggestions = self.suggestions_showing(response.has_focus() || response.lost_focus() || run);
                 self.ui_state.suggestions_listed = suggestions.len();
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Some(s) = self.ui_state.suggestion_at.and_then(|i| suggestions.get(i)) {
+                    self.draw_completion(ui, response.rect, s.command);
+                }
+                if run {
                     // A highlighted suggestion is run as its ribbon button
                     // is; with none, what was typed runs, as it always has.
                     if let Some(s) = self.ui_state.suggestion_at.and_then(|i| suggestions.get(i)) {
@@ -4544,7 +4609,11 @@ impl PagifyApp {
                     } else if !self.consume_password_line() {
                         *submitted = self.cmd.submit(Submit::Enter);
                     }
-                    response.request_focus();
+                    // Back to the page if that is where the typing started,
+                    // so Delete and the arrows act on it again.
+                    if !std::mem::take(&mut self.ui_state.typed_from_page) {
+                        response.request_focus();
+                    }
                 }
                 if !suggestions.is_empty() {
                     if let Some(i) = self.draw_suggestions(ui.ctx(), response.rect.left_top(), &suggestions) {
@@ -4559,6 +4628,21 @@ impl PagifyApp {
                 }
             });
             picked
+    }
+
+    /// The rest of the command Enter would run, faint after what was typed; or
+    /// the whole of it, when what was typed is not how it starts.
+    fn draw_completion(&self, ui: &egui::Ui, field: egui::Rect, command: &str) {
+        let typed = self.cmd.input();
+        let rest = match command.strip_prefix(typed.to_lowercase().as_str()) {
+            Some(rest) => rest.to_owned(),
+            None => format!("  {command}"),
+        };
+        let font = egui::FontId::monospace(13.0);
+        let width = ui.painter().layout_no_wrap(typed.to_owned(), font.clone(), theme::ink()).size().x;
+        // 4: the text field's own side margin.
+        let at = egui::pos2(field.left() + 4.0 + width, field.center().y);
+        ui.painter().with_clip_rect(field).text(at, egui::Align2::LEFT_CENTER, rest, font, theme::ink_faint());
     }
 
     /// The tool suggestions, in a list whose bottom-left sits on the command
@@ -4586,7 +4670,7 @@ impl PagifyApp {
                         let painter = ui.painter();
                         painter.text(egui::pos2(rect.left() + 14.0, y), egui::Align2::CENTER_CENTER, s.glyph, icon_font(16.0), theme::ink());
                         let name = painter.text(egui::pos2(rect.left() + 30.0, y), egui::Align2::LEFT_CENTER, s.label, egui::FontId::proportional(13.0), theme::ink());
-                        painter.text(egui::pos2(name.right() + 10.0, y), egui::Align2::LEFT_CENTER, s.command, egui::FontId::monospace(12.0), theme::ink_dim());
+                        painter.text(egui::pos2(name.right() + 10.0, y), egui::Align2::LEFT_CENTER, s.shown_command(), egui::FontId::monospace(12.0), theme::ink_dim());
                         painter.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, s.tab, egui::FontId::proportional(12.0), theme::ink_faint());
                         if row.clicked() {
                             clicked = Some(i);
@@ -5173,7 +5257,7 @@ impl PagifyApp {
             }, },
             prefs_state: PrefsState { ortho: false, keep_tool: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(

@@ -36,7 +36,7 @@ pub enum Dispatch {
 /// Returns `None` for a blank line, which is not an error and must not be
 /// echoed as one.
 pub fn dispatch(line: &str) -> Option<Dispatch> {
-    let line = line.trim();
+    let line = verbs::short_for(line).unwrap_or(line.trim());
     let head = line.split_whitespace().next()?.to_ascii_lowercase();
 
     match verbs::parse(line) {

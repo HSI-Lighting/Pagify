@@ -86,6 +86,25 @@ fn the_aliases_an_override_leaves_behind_still_reach_the_kernel() {
     }
 }
 
+/// `co` is the one exception, asked for by name: the drawing copy stays on `c`.
+#[test]
+fn no_short_name_takes_a_drawing_command_that_works() {
+    for (short, command) in verbs::SHORT_NAMES {
+        assert!(!matches!(verbs::parse(short), Some(_)), "`{short}` is already a Pagify command");
+        if let Ok(kernel) = cad_kernel::parser::parse(short) {
+            let arms = matches!(kernel, cad_kernel::parser::Command::SetTool(_));
+            assert!(
+                *short == "co" || !(arms || pagify_shell::tools::works_on_a_page(&kernel)),
+                "`{short}` already means {kernel:?}"
+            );
+        }
+        assert_eq!(format!("{:?}", head(short)), format!("{:?}", head(command)), "{short}");
+        assert!(!matches!(head(command), Dispatch::Unknown(_)), "{short} stands for nothing");
+    }
+    assert!(matches!(head("c"), Dispatch::Kernel(_)));
+    assert!(matches!(head("del 3"), Dispatch::Kernel(_)), "only the bare word is short for Delete Pages");
+}
+
 #[test]
 fn pagify_verbs_win_over_the_kernel() {
     assert!(matches!(head("open report.pdf"), Dispatch::Pagify(Verb::Open(_))));

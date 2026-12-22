@@ -884,6 +884,52 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("viewsplit", "the viewing phase", "the Split tool"),
 ];
 
+/// Short names for ribbon tools, and the command each stands for. Asked for.
+///
+/// Only as the whole line: `del` is Delete Pages, `del 3` is not. A few take a
+/// word the drawing kernel uses for something that means nothing on a page
+/// (`et`, `h`, `s`, `tb`, `del`); `co` takes the drawing copy's, which stays on
+/// `c` and `cp`. Short names that do work on a page keep their meaning, which is
+/// why Move is `mv` and not `m`, Extract `ext`, Rotate Pages `rp` and Sign &
+/// Certify `ce` — `no_short_name_takes_a_drawing_command_that_works` holds it.
+pub const SHORT_NAMES: &[(&str, &str)] = &[
+    ("h", "hand"),
+    ("s", "selecttool"),
+    ("co", "copy"),
+    ("et", "edittext"),
+    ("eo", "editobject"),
+    ("at", "addtext"),
+    ("ab", "articlebox"),
+    ("n", "note"),
+    ("tb", "textbox"),
+    ("ca", "callout"),
+    ("it", "inserttext"),
+    ("sh", "searchhighlight"),
+    ("in", "insertpage"),
+    ("del", "deletepage"),
+    ("ext", "extract"),
+    ("rv", "reversepages"),
+    ("mv", "movepage"),
+    ("dup", "duplicatepage"),
+    ("rep", "replacepage"),
+    ("sp", "split"),
+    ("sw", "swappages"),
+    ("il", "interleave"),
+    ("rp", "rotatepages"),
+    ("cr", "croppages"),
+    ("rs", "resizepages"),
+    ("fl", "flatten"),
+    ("rf", "reflow"),
+    ("wc", "wordcount"),
+    ("ce", "certify"),
+];
+
+/// The command `line` is a short name for, if it is one.
+pub fn short_for(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    SHORT_NAMES.iter().find(|(short, _)| short.eq_ignore_ascii_case(line)).map(|(_, command)| *command)
+}
+
 /// Parse a line as a Pagify verb.
 ///
 /// The three-way return is the crux of two-namespace dispatch, and collapsing
