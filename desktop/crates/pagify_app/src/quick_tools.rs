@@ -57,7 +57,14 @@ pub(crate) fn load_from(path: &Path) -> Vec<String> {
         .map(|chosen| {
             // Save for sharing became Flatten (2026-11-17): whoever had it in
             // the bar keeps a tool in its place.
-            chosen.into_iter().map(|c| if c == "sharecopy" { "flatten".to_owned() } else { c }).collect()
+            // Swap and User Manual changed their commands too (2026-12-22).
+            let now = |c: String| match c.as_str() {
+                "sharecopy" => "flatten".to_owned(),
+                "swappages " => "swappages".to_owned(),
+                "help" => "manual".to_owned(),
+                _ => c,
+            };
+            chosen.into_iter().map(now).collect()
         })
         .unwrap_or_else(defaults)
 }

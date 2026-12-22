@@ -148,19 +148,14 @@ impl Tab {
     /// The Convert tab's ribbon buttons, in order.
     const CONVERT_BUTTONS: &[Tool] = &[
                 ("\u{E873}", "From Files", Command::Verb("fromfiles")),
-                ("\u{E329}", "From Scanner", Command::Verb("fromscanner")),
                 ("\u{E14F}", "From Clipboard", Command::Verb("fromclipboard")),
-                ("\u{E0EE}", "Form", Command::Verb("createform")),
-                ("\u{EBBD}", "PDF Portfolio", Command::Verb("portfolio")),
                 ("\u{EB98}", "Combine Files", Command::Verb("combine")),
                 ("\u{E66D}", "Blank", Command::Verb("blankdoc")),
-                ("\u{E99B}", "From Template", Command::Verb("fromtemplate")),
                 ("\u{EFA2}", "Export All Images", Command::Verb("exportimages")),
                 ("\u{F1BE}", "To MS Office", Command::Verb("tooffice")),
                 ("\u{E3F4}", "To Image", Command::Verb("toimage")),
                 ("\u{EB7E}", "To HTML", Command::Verb("tohtml")),
                 ("\u{F720}", "To Other", Command::Verb("toother")),
-                ("\u{F0C5}", "Preflight", Command::Verb("preflight")),
     ];
 
     /// The Edit tab's ribbon buttons, in order.
@@ -183,7 +178,6 @@ impl Tab {
                 ("\u{E8EC}", "Add Article Box", Command::Tool(ToolId::ArticleBox, "articlebox")),
                 ("\u{EA07}", "Web Links", Command::Tool(ToolId::Link, "weblinks")),
                 ("\u{E8E7}", "Bookmark", Command::Verb("bookmark")),
-                ("\u{F184}", "Cross Reference", Command::Verb("crossref")),
     ];
 
     /// The Organize tab's ribbon buttons, in order.
@@ -193,7 +187,6 @@ impl Tab {
                 ("\u{E92E}", "Delete", Command::Verb("deletepage")),
                 ("\u{E14E}", "Extract", Command::Verb("extract")),
                 ("\u{E8D5}", "Reverse", Command::Verb("reversepages")),
-                ("\u{E8FE}", "Rearrange", Command::Verb("rearrange")),
                 ("\u{E89F}", "Move", Command::Verb("movepage")),
                 ("\u{E173}", "Duplicate", Command::Verb("duplicatepage")),
                 ("\u{F232}", "Replace", Command::Verb("replacepage")),
@@ -225,7 +218,6 @@ impl Tab {
                 ("\u{E6D0}", "Eraser", Command::Tool(ToolId::EraseMark, "erase")),
                 ("\u{E162}", "Area Highlight", Command::Tool(ToolId::AreaHighlight, "areahighlight")),
                 ("\u{F02F}", "Search & Highlight", Command::Verb("searchhighlight")),
-                ("\u{EA5F}", "Accounting Calculator", Command::Verb("calculator")),
                 ("\u{EA49}", "Measure", Command::Tool(ToolId::MeasureDistance, "measure distance")),
                 ("\u{E982}", "Stamp", Command::Tool(ToolId::Stamp, "stamp")),
                 ("\u{EF76}", "Custom Stamp", Command::Verb("customstamp")),
@@ -246,7 +238,6 @@ impl Tab {
                 // as "appearance" on screen.
                 ("\u{E226}", "Light Theme", Command::Verb("appearance")),
                 ("\u{E40A}", "Change Color", Command::Verb("changecolor")),
-                ("\u{E3E8}", "Reverse View", Command::Verb("reverseview")),
                 ("\u{E41A}", "Rotate View", Command::Verb("rotate")),
                 ("\u{E41C}", "Toggle Ruler", Command::Verb("ruler")),
                 ("\u{E3C5}", "Single Page", Command::Verb("viewsingle")),
@@ -256,7 +247,6 @@ impl Tab {
                 ("\u{E86E}", "Separate Cover", Command::Verb("viewcover")),
                 ("\u{E0B6}", "Split", Command::Verb("viewsplit")),
                 ("\u{E235}", "Reflow", Command::Verb("reflow")),
-                ("\u{E71C}", "Page Transitions", Command::Verb("transitions")),
                 ("\u{E258}", "AutoScroll", Command::Verb("autoscroll")),
                 ("\u{E87A}", "Assistant", Command::Verb("assistant")),
                 ("\u{E050}", "Read", Command::Verb("readaloud")),
@@ -281,16 +271,12 @@ impl Tab {
                 ("\u{E3F4}", "Image Field", Command::Verb("fieldimage")),
                 ("\u{EBCC}", "Date Field", Command::Verb("fielddate")),
                 ("\u{F74C}", "Signature Field", Command::Verb("fieldsignature")),
-                ("\u{E70B}", "Barcode", Command::Verb("fieldbarcode")),
-                ("\u{E66B}", "Page Templates", Command::Verb("pagetemplates")),
-                ("\u{F88C}", "Edit Static XFA Form", Command::Verb("editxfa")),
                 ("\u{E24A}", "Calculation Order", Command::Verb("calcorder")),
                 ("\u{E8FD}", "Add Tooltip", Command::Verb("tooltip")),
                 ("\u{F053}", "Reset Form", Command::Verb("resetform")),
                 ("\u{E265}", "Form to sheet", Command::Verb("formtosheet")),
                 ("\u{F090}", "Import", Command::Verb("formimport")),
                 ("\u{F09B}", "Export", Command::Verb("formexport")),
-                ("\u{E86F}", "JavaScript", Command::Verb("javascript")),
                 ("\u{E8B9}", "Tool Settings", Command::Verb("toolsettings")),
     ];
 

@@ -841,7 +841,7 @@ fn the_rest_of_the_ribbon_drops_down_as_the_ribbons_own_tiles() {
     let tile = tiles(&h, label)[0].center();
     click(&mut h, tile);
     h.run_steps(3);
-    assert!(tiles(&h, label).is_empty(), "the panel stayed open after a choice");
+    assert!(!h.state().ui_state.more_commands_open, "the panel stayed open after a choice");
     assert!(
         h.state().cmd.history().iter().any(|e| e.text.trim() == command.trim()),
         "choosing {label:?} did not run `{command}`"
