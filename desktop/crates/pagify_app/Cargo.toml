@@ -27,6 +27,8 @@ egui_extras = { version = "0.36", default-features = false }
 # Native file dialogs. Without one there is literally no way to open a document
 # from the interface — which is exactly what happened.
 rfd    = "0.15"
+# Holds each page's picture inside the one file of a web page export.
+base64 = "0.22"
 # Decodes the embedded logo. PNG only — every other decoder is dead weight in
 # the binary and attack surface with nothing asking for it.
 image  = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -77,7 +79,6 @@ egui_kittest = "0.36"
 # Sign a build as `tauri signer sign` does: `examples/sign_update.rs` (run by
 # `build.ps1 -Publish`) and the update tests' own key. Never in the shipped binary.
 minisign = "0.7"
-base64 = "0.22"
 
 # Finder hands a double-clicked document to an application through an Apple
 # Event, never through `argv`. Without a handler for it macOS answers for the
