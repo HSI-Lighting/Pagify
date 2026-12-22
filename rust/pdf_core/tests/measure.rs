@@ -9,7 +9,7 @@ use harness::{serial, skip_without_pdfium};
 
 use pdf_core::command::{Command, CommandHistory};
 use pdf_core::document::pdfium_doc::PdfiumDocument;
-use pdf_core::document::{Annotation, Color, Document, DocumentMut, MeasureKind, Point, Rect};
+use pdf_core::document::{Annotation, Color, CommentKind, Document, DocumentMut, Glyph, MeasureKind, Point, Rect, TextPart};
 
 /// A factor no 32-bit float can hold.
 const FACTOR: f64 = 5.0 / 141.732_283_464_566_93;
@@ -282,4 +282,81 @@ fn the_ends_of_the_lines_a_page_draws_are_found() {
         ends,
         [(10, 100), (10, 180), (50, 110), (50, 150), (80, 110), (80, 150), (100, 100), (110, 180), (120, 140), (140, 140)]
     );
+}
+
+fn comment(what: CommentKind, rect: Rect, points: &[(f32, f32)], says: &str) -> Annotation {
+    let ink = Color { r: 220, g: 30, b: 30, a: 255 };
+    let glyphs = says
+        .chars()
+        .enumerate()
+        .map(|(i, c)| Glyph { ch: c.into(), id: 0, x: rect.left + 4.0 + i as f32 * 7.0, y: rect.top + 14.0, radians: 0.0 })
+        .collect();
+    let drawn = !matches!(what, CommentKind::Insert | CommentKind::Replace);
+    let part = TextPart { font: "Helvetica".into(), font_asset: None, size: 12.0, color: ink, glyphs, scale_x: 1.0 };
+    Annotation::Comment {
+        what,
+        rect,
+        points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
+        text: says.into(),
+        color: ink,
+        words: if drawn { vec![part] } else { Vec::new() },
+        rules: Vec::new(),
+    }
+}
+
+/// Each comment is the annotation other programs know it as, reads back as it was
+/// placed, and can be erased and put back, on a signed file too.
+#[test]
+fn comments_are_saved_as_the_standard_kinds() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    for signed in [false, true] {
+        let mut doc = open(if signed { "rsa-signed.pdf" } else { "single-page.pdf" });
+        let mut history = CommandHistory::new(20);
+        let at = |left: f32, top: f32, w: f32, h: f32| Rect { left, top, right: left + w, bottom: top + h };
+        let placed = [
+            comment(CommentKind::Textbox, at(20.0, 20.0, 120.0, 30.0), &[], "Check this"),
+            comment(CommentKind::Callout, at(60.0, 70.0, 100.0, 24.0), &[(20.0, 120.0), (40.0, 82.0), (60.0, 82.0)], "This one"),
+            comment(CommentKind::Stamp, at(20.0, 140.0, 110.0, 24.0), &[], "Not Approved"),
+            comment(CommentKind::Insert, at(20.0, 170.0, 8.0, 8.0), &[(20.0, 178.0), (24.0, 170.0), (28.0, 178.0)], "\u{633}\u{644}\u{627}\u{645}"),
+            Annotation::StrikeOut { rects: vec![at(50.0, 170.0, 40.0, 10.0)], color: Color { r: 214, g: 48, b: 49, a: 255 } },
+            comment(CommentKind::Replace, at(90.0, 172.0, 8.0, 8.0), &[(90.0, 180.0), (94.0, 172.0), (98.0, 180.0)], "better"),
+        ];
+        let before = doc.annotations(0).expect("read").len();
+        for annotation in &placed {
+            history.execute(Command::AddAnnotation { page_index: 0, annotation: annotation.clone() }, &mut doc).expect("place");
+        }
+        let read = |doc: &PdfiumDocument| -> Vec<Annotation> {
+            doc.annotations(0).expect("read").into_iter().skip(before).map(|m| m.annotation).collect()
+        };
+        let comments = |marks: Vec<Annotation>| -> Vec<Annotation> {
+            marks.into_iter().filter(|m| matches!(m, Annotation::Comment { .. })).collect()
+        };
+        let wanted = comments(placed.to_vec());
+        assert_eq!(comments(read(&doc)), wanted, "signed {signed}: not read back before a save");
+
+        let mut bytes = Vec::new();
+        if signed {
+            doc.save_incremental(&mut bytes).expect("save");
+        } else {
+            doc.save_full_copy(&mut bytes).expect("save");
+        }
+        if let Some(dir) = std::env::var_os("PAGIFY_KEEP_MEASURED") {
+            std::fs::write(std::path::Path::new(&dir).join(format!("comments-{signed}.pdf")), &bytes).expect("keep");
+        }
+        let has = |what: &str| bytes.windows(what.len()).any(|w| w == what.as_bytes());
+        for what in ["/FreeText", "/FreeTextCallout", "/NotApproved", "/Insert#20Text", "/StrikeOutTextEdit", "/IRT"] {
+            assert!(has(what), "signed {signed}: no {what} in the saved file");
+        }
+
+        let mut again = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
+        assert_eq!(comments(read(&again)), wanted, "signed {signed}: not read back after a save");
+
+        let mut history = CommandHistory::new(20);
+        let index = again.annotations(0).expect("read")[before].index;
+        history.execute(Command::RemoveAnnotation { page_index: 0, index }, &mut again).expect("erase");
+        assert_eq!(comments(read(&again)).len(), wanted.len() - 1);
+        history.undo(&mut again).expect("undo");
+        assert_eq!(comments(read(&again)).len(), wanted.len());
+    }
 }

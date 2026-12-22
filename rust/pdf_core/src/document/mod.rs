@@ -2265,6 +2265,22 @@ pub enum MeasureKind {
     Area,
 }
 
+/// What an [`Annotation::Comment`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommentKind {
+    /// Words in a box.
+    Textbox,
+    /// Words in a box with a leader to what they are about.
+    Callout,
+    /// A word in a frame: Approved, Draft.
+    Stamp,
+    /// A caret where words should go in.
+    Insert,
+    /// A caret after words struck out, saying what goes in their place.
+    Replace,
+}
+
 /// How big a measurement's figure is set, and its arrowheads, in points.
 pub(crate) const MEASURE_TEXT: f32 = 10.0;
 pub(crate) const MEASURE_ARROW: f32 = 8.0;
@@ -2350,6 +2366,7 @@ impl Annotation {
             | Annotation::Ink { color, .. }
             | Annotation::Note { color, .. }
             | Annotation::Measure { color, .. }
+            | Annotation::Comment { color, .. }
             | Annotation::Text { color, .. } => color.a == 0,
             // A picture is never invisible bookkeeping — it is always the
             // thing somebody put there.
@@ -2412,6 +2429,11 @@ impl Annotation {
                 })
             }
             Annotation::Note { rect, .. } => Some(*rect),
+            Annotation::Comment { rect, points, .. } => around(
+                points.iter().map(|p| (p.x, p.y)).chain([(rect.left, rect.top), (rect.right, rect.bottom)]),
+            )
+            // Room for the border's own width and the leader's arrowhead.
+            .map(|r| Rect { left: r.left - 4.0, top: r.top - 4.0, right: r.right + 4.0, bottom: r.bottom + 4.0 }),
             Annotation::Measure { what, points, label, width, turns, .. } => {
                 around(points.iter().chain(&figure_place(*what, points, label, *turns).corners).map(|p| (p.x, p.y)))
                     .map(|r| {
@@ -2608,6 +2630,29 @@ pub enum Annotation {
         fill_color: Color,
         stroke_color: Color,
         width: f32,
+    },
+    /// A comment with words of its own: a text box, a callout, a stamp, or the
+    /// caret of an insertion or a replacement.
+    ///
+    /// Placed as a stamp and saved as the standard annotation it is, like
+    /// [`Annotation::Measure`] — see [`crate::pdf::comment`].
+    Comment {
+        what: CommentKind,
+        /// The box the words sit in; for a caret, the caret's own.
+        rect: Rect,
+        /// A callout's leader, from what it points at to its box. A caret's own
+        /// shape: one foot, the tip, the other foot.
+        #[serde(default)]
+        points: Vec<Point>,
+        /// What it says, which a list of comments shows. A caret only says it.
+        text: String,
+        /// The border, leader or caret.
+        color: Color,
+        /// The words as drawn, placed like those of [`Annotation::Text`].
+        #[serde(default)]
+        words: Vec<TextPart>,
+        #[serde(default)]
+        rules: Vec<TextRule>,
     },
     /// A distance, perimeter or area read off the page, with its figure.
     ///

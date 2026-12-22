@@ -17313,7 +17313,7 @@ fn bounding_box(annotation: &Annotation) -> Option<Rect> {
                 grow(p.x - pad, p.y - pad, p.x + pad, p.y + pad);
             }
         }
-        Annotation::Measure { .. } => {
+        Annotation::Measure { .. } | Annotation::Comment { .. } => {
             if let Some(r) = annotation.bounds() {
                 grow(r.left, r.top, r.right, r.bottom);
             }
@@ -17380,34 +17380,14 @@ impl PdfiumDocument {
         let bindings = pdfium()?.bindings();
         let document = self.document.handle();
 
-        // **One subset per face, however many parts draw in it.** PDFium names a
-        // page's fonts by their BaseFont as it writes the content, so a subset per part
-        // put two fonts of one name on the page and the second part's glyph ids were
-        // read through the first's: a styled box's "there" came back as letters of
-        // "Hello".
-        let mut fonts: Vec<(&str, FPDF_FONT, Vec<u32>)> = Vec::new();
-        for name in parts.iter().filter_map(|p| p.font_asset.as_deref()) {
-            if fonts.iter().any(|(face, ..)| *face == name) {
-                continue;
-            }
-            let glyphs: Vec<Glyph> =
-                parts.iter().filter(|p| p.font_asset.as_deref() == Some(name)).flat_map(|p| p.glyphs.iter().cloned()).collect();
-            // Safety: the document handle is live for the call.
-            let (handle, ids) = unsafe { load_embedded_font(bindings, document, name, &glyphs)? };
-            fonts.push((name, handle, ids));
-        }
-        let mut taken = vec![0usize; fonts.len()];
-        for (index, part) in parts.iter().enumerate() {
-            let embedded = part.font_asset.as_deref().map(|name| {
-                let at = fonts.iter().position(|(face, ..)| *face == name).expect("every face is loaded above");
-                let from = taken[at];
-                taken[at] += part.glyphs.len();
-                (fonts[at].1, &fonts[at].2[from..taken[at]])
-            });
-            self.write_text_part(page, part, embedded, *id, (index == 0).then_some(restore.as_str()))?;
-        }
-
+        let page_handle = page.handle;
         let space = page.space()?;
+        // Safety: the page handle is live for the call.
+        let put = |object| {
+            unsafe { bindings.FPDFPage_InsertObject(page_handle, object) };
+            Ok(())
+        };
+        self.write_parts(&parts, &space, Some((*id, restore.as_str())), &put)?;
 
         // Safety: the document and page handles are live for the call, and every
         // object created is either inserted into the page or the call fails.
@@ -17486,23 +17466,62 @@ impl PdfiumDocument {
         Ok(())
     }
 
+    /// The parts of a text mark, or of a comment's words, each object handed to
+    /// `put`. `tag` is a page mark's id and restore blob; a comment has none, being
+    /// an annotation and so one thing already.
+    fn write_parts(
+        &self,
+        parts: &[&crate::document::TextPart],
+        space: &PageSpace,
+        tag: Option<(i32, &str)>,
+        put: &dyn Fn(FPDF_PAGEOBJECT) -> Result<()>,
+    ) -> Result<()> {
+        let bindings = pdfium()?.bindings();
+        let document = self.document.handle();
+        // **One subset per face, however many parts draw in it.** PDFium names a
+        // page's fonts by their BaseFont as it writes the content, so a subset per part
+        // put two fonts of one name on the page and the second part's glyph ids were
+        // read through the first's: a styled box's "there" came back as letters of
+        // "Hello".
+        let mut fonts: Vec<(&str, FPDF_FONT, Vec<u32>)> = Vec::new();
+        for name in parts.iter().filter_map(|p| p.font_asset.as_deref()) {
+            if fonts.iter().any(|(face, ..)| *face == name) {
+                continue;
+            }
+            let glyphs: Vec<Glyph> =
+                parts.iter().filter(|p| p.font_asset.as_deref() == Some(name)).flat_map(|p| p.glyphs.iter().cloned()).collect();
+            // Safety: the document handle is live for the call.
+            let (handle, ids) = unsafe { load_embedded_font(bindings, document, name, &glyphs)? };
+            fonts.push((name, handle, ids));
+        }
+        let mut taken = vec![0usize; fonts.len()];
+        for (index, part) in parts.iter().enumerate() {
+            let embedded = part.font_asset.as_deref().map(|name| {
+                let at = fonts.iter().position(|(face, ..)| *face == name).expect("every face is loaded above");
+                let from = taken[at];
+                taken[at] += part.glyphs.len();
+                (fonts[at].1, &fonts[at].2[from..taken[at]])
+            });
+            self.write_text_part(space, part, embedded, tag.map(|(id, restore)| (id, (index == 0).then_some(restore))), put)?;
+        }
+        Ok(())
+    }
+
     /// One part of a text mark — its glyphs in its own font, size, colour and
-    /// width — tagged with the mark's `id`; `restore` goes on its first object.
+    /// width — tagged with the mark's id; the restore blob goes on its first object.
     /// `embedded` is the subset its face was loaded as, with the part's own glyph
     /// ids in it; `None` writes a standard-14 font by character.
     fn write_text_part(
         &self,
-        page: &RawPage,
+        space: &PageSpace,
         part: &crate::document::TextPart,
         embedded: Option<(FPDF_FONT, &[u32])>,
-        id: i32,
-        restore: Option<&str>,
+        tag: Option<(i32, Option<&str>)>,
+        put: &dyn Fn(FPDF_PAGEOBJECT) -> Result<()>,
     ) -> Result<()> {
         let crate::document::TextPart { font, size, color, glyphs, scale_x, .. } = part;
-        let id = &id;
 
         let bindings = pdfium()?.bindings();
-        let space = page.space()?;
         let document = self.document.handle();
 
         // Safety: the document and page handles are live for the call, and every
@@ -17589,11 +17608,15 @@ impl PdfiumDocument {
                 // saves. Without this text stopped being a mark the moment it was
                 // saved: the eraser could take the ring off a clouded caption and
                 // not the words inside it.
+                let Some((id, restore)) = tag else {
+                    put(object)?;
+                    continue;
+                };
                 let mark = bindings.FPDFPageObj_AddMark(object, TEXT_MARK_NAME);
                 if mark.is_null() {
                     return Err(PdfError::Pdfium("could not tag a text object".into()));
                 }
-                bindings.FPDFPageObjMark_SetIntParam(document, object, mark, TEXT_MARK_ID, *id);
+                bindings.FPDFPageObjMark_SetIntParam(document, object, mark, TEXT_MARK_ID, id);
                 // Only on the first: the blob describes the whole caption, and a
                 // copy of it on every letter would bloat the file for nothing.
                 if let (true, Some(restore)) = (first, restore) {
@@ -17607,7 +17630,7 @@ impl PdfiumDocument {
                 }
                 first = false;
 
-                bindings.FPDFPage_InsertObject(page.handle, object);
+                put(object)?;
             }
         }
 
@@ -17637,7 +17660,7 @@ impl PdfiumDocument {
             // tries the picture reader before the fill reader below: the two
             // are told apart by what they carry, not by which subtype they are.
             Annotation::Fill { .. } => ANNOT_STAMP,
-            Annotation::Measure { .. } => ANNOT_STAMP,
+            Annotation::Measure { .. } | Annotation::Comment { .. } => ANNOT_STAMP,
             Annotation::Link { .. } => ANNOT_LINK,
             // Routed away in `add_annotation`: text is page content, not an
             // annotation, and there is no subtype that would make it one.
@@ -17715,7 +17738,7 @@ impl PdfiumDocument {
             | Annotation::Ink { color, .. }
             | Annotation::Note { color, .. }
             | Annotation::Text { color, .. } => *color,
-            Annotation::Measure { color, .. } => *color,
+            Annotation::Measure { color, .. } | Annotation::Comment { color, .. } => *color,
             Annotation::Fill { stroke_color, .. } => *stroke_color,
             Annotation::Image { .. } => unreachable!("returned above"),
             Annotation::Link { .. } => unreachable!("returned above"),
@@ -17802,6 +17825,7 @@ impl PdfiumDocument {
                 unsafe { bindings.FPDFAnnot_SetStringValue_str(annot, "Contents", contents) };
             }
             Annotation::Measure { .. } => self.build_measurement(annot, annotation, space)?,
+            Annotation::Comment { .. } => self.build_comment(annot, annotation, space, &rect)?,
             Annotation::Link { .. } => unreachable!("returned above"),
         }
 
@@ -17978,6 +18002,122 @@ impl PdfiumDocument {
             return Err(PdfError::Pdfium("could not keep what was measured".into()));
         }
         Ok(())
+    }
+
+    /// Draw a comment into the stamp PDFium has just made, and keep the mark beside
+    /// it so that it can be read, erased and put back.
+    fn build_comment(&self, annot: FPDF_ANNOTATION, mark: &Annotation, space: &PageSpace, rect: &FS_RECTF) -> Result<()> {
+        use crate::document::CommentKind;
+        let Annotation::Comment { what, rect: box_, points, text, color, words, rules } = mark else {
+            return Err(PdfError::InvalidArgument("not a comment".into()));
+        };
+        if points.len() < match what {
+            CommentKind::Callout => 2,
+            CommentKind::Insert | CommentKind::Replace => 3,
+            CommentKind::Textbox | CommentKind::Stamp => 0,
+        } {
+            return Err(PdfError::InvalidArgument("that comment is missing its points".into()));
+        }
+        let bindings = pdfium()?.bindings();
+        let put = |object: FPDF_PAGEOBJECT| {
+            if unsafe { bindings.FPDFAnnot_AppendObject(annot, object) } == 0 {
+                return Err(PdfError::Pdfium("the comment could not be drawn".into()));
+            }
+            Ok(())
+        };
+        // `fill`: a colour inside, with the line round it unless `width` is 0.
+        let path = |line: &[Point], closed: bool, ink: Color, width: f32, fill: Option<Color>| {
+            let (x, y) = space.to_pdf(line[0].x, line[0].y);
+            let path = unsafe { bindings.FPDFPageObj_CreateNewPath(x, y) };
+            if path.is_null() {
+                return Err(PdfError::Pdfium("could not create the comment's line".into()));
+            }
+            unsafe {
+                for p in &line[1..] {
+                    let (x, y) = space.to_pdf(p.x, p.y);
+                    bindings.FPDFPath_LineTo(path, x, y);
+                }
+                if closed {
+                    bindings.FPDFPath_Close(path);
+                }
+                bindings.FPDFPageObj_SetStrokeColor(path, ink.r.into(), ink.g.into(), ink.b.into(), ink.a.into());
+                bindings.FPDFPageObj_SetStrokeWidth(path, width);
+                if let Some(c) = fill {
+                    bindings.FPDFPageObj_SetFillColor(path, c.r.into(), c.g.into(), c.b.into(), c.a.into());
+                }
+                bindings.FPDFPath_SetDrawMode(path, if fill.is_some() { FILLMODE_WINDING } else { 0 }, (width > 0.0).into());
+            }
+            put(path)
+        };
+        let (l, t, r, b) = (box_.left, box_.top, box_.right, box_.bottom);
+        let frame = [Point { x: l, y: t }, Point { x: r, y: t }, Point { x: r, y: b }, Point { x: l, y: b }];
+        const PAPER: Color = Color { r: 255, g: 255, b: 255, a: 255 };
+
+        match what {
+            CommentKind::Textbox | CommentKind::Callout => {
+                if *what == CommentKind::Callout {
+                    path(points, false, *color, 1.0, None)?;
+                    let (tip, from) = (points[0], points[1]);
+                    let length = (from.x - tip.x).hypot(from.y - tip.y).max(1e-3);
+                    let (dx, dy) = ((from.x - tip.x) / length * 8.0, (from.y - tip.y) / length * 8.0);
+                    let barb = |s: f32| Point { x: tip.x + dx - dy * 0.45 * s, y: tip.y + dy + dx * 0.45 * s };
+                    path(&[barb(1.0), tip, barb(-1.0)], false, *color, 1.0, None)?;
+                }
+                path(&frame, true, *color, 1.0, Some(PAPER))?;
+            }
+            CommentKind::Stamp => path(&frame, true, *color, 2.0, Some(PAPER))?,
+            CommentKind::Insert | CommentKind::Replace => path(&points[..3], true, *color, 0.0, Some(*color))?,
+        }
+        self.write_parts(&words.iter().collect::<Vec<_>>(), space, None, &put)?;
+        for rule in rules {
+            path(&[rule.from, rule.to], false, rule.color, rule.width.max(0.1), None)?;
+        }
+
+        let (left, top) = space.to_pdf(l, t);
+        let (right, bottom) = space.to_pdf(r, b);
+        let kept = crate::pdf::comment::Kept {
+            mark: mark.clone(),
+            rect: [rect.left, rect.bottom, rect.right, rect.top],
+            inner: [left.min(right), bottom.min(top), left.max(right), bottom.max(top)],
+            leader: points.iter().map(|p| space.to_pdf(p.x, p.y).into()).collect(),
+        };
+        let kept = serde_json::to_string(&kept).map_err(|e| PdfError::InvalidArgument(e.to_string()))?;
+        if !set_annotation_string(annot, crate::pdf::comment::COMMENT_KEY, &kept)
+            || !set_annotation_string(annot, "Contents", text)
+        {
+            return Err(PdfError::Pdfium("could not keep what the comment says".into()));
+        }
+        Ok(())
+    }
+
+    /// The inverse of [`Self::build_comment`], before a save or after one. `None` for
+    /// anything it did not write.
+    fn read_comment(&self, annot: FPDF_ANNOTATION, space: &PageSpace) -> Option<Annotation> {
+        let kept = read_annotation_string(annot, crate::pdf::comment::COMMENT_KEY)?;
+        let crate::pdf::comment::Kept { mut mark, rect, .. } = serde_json::from_str(&kept).ok()?;
+        let mut now = FS_RECTF { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
+        if unsafe { pdfium().ok()?.bindings().FPDFAnnot_GetRect(annot, &mut now) } == 0 {
+            return None;
+        }
+        let Annotation::Comment { rect: box_, points, text, words, rules, .. } = &mut mark else { return None };
+        // Moved by another program since: everything goes with it.
+        let (was, is) = (space.to_top_left(rect[0], rect[3]), space.to_top_left(now.left, now.top));
+        let by = (is.0 - was.0, is.1 - was.1);
+        if by.0.hypot(by.1) > 0.01 {
+            let ends = rules.iter_mut().flat_map(|r| [&mut r.from, &mut r.to]);
+            for p in points.iter_mut().chain(ends) {
+                (p.x, p.y) = (p.x + by.0, p.y + by.1);
+            }
+            for g in words.iter_mut().flat_map(|w| &mut w.glyphs) {
+                (g.x, g.y) = (g.x + by.0, g.y + by.1);
+            }
+            *box_ = Rect { left: box_.left + by.0, top: box_.top + by.1, right: box_.right + by.0, bottom: box_.bottom + by.1 };
+        }
+        // Reworded by another program: that is what it says now.
+        if let Some(says) = read_annotation_string(annot, "Contents") {
+            *text = says;
+        }
+        Some(mark)
     }
 
     /// The inverse of [`Self::build_measurement`], before a save or after one,
@@ -18384,6 +18524,10 @@ impl PdfiumDocument {
     ) -> Result<Option<Annotation>> {
         let bindings = pdfium()?.bindings();
         let subtype = unsafe { bindings.FPDFAnnot_GetSubtype(annot) };
+
+        if let Some(comment) = self.read_comment(annot, space) {
+            return Ok(Some(comment));
+        }
 
         let colour = self.read_colour(annot);
 

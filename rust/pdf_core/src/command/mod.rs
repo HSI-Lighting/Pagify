@@ -1202,6 +1202,13 @@ impl Annotation {
             Annotation::Image { .. } => "Picture",
             Annotation::Fill { .. } => "Fill",
             Annotation::Measure { .. } => "Measurement",
+            Annotation::Comment { what, .. } => match what {
+                crate::document::CommentKind::Textbox => "Text box",
+                crate::document::CommentKind::Callout => "Callout",
+                crate::document::CommentKind::Stamp => "Stamp",
+                crate::document::CommentKind::Insert => "Insert text",
+                crate::document::CommentKind::Replace => "Replace text",
+            },
             Annotation::Link { .. } => "Link",
         }
     }

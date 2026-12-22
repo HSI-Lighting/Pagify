@@ -41,6 +41,7 @@ pub mod flatten;
 pub mod fonts;
 pub mod hidden;
 pub mod lift;
+pub(crate) mod comment;
 pub mod measure;
 pub mod secure_plus;
 pub mod sign;

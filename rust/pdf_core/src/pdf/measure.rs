@@ -8,6 +8,7 @@
 //! while it still agrees with the number — another program that changes the scale
 //! changes `/C` and knows nothing of ours.
 
+use super::comment::{self, COMMENT_KEY};
 use super::flatten::collect_pages;
 use super::object::Lexer;
 use super::{write_object, Dict, File, Object};
@@ -36,11 +37,11 @@ fn number(value: f64) -> Object {
     Object::Number(format!("{value}").into_bytes())
 }
 
-fn name(text: &str) -> Object {
+pub(super) fn name(text: &str) -> Object {
     Object::Name(text.as_bytes().to_vec())
 }
 
-fn text(value: &str) -> Object {
+pub(super) fn text(value: &str) -> Object {
     let mut hex = String::new();
     if value.is_ascii() {
         value.bytes().for_each(|b| hex.push_str(&format!("{b:02X}")));
@@ -51,7 +52,7 @@ fn text(value: &str) -> Object {
     Object::HexString(hex.into_bytes())
 }
 
-fn read_text(object: &Object) -> Option<String> {
+pub(super) fn read_text(object: &Object) -> Option<String> {
     let bytes = match object {
         Object::LiteralString(raw) => super::encrypt::unescape(raw),
         Object::HexString(raw) => {
@@ -73,7 +74,12 @@ fn read_text(object: &Object) -> Option<String> {
     })
 }
 
-fn dict(entries: Vec<(&[u8], Object)>) -> Object {
+/// A colour channel as PDF writes one.
+pub(super) fn share(byte: u8) -> Object {
+    Object::Number(format!("{}", (f64::from(byte) / 255.0 * 1e4).round() / 1e4).into_bytes())
+}
+
+pub(super) fn dict(entries: Vec<(&[u8], Object)>) -> Object {
     Object::Dict(Dict(entries.into_iter().map(|(k, v)| (k.to_vec(), v)).collect()))
 }
 
@@ -319,7 +325,6 @@ fn standard(annot: &mut Dict, d: &Dimension) {
     let flat = |points: &[[f32; 2]]| {
         Object::Array(points.iter().flatten().map(|n| Object::Number(format!("{n}").into_bytes())).collect())
     };
-    let share = |byte: u8| Object::Number(format!("{}", (f64::from(byte) / 255.0 * 1e4).round() / 1e4).into_bytes());
     annot.set(b"Subtype", name(subtype));
     annot.set(b"IT", name(it));
     annot.set(b"Subj", text(subject));
@@ -343,12 +348,13 @@ fn dimension(annot: &Dict) -> Option<Dimension> {
     serde_json::from_str(&read_text(annot.get(MEASURE_KEY.as_bytes())?)?).ok()
 }
 
-/// Every measurement still held as a placed stamp, written as what it is.
+/// Every measurement and comment still held as a placed stamp, written as what it is.
 ///
 /// `append` for a file that may only be added to — a signed one. Bytes with no
 /// such stamp come back as they went in.
 pub(crate) fn standardise(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
-    if !bytes.windows(MEASURE_KEY.len()).any(|w| w == MEASURE_KEY.as_bytes()) {
+    let held = |key: &str| bytes.windows(key.len()).any(|w| w == key.as_bytes());
+    if !held(MEASURE_KEY) && !held(COMMENT_KEY) {
         return Ok(bytes);
     }
     let file = File::parse(&bytes)?;
@@ -368,13 +374,29 @@ pub(crate) fn standardise(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
         }
         let Object::Array(mut items) = file.resolve(annots)? else { continue };
         let mut inline_changed = false;
-        for item in &mut items {
-            let Some(mut annot) = as_dict(&file, Some(item)) else { continue };
+        for at in 0..items.len() {
+            let Some(mut annot) = as_dict(&file, Some(&items[at])) else { continue };
             if annot.get(b"Subtype").and_then(Object::as_name) != Some(b"Stamp") {
                 continue;
             }
-            let Some(d) = dimension(&annot) else { continue };
-            standard(&mut annot, &d);
+            match dimension(&annot) {
+                Some(d) => standard(&mut annot, &d),
+                None if comment::standard(&mut annot) => {}
+                None => continue,
+            }
+            // The words a Replace Text strikes out are the mark before it.
+            let strike = at.checked_sub(1).filter(|_| comment::replaces(&annot)).and_then(|before| {
+                let strike = as_dict(&file, Some(&items[before]))?;
+                (strike.get(b"Subtype").and_then(Object::as_name) == Some(b"StrikeOut")).then_some((before, strike))
+            });
+            let mut own = vec![(at, annot)];
+            if let Some((before, mut strike)) = strike {
+                // The caret's number, which it is given first below.
+                comment::tie(&mut strike, items[at].as_reference().map_or(next, |(n, _)| n));
+                own.push((before, strike));
+            }
+            for (at, annot) in own {
+            let item = &mut items[at];
             match item.as_reference() {
                 Some((n, _)) => {
                     if done.insert(n) {
@@ -389,6 +411,7 @@ pub(crate) fn standardise(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
                     next += 1;
                     inline_changed = true;
                 }
+            }
             }
         }
         if inline_changed {
