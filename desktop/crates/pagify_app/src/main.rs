@@ -99,7 +99,7 @@ pub(crate) use ribbon::{
 #[cfg(test)]
 pub(crate) use ribbon::TOOL_HEIGHT;
 pub(crate) use tool::{
-    ArmedTool, DrawKind, LastMeasure, MatchPropertiesSample, PendingArticleBox, PendingLink, Tool,
+    ArmedTool, DrawKind, LastMeasure, MatchPropertiesSample, PendingArticleBox, PendingLink, PendingScale, Tool,
     ToolEffect, ToolId, ToolKey,
 };
 // `spelling` and `paragraph_lines` moved to `pagify_shell` (Phase 4a: no
@@ -596,6 +596,8 @@ struct PanelsState {
     print_ask: Option<print_window::PrintAsk>,
     /// A drawn Article Box rectangle, waiting for its title.
     pending_article_box: Option<PendingArticleBox>,
+    /// Calibrate's two points, waiting for the real length between them.
+    pending_scale: Option<PendingScale>,
     /// The Bookmarks panel, while it is open.
     bookmark_panel: Option<BookmarkPanel>,
     find_needle: String,
@@ -1049,7 +1051,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, pending_scale: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -3524,6 +3526,7 @@ impl PagifyApp {
         #[cfg(target_os = "windows")]
         self.draw_print_window(&ctx);
         self.draw_article_box_prompt(&ctx);
+        self.draw_scale_prompt(&ctx);
 
         // The close button is how people actually quit, and it bypasses every
         // verb. Without this the whole guard is decoration: `quit` refuses
@@ -3610,7 +3613,7 @@ impl PagifyApp {
         // "Extract only works as the raw command": `extract` and then a Space
         // ran `extract` before any page could follow it, so no line of more
         // than one word could be typed, and the ribbon's prefill-and-wait
-        // buttons (Swap, Note, Calibrate…) could not be completed. Enter, the
+        // buttons (Swap, Note…) could not be completed. Enter, the
         // Run button and the ribbon are the only ways to submit.
 
         let mut keys = ctx.input(|i| Keys {
@@ -11128,6 +11131,9 @@ impl PagifyApp {
             // page down.
             reading.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if self.tab_mut().panels.pending_scale.take().is_some() {
+            self.say_info("the scale was left as it was.");
+        }
         // The measurement readout belongs to the measuring tool: Escape puts
         // both down together.
         self.tab_mut().last_measure = None;
@@ -11868,6 +11874,9 @@ impl PagifyApp {
         }
         if self.tab_mut().panels.pending_article_box.take().is_some() {
             self.say_info("nothing was added.");
+        }
+        if self.tab_mut().panels.pending_scale.take().is_some() {
+            self.say_info("the scale was left as it was.");
         }
     }
 

@@ -9,11 +9,8 @@ use pagify_shell::command::Dispatch;
 /// (`lit_by`), not by a string that could drift between this table and
 /// `Tool::id`'s own match.
 ///
-/// **Carries the dispatch text itself, trailing space and all.**
-/// `Calibrate`'s own button fills the box and waits ("calibrate ",
-/// trailing space, see `ribbon_click`'s own "ends with a space" rule) —
-/// a rendering quirk of that one button, not a second identity to keep
-/// in sync by hand.
+/// **Carries the dispatch text itself, trailing space and all** (see
+/// `ribbon_click`'s own "ends with a space" rule).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Command {
     Tool(ToolId, &'static str),
@@ -424,7 +421,7 @@ impl Tab {
                 ("\u{E920}", "Fillet", Command::Verb("fillet")),
                 ("\u{E2EC}", "Offset", Command::Verb("offset")),
                 ("\u{E6D0}", "Erase", Command::Tool(ToolId::EraseMark, "erase")),
-                ("\u{E41C}", "Calibrate", Command::Tool(ToolId::Calibrate, "calibrate ")),
+                ("\u{E41C}", "Calibrate", Command::Tool(ToolId::Calibrate, "calibrate")),
                 ("\u{EB95}", "Distance", Command::Tool(ToolId::MeasureDistance, "measure distance")),
                 ("\u{EA49}", "Area", Command::Tool(ToolId::MeasureArea, "measure area")),
                 ("\u{EAF6}", "Page Scale", Command::Verb("pagescale")),
@@ -496,7 +493,7 @@ pub(crate) enum RibbonClick {
 }
 
 pub(crate) fn ribbon_click(command: &str) -> RibbonClick {
-    // The table's own "fill and wait" buttons (Swap, Note, Calibrate…).
+    // The table's own "fill and wait" buttons (Swap, Note…).
     if command.ends_with(' ') {
         return RibbonClick::Fill(None);
     }

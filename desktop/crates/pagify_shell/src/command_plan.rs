@@ -86,8 +86,9 @@ pub enum Effect {
     LockPages(String),
     /// Ask for a passcode to lift every lock in the document.
     Unlock,
-    /// Arm two-point calibration at a known real-world distance.
-    ArmCalibrate { distance: f64, unit: String },
+    /// Arm two-point calibration, at a real-world distance already given or
+    /// (`None`) one asked for after the two clicks.
+    ArmCalibrate(Option<(f64, String)>),
     /// Report the current measure scale.
     ReportScale,
     /// Arm the distance or area measure tool.
@@ -284,8 +285,8 @@ pub fn plan(verb: &Verb, env: &CommandEnv) -> Option<Vec<Effect>> {
         Verb::LockArea => vec![Effect::ArmLockArea],
         Verb::LockPages(spec) => vec![Effect::LockPages(spec.clone())],
         Verb::Unlock => vec![Effect::Unlock],
-        Verb::Calibrate { distance, unit } => {
-            vec![Effect::ArmCalibrate { distance: *distance, unit: unit.clone() }]
+        Verb::Calibrate(known) => {
+            vec![Effect::ArmCalibrate(known.clone())]
         }
         Verb::Scale => vec![Effect::ReportScale],
         Verb::Measure(kind) => vec![Effect::ArmMeasure(*kind)],
@@ -480,9 +481,10 @@ mod tests {
             (Verb::LockPages("1-3".into()), vec![Effect::LockPages("1-3".into())]),
             (Verb::Unlock, vec![Effect::Unlock]),
             (
-                Verb::Calibrate { distance: 10.0, unit: "mm".into() },
-                vec![Effect::ArmCalibrate { distance: 10.0, unit: "mm".into() }],
+                Verb::Calibrate(Some((10.0, "mm".into()))),
+                vec![Effect::ArmCalibrate(Some((10.0, "mm".into())))],
             ),
+            (Verb::Calibrate(None), vec![Effect::ArmCalibrate(None)]),
             (Verb::Scale, vec![Effect::ReportScale]),
             (Verb::Measure(MeasureKind::Distance), vec![Effect::ArmMeasure(MeasureKind::Distance)]),
         ];

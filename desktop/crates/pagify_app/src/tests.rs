@@ -715,6 +715,50 @@ mod tools_chain {
         assert!(said.contains("10.000 m"), "calibrated distance wrong: {said}");
     }
 
+    /// The button's way: two clicks first, then the real length is asked for.
+    #[test]
+    fn calibrating_with_no_length_asks_for_it_after_the_two_clicks() {
+        let mut app = app();
+        app.submit("calibrate");
+        app.submit("pick 0,0");
+        app.submit("pick 100,0");
+        let mut pending = app.tab_mut().panels.pending_scale.take().expect("nothing asked for the length");
+        assert!(app.tab().tool.is_none(), "calibrate stayed in hand");
+        assert!(!app.tab().calibration.is_calibrated(), "scaled before the length was known");
+
+        for bad in ["", "zero", "0", "-3", "inf", "2,500"] {
+            pending.length = bad.into();
+            assert!(app.apply_scale(&pending).is_err(), "{bad:?} was taken as a length");
+            assert!(!app.tab().calibration.is_calibrated());
+        }
+        pending.length = " 2.5 ".into();
+        pending.unit = "m".into();
+        app.apply_scale(&pending).expect("a plain number is a length");
+        assert_eq!(app.tab().calibration.length(200.0), 5.0);
+    }
+
+    /// Two clicks on one spot say so at once, instead of asking a length for nothing.
+    #[test]
+    fn calibrating_on_one_spot_is_refused_before_anything_is_asked() {
+        let mut app = app();
+        app.submit("calibrate");
+        app.submit("pick 50,50");
+        app.submit("pick 50,50");
+        assert!(app.tab().panels.pending_scale.is_none());
+        assert_eq!(app.cmd.history().last().unwrap().kind, pagify_shell::command::Kind::Error);
+    }
+
+    #[test]
+    fn escape_puts_the_scale_question_away() {
+        let mut app = app();
+        app.submit("calibrate");
+        app.submit("pick 0,0");
+        app.submit("pick 100,0");
+        app.escape();
+        assert!(app.tab().panels.pending_scale.is_none());
+        assert!(!app.tab().calibration.is_calibrated());
+    }
+
     #[test]
     fn escape_style_cancellation_leaves_nothing_half_done() {
         let mut app = app();

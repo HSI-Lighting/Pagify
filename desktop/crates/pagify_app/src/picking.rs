@@ -161,6 +161,17 @@ impl crate::PagifyApp {
             ToolEffect::OpenArticleBoxPrompt(pending) => {
                 self.tab_mut().panels.pending_article_box = Some(pending);
             }
+            ToolEffect::OpenScalePrompt(pending) => {
+                // The line stays up while its length is asked for.
+                self.tab_mut().last_measure = Some(crate::LastMeasure {
+                    page,
+                    points: vec![pending.from, pending.to],
+                    label: "?".into(),
+                    closed: false,
+                });
+                self.tab_mut().panels.pending_scale = Some(pending);
+                self.say_info("how long is that line really? Type its length and unit.");
+            }
             ToolEffect::None | ToolEffect::Cancelled => {
                 unreachable!("on_click never returns these — only on_pointer/on_cancel do")
             }

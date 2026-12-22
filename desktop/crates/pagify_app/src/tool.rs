@@ -104,8 +104,9 @@ pub(crate) enum Tool {
     /// [`crate::NewTextBox`].
     PlaceText,
     /// Two points a known real-world distance apart, used to scale every
-    /// later measurement on this document.
-    Calibrate { distance: f64, unit: String },
+    /// later measurement on this document. `None` asks for the distance once
+    /// both points are down — see [`PendingScale`].
+    Calibrate(Option<(f64, String)>),
     /// A point to put a tick, a cross or a dot at.
     Fill(pdf_core::document::FillMark),
     /// Two corners of an area whose contents are to be destroyed.
@@ -168,7 +169,7 @@ impl Tool {
             | Tool::EraseMark
             | Tool::PickText => 1,
             Tool::PlaceText
-            | Tool::Calibrate { .. }
+            | Tool::Calibrate(_)
             | Tool::Redact
             | Tool::Whiteout
             | Tool::SignRectangle
@@ -227,11 +228,11 @@ impl Tool {
                 0 => "text: first corner of the box".into(),
                 _ => "text: opposite corner".into(),
             },
-            Tool::Calibrate { .. } => {
+            Tool::Calibrate(_) => {
                 if points_done == 0 {
-                    "calibrate: first of the two points".into()
+                    "calibrate: click one end of something whose real length you know".into()
                 } else {
-                    "calibrate: second point".into()
+                    "calibrate: click the other end".into()
                 }
             }
             Tool::Fill(mark) => format!("fill: click where the {} goes", mark.describe()),
@@ -348,7 +349,7 @@ impl Tool {
     /// instead of another run, rather than putting the tool down right
     /// back where `edittext` would have to undo it.
     pub(crate) fn repeats(&self) -> bool {
-        !matches!(self, Tool::Signature | Tool::PlaceImage { .. } | Tool::PlaceText | Tool::Calibrate { .. })
+        !matches!(self, Tool::Signature | Tool::PlaceImage { .. } | Tool::PlaceText | Tool::Calibrate(_))
     }
 
     /// The identity that arms this, so its ribbon button can show itself
@@ -365,7 +366,7 @@ impl Tool {
             Tool::Signature => Some(ToolId::Signature),
             Tool::PlaceImage { .. } => None,
             Tool::PlaceText => Some(ToolId::AddText),
-            Tool::Calibrate { .. } => Some(ToolId::Calibrate),
+            Tool::Calibrate(_) => Some(ToolId::Calibrate),
             // No ribbon button lights up per mark; the tool is one word
             // with an argument.
             Tool::Fill(_) => None,
@@ -423,7 +424,7 @@ impl Tool {
     /// point at all: it means "the words there", and the nearest drawn
     /// line has nothing to do with it.
     pub(crate) fn wants_snapping(&self) -> bool {
-        matches!(self, Tool::Calibrate { .. } | Tool::Draw(_) | Tool::Measure(_) | Tool::Modify(_))
+        matches!(self, Tool::Calibrate(_) | Tool::Draw(_) | Tool::Measure(_) | Tool::Modify(_))
     }
 
     /// Whether cancelling this kind mid-collection should drop the markup
@@ -437,7 +438,7 @@ impl Tool {
             Tool::Signature
                 | Tool::PlaceImage { .. }
                 | Tool::PlaceText
-                | Tool::Calibrate { .. }
+                | Tool::Calibrate(_)
                 | Tool::Fill(_)
                 | Tool::Redact
                 | Tool::Whiteout
@@ -486,6 +487,9 @@ pub(crate) enum ToolEffect {
     /// ArticleBox's hand-off: an area is drawn, and the title that names
     /// it is asked for next, in `pending_article_box`.
     OpenArticleBoxPrompt(PendingArticleBox),
+    /// Calibrate's hand-off: two points are down, and the real length between
+    /// them is asked for next.
+    OpenScalePrompt(PendingScale),
     /// Enter on a kind that ends on it, once it has the points it needs:
     /// the caller runs the same `resolve_tool` a click would. Returned only
     /// by [`Tool::on_key`]; `on_click` never produces it.
@@ -510,7 +514,7 @@ impl Tool {
     /// points for — `resolve_tool`'s own match (`picking.rs`), moved here
     /// per `Pagify-Phase2-BigTasks.md` §2.3 steps 2–3. Takes `self` by
     /// value, not `&self`: every arm that used to clone out of `&armed.kind`
-    /// (`PlaceImage`'s `rgba`, `Calibrate`/`Write`'s `String`) now just
+    /// (`PlaceImage`'s `rgba`, `Write`'s `String`) now just
     /// binds it directly.
     ///
     /// **Does not decide whether to re-arm.** `repeats()`/"quietly after a
@@ -552,8 +556,21 @@ impl Tool {
                 (Some(a), Some(b)) => app.begin_text_box(page, *a, *b),
                 _ => Err("text: two corners are needed.".into()),
             },
-            Tool::Calibrate { distance, unit } => match (points.first(), points.get(1)) {
-                (Some(a), Some(b)) => match Calibration::from_two_points(*a, *b, distance, &unit) {
+            Tool::Calibrate(known) => match (points.first(), points.get(1), known) {
+                (Some(a), Some(b), None) if measure::distance(*a, *b) >= 1e-6 => {
+                    let last = &app.tab().calibration;
+                    let unit = if last.is_calibrated() { last.unit.clone() } else { "m".into() };
+                    return ToolEffect::OpenScalePrompt(PendingScale {
+                        page,
+                        from: *a,
+                        to: *b,
+                        length: String::new(),
+                        unit,
+                        focused: false,
+                    });
+                }
+                (Some(_), Some(_), None) => Err("calibrate: those two points are the same place".into()),
+                (Some(a), Some(b), Some((distance, unit))) => match Calibration::from_two_points(*a, *b, distance, &unit) {
                     Ok(calibration) => {
                         app.tab_mut().calibration = calibration;
                         Ok(app.tab_mut().calibration.describe())
@@ -870,7 +887,7 @@ impl Tool {
             // A line, violet. A distance measurement also puts its live figure
             // beside the pointer, so the answer is readable while aiming, not
             // only after the second click — PdfCraft reads the same way.
-            Tool::Calibrate { .. }
+            Tool::Calibrate(_)
             | Tool::SignLine
             | Tool::Draw(DrawKind::Line)
             | Tool::Measure(MeasureKind::Distance) => {
@@ -1106,6 +1123,19 @@ pub(crate) struct PendingArticleBox {
     pub(crate) page: usize,
     pub(crate) rect: pdf_core::document::Rect,
     pub(crate) title: String,
+}
+
+/// Calibrate's two points, waiting for the real length between them.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingScale {
+    pub(crate) page: usize,
+    pub(crate) from: AppPoint,
+    pub(crate) to: AppPoint,
+    /// As typed — checked by `apply_scale`, not while typing.
+    pub(crate) length: String,
+    pub(crate) unit: String,
+    /// Whether the length field has been given the keyboard yet.
+    pub(crate) focused: bool,
 }
 
 /// A text selection waiting for the address to link it to.

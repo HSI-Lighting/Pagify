@@ -754,6 +754,84 @@ impl crate::PagifyApp {
         self.tab_mut().panels.pending_article_box = Some(pending);
     }
 
+    /// Calibrate's question, once its two points are down: how long is that
+    /// line really?
+    pub(crate) fn draw_scale_prompt(&mut self, ctx: &egui::Context) {
+        let Some(mut pending) = self.tab_mut().panels.pending_scale.take() else { return };
+        let mut open = true;
+        let (mut set, mut cancel) = (false, false);
+
+        egui::Window::new("Set the scale")
+            .id(self.panel_id("scale-window"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_pos(egui::pos2(80.0, 80.0))
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                ui.label("Real length of the line you clicked:");
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut pending.length).desired_width(110.0).hint_text("e.g. 5.25"),
+                    );
+                    // Once: the command box holds the keyboard until now.
+                    if !std::mem::replace(&mut pending.focused, true) {
+                        field.request_focus();
+                    }
+                    // Any unit may be typed; the list is the usual ones.
+                    let unit = ui.add(egui::TextEdit::singleline(&mut pending.unit).desired_width(60.0));
+                    egui::ComboBox::from_id_salt("scale-unit").selected_text("Units").width(70.0).show_ui(ui, |ui| {
+                        for name in ["m", "cm", "mm", "km", "in", "ft", "yd", "mi"] {
+                            ui.selectable_value(&mut pending.unit, name.to_owned(), name);
+                        }
+                    });
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    set |= enter && (field.lost_focus() || unit.lost_focus());
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    set |= ui.button("Set scale").clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            });
+
+        cancel |= !open || ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if cancel {
+            self.tab_mut().last_measure = None;
+            self.say_info("the scale was left as it was.");
+            return;
+        }
+        if set {
+            match self.apply_scale(&pending) {
+                Ok(said) => return self.say_info(said),
+                // Left open: a mistyped length is corrected, not clicked again.
+                Err(e) => self.say_error(e),
+            }
+        }
+        self.tab_mut().panels.pending_scale = Some(pending);
+    }
+
+    pub(crate) fn apply_scale(&mut self, pending: &crate::PendingScale) -> Result<String, String> {
+        let typed = pending.length.trim();
+        // "2,500" is 2500 to one reader and 2.5 to another, and a wrong guess
+        // is a thousandfold error in every measurement after it.
+        if typed.contains(',') {
+            return Err("calibrate: type the length without commas — 2500, or 2.5".into());
+        }
+        let length: f64 = typed.parse().map_err(|_| format!("calibrate: '{typed}' is not a length"))?;
+        let scale = pagify_shell::measure::Calibration::from_two_points(pending.from, pending.to, length, &pending.unit)?;
+        let label = pagify_shell::measure::measure_distance(&scale, pending.from, pending.to).render_value();
+        let said = scale.describe();
+        self.tab_mut().calibration = scale;
+        self.tab_mut().last_measure = Some(crate::LastMeasure {
+            page: pending.page,
+            points: vec![pending.from, pending.to],
+            label,
+            closed: false,
+        });
+        Ok(said)
+    }
+
     /// Ask for a password, whatever it is for, in one window.
     ///
     /// **Every password in this program is asked for the same way.** There were

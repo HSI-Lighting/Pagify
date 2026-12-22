@@ -34,7 +34,7 @@ fn placing_a_signature_picture_or_text_box_disarms_the_tool() {
     );
     assert!(!Tool::PlaceText.repeats(), "a drawn text box should not stay in hand");
     assert!(
-        !Tool::Calibrate { distance: 1.0, unit: "m".into() }.repeats(),
+        !Tool::Calibrate(None).repeats(),
         "a calibration should not stay in hand"
     );
 }
@@ -104,9 +104,8 @@ fn polyline_spline_cloud_and_area_end_on_enter_and_repeat() {
 /// every kind that lights a button at all. Checked against the live
 /// ribbon tables (`Tab::leading`/`Tab::buttons`) rather than a second,
 /// hand-written copy of the same mapping that could silently drift from
-/// them. `.trim()` accounts for `Calibrate`'s own button text ending in a
-/// trailing space (see `ribbon.rs`'s own doc on `Command`) — a rendering
-/// quirk, not a different identity.
+/// them. `.trim()` accounts for a button text ending in a trailing space
+/// (see `ribbon.rs`'s own doc on `Command`), not a different identity.
 #[test]
 fn every_tool_ids_ribbon_command_matches_what_the_ribbon_table_expects() {
     let literal_for = |id: ToolId| -> &'static str {
@@ -124,7 +123,7 @@ fn every_tool_ids_ribbon_command_matches_what_the_ribbon_table_expects() {
         (Tool::Signature, "signature"),
         (Tool::PlaceText, "addtext"),
         (Tool::Write(String::new()), "addtext"),
-        (Tool::Calibrate { distance: 1.0, unit: "m".into() }, "calibrate"),
+        (Tool::Calibrate(None), "calibrate"),
         (Tool::Redact, "redact"),
         (Tool::Whiteout, "whiteout"),
         (Tool::SignRectangle, "signrectangle"),
@@ -202,7 +201,7 @@ fn every_kind() -> Vec<Tool> {
         Tool::Signature,
         Tool::PlaceImage { rgba: Vec::new(), width: 0, height: 0 },
         Tool::PlaceText,
-        Tool::Calibrate { distance: 1.0, unit: "m".into() },
+        Tool::Calibrate(None),
         Tool::Fill(pdf_core::document::FillMark::Tick),
         Tool::Redact,
         Tool::Whiteout,

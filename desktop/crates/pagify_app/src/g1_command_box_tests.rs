@@ -271,11 +271,11 @@ fn the_extract_card_with_nothing_open_says_to_open_a_pdf_first() {
 #[test]
 fn a_click_runs_fills_or_asks_for_a_file_by_what_the_bare_command_would_get() {
     // Runs as it always did.
-    for command in ["insertpage", "reversepages", "thumbnails", "rotatepages", "line", "open", "saveas", "extracttext"] {
+    for command in ["insertpage", "reversepages", "thumbnails", "rotatepages", "line", "open", "saveas", "extracttext", "calibrate"] {
         assert_eq!(ribbon_click(command), RibbonClick::Run, "{command}");
     }
     // The table's own fill-and-wait buttons keep waiting, with no usage line added.
-    for command in ["swappages ", "croppages all ", "note ", "calibrate "] {
+    for command in ["swappages ", "croppages all ", "note "] {
         assert_eq!(ribbon_click(command), RibbonClick::Fill(None), "{command}");
     }
     // A bare command the parser refuses fills the box instead, usage line in hand.

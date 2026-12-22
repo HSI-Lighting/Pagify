@@ -760,6 +760,33 @@ fn a_measured_distance_is_shown_on_the_bar_while_the_tool_stays_in_hand() {
     );
 }
 
+/// Calibrate from its button, with nothing known beforehand: two points, then
+/// the length typed straight into the box that opens, and Enter.
+#[test]
+fn calibrating_from_the_button_takes_the_length_typed_after_the_two_points() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = harness("single-page.pdf");
+    h.state_mut().tab_mut().ribbon = Tab::Draw;
+    h.run_steps(3);
+    h.get_by_label("Calibrate").click();
+    h.run_steps(3);
+    assert!(h.state().tab().tool.is_some(), "the button did not arm the tool");
+    h.state_mut().take_pick(pagify_shell::page_space::AppPoint { x: 100.0, y: 100.0 });
+    h.state_mut().take_pick(pagify_shell::page_space::AppPoint { x: 300.0, y: 100.0 });
+    h.run_steps(3);
+    h.get_by_label("Set scale");
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+
+    assert!(h.query_by_label("Set scale").is_none(), "the box stayed open");
+    let scale = &h.state().tab().calibration;
+    assert!(scale.is_calibrated(), "the length typed was not taken");
+    assert_eq!(scale.length(200.0), 5.0);
+}
+
 /// **The rest of the ribbon drops down as the ribbon's own tiles.**
 ///
 /// Reported from use, with a screenshot of the first version — a plain list

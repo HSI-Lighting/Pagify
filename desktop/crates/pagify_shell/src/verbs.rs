@@ -432,8 +432,9 @@ pub enum Verb {
     Note(String),
 
     // Measurement — phase 9.
-    /// Arm the two-point calibration pick.
-    Calibrate { distance: f64, unit: String },
+    /// Arm the two-point calibration pick. `None` asks for the real distance
+    /// once the two points are down.
+    Calibrate(Option<(f64, String)>),
     /// Report the calibration currently in force.
     Scale,
     Measure(MeasureKind),
@@ -1063,7 +1064,7 @@ pub fn help_text(topic: Option<&str>) -> Vec<String> {
         "review     highlight   note <text>".into(),
         "text       find <text>   findnext / fn   findprev / fp   — ⌘C copies a selection".into(),
         "           reflow — rebuild this page's reading order, when it does not read right".into(),
-        "measure    calibrate <distance> [unit]   pagescale   measure <distance|area>".into(),
+        "measure    calibrate [distance] [unit]   pagescale   measure <distance|area>".into(),
         "edit       undo redo".into(),
         "text       textlayer   — what kind of text this page has, and why selection".into(),
         "           may be doing nothing".into(),
@@ -1548,14 +1549,14 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
 
         "calibrate" | "cal" => match (rest.first(), rest.get(1)) {
             (Some(distance), unit) => match distance.parse::<f64>() {
-                Ok(d) if d > 0.0 && d.is_finite() => Ok(Verb::Calibrate {
-                    distance: d,
-                    unit: unit.map(|u| (*u).to_string()).unwrap_or_else(|| "m".into()),
-                }),
+                Ok(d) if d > 0.0 && d.is_finite() => Ok(Verb::Calibrate(Some((
+                    d,
+                    unit.map(|u| (*u).to_string()).unwrap_or_else(|| "m".into()),
+                )))),
                 Ok(_) => Err("calibrate: the real distance must be a positive number".into()),
                 Err(_) => Err(format!("calibrate: '{distance}' is not a distance")),
             },
-            _ => Err("usage: calibrate <real distance> [unit]   then pick two points".into()),
+            _ => Ok(Verb::Calibrate(None)),
         },
         "pagescale" => Ok(Verb::Scale),
         "measure" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {

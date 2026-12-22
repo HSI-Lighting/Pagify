@@ -205,9 +205,9 @@ impl crate::PagifyApp {
                     self.say_info("type the passcode this was locked with, or Escape to give up.");
                 }
             }
-            Effect::ArmCalibrate { distance, unit } => {
+            Effect::ArmCalibrate(known) => {
                 let page = self.tab_mut().view_state.page;
-                self.arm_tool(Tool::Calibrate { distance, unit }, page);
+                self.arm_tool(Tool::Calibrate(known), page);
             }
             Effect::ReportScale => {
                 let d = self.tab_mut().calibration.describe();
