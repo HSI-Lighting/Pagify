@@ -83,6 +83,9 @@ pub struct Strip {
     total: f32,
     width: f32,
     layout: Layout,
+    /// Shown a row at a time, this row: every row then starts at the top and
+    /// the strip is as tall as the one shown.
+    row: Option<usize>,
 }
 
 impl Strip {
@@ -104,7 +107,11 @@ impl Strip {
 
     /// The same pages, laid out another way.
     pub fn retarget(&self, layout: Layout, turned: bool) -> Self {
-        Self::build(self.sizes.clone(), self.gap, layout, turned)
+        let strip = Self::build(self.sizes.clone(), self.gap, layout, turned);
+        match self.row {
+            Some(row) => strip.by_row((0..self.tops.len()).find(|p| self.layout.row_of(*p) == row).unwrap_or(0)),
+            None => strip,
+        }
     }
 
     fn build(page_space: Vec<(f32, f32)>, gap: f32, layout: Layout, turned: bool) -> Self {
@@ -173,7 +180,45 @@ impl Strip {
             total,
             width,
             layout,
+            row: None,
         }
+    }
+
+    /// The same strip shown a row at a time, starting with `page`'s.
+    pub fn by_row(mut self, page: usize) -> Self {
+        self.tops.fill(0.0);
+        self.row = Some(0);
+        self.show(page);
+        self
+    }
+
+    /// Shown a row at a time: turn to the row `page` is in. `true` when that is
+    /// another one.
+    pub fn show(&mut self, page: usize) -> bool {
+        let row = self.layout.row_of(page.min(self.tops.len().saturating_sub(1)));
+        if self.row.is_none() {
+            return false;
+        }
+        let turned = self.row.replace(row) != Some(row);
+        self.total = (0..self.tops.len()).filter(|p| self.layout.row_of(*p) == row).map(|p| self.frame_height(p)).fold(0.0, f32::max);
+        turned
+    }
+
+    /// Whether one row is shown at a time.
+    pub fn is_by_row(&self) -> bool {
+        self.row.is_some()
+    }
+
+    /// The first page of the row after `page`'s, or of the one before it.
+    pub fn next_row(&self, page: usize, forward: bool) -> Option<usize> {
+        let row = self.layout.row_of(page);
+        let row = if forward { row + 1 } else { row.checked_sub(1)? };
+        (0..self.tops.len()).find(|p| self.layout.row_of(*p) == row)
+    }
+
+    /// Whether `page` is one that can be on show.
+    fn on_show(&self, page: usize) -> bool {
+        self.row.is_none_or(|row| self.layout.row_of(page) == row)
     }
 
     /// Whether the pages are laid out turned a quarter.
@@ -239,7 +284,7 @@ impl Strip {
 
         for (index, page_top) in self.tops.iter().enumerate() {
             let page_bottom = page_top + self.frame_height(index);
-            if page_bottom > top && *page_top < bottom {
+            if page_bottom > top && *page_top < bottom && self.on_show(index) {
                 first.get_or_insert(index);
                 last = Some(index);
             }
@@ -260,11 +305,11 @@ impl Strip {
         }
 
         for (index, top) in self.tops.iter().enumerate() {
-            if y < top + self.frame_height(index) + self.gap / 2.0 {
+            if self.on_show(index) && y < top + self.frame_height(index) + self.gap / 2.0 {
                 return index;
             }
         }
-        self.tops.len() - 1
+        (0..self.tops.len()).rev().find(|p| self.on_show(*p)).unwrap_or(0)
     }
 
     /// The scroll offset that puts `page` at the top of the window.

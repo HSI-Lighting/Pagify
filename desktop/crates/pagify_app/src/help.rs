@@ -8,7 +8,7 @@ use crate::{theme, PagifyApp};
 /// stay true.
 const MANUAL: &[(&str, &str)] = &[
     ("Open and save", "Open a PDF from the File tab, or drop one on the window. Several can be open at once, each in its own tab. Save writes to the same file; Save As makes another one."),
-    ("Move around", "Scroll to go through the pages, or use the page list at the side. Hold Ctrl and turn the wheel to zoom. The View tab changes how pages are laid out, and Reflow shows a page as plain text that fits the window."),
+    ("Move around", "Scroll to go through the pages, or use the page list at the side. Hold Ctrl and turn the wheel to zoom. The View tab shows pages in a scrolling column, one at a time or side by side, and Reflow shows a page as plain text that fits the window."),
     ("Change text", "On the Edit tab, press Edit Text and click the words. Type, then press Enter to apply. Add Text puts new words anywhere: drag a box and type in it."),
     ("Pictures and objects", "Add Images places a picture. Edit Object lets you move, resize or delete what is already on the page."),
     ("Comment", "The Comment tab has highlights, notes, text boxes, callouts, stamps and more. With no tool in hand, click a comment to select it, drag it to move it, double-click it to change its words, or press Delete to remove it."),

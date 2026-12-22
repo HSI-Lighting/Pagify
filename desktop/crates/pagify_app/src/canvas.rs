@@ -910,7 +910,60 @@ impl crate::PagifyApp {
         self.finish_thumbnail_drag(&cell_rects, pointer_pos, released);
     }
 
+    /// Shown a page at a time, the wheel turns the page once this one has been
+    /// scrolled to its end.
+    fn turn_with_the_wheel(&mut self, ui: &egui::Ui) {
+        let Some(doc) = self.tab().doc.as_ref().filter(|d| d.strip.is_by_row()) else { return };
+        let window = ui.available_rect_before_wrap();
+        let zoom = self.resolved_zoom() * Self::DISPLAY_DPI_SCALE;
+        let room = (doc.strip.height_pt() * zoom + 2.0 * STRIP_PAD_PX - window.height()).max(0.0);
+        let at = self.tab().view_state.scroll_offset.y;
+        let (over, plain, turned) = ui.input(|i| {
+            // In notches of a mouse wheel; a touchpad sends many small moves.
+            let turned: f32 = i.raw.events.iter().map(|e| match e {
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => delta.y / 50.0,
+                egui::Event::MouseWheel { delta, .. } => delta.y,
+                _ => 0.0,
+            }).sum();
+            (i.pointer.hover_pos().is_some_and(|p| window.contains(p)), !i.modifiers.any(), turned)
+        });
+        if turned == 0.0 || !over || !plain || ui.ctx().layer_id_at(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) != Some(ui.layer_id()) {
+            return;
+        }
+        let forward = turned < 0.0;
+        let at_the_end = if forward { at >= room - 1.0 } else { at <= 1.0 };
+        let page = self.tab().view_state.page;
+        let next = doc.strip.next_row(page, forward);
+        let held = &mut self.tab_mut().view_state.wheel;
+        if !at_the_end || *held * turned < 0.0 {
+            *held = 0.0;
+        }
+        if !at_the_end {
+            return;
+        }
+        *held += turned;
+        if held.abs() < 1.0 {
+            return;
+        }
+        *held = 0.0;
+        let Some(next) = next else { return };
+        self.go_to(pagify_shell::verbs::PageTarget::Number(next + 1));
+        if !forward {
+            // Backwards, the reader arrives at its foot.
+            let zoom = self.resolved_zoom() * Self::DISPLAY_DPI_SCALE;
+            let tall = self.tab().doc.as_ref().map_or(0.0, |d| d.strip.height_pt());
+            let foot = (tall + (2.0 * STRIP_PAD_PX - window.height()) / zoom).max(0.0);
+            self.tab_mut().view_state.scroll_to_pt = Some(foot);
+        }
+    }
+
     pub(crate) fn draw_pages(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, command_id: egui::Id) {
+        self.turn_with_the_wheel(ui);
+        // Whatever changed the page being read, its row is the one to show.
+        let reading = self.tab().view_state.page;
+        if self.tab_mut().doc.as_mut().is_some_and(|d| d.strip.show(reading)) {
+            self.tab_mut().view_state.scroll_to_pt.get_or_insert(0.0);
+        }
         let mut zoom = self.resolved_zoom();
         let (strip_height, strip_width, page_count) = {
             let doc = self.tab_mut().doc.as_ref().expect("checked");

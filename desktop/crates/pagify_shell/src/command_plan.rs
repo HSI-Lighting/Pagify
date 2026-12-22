@@ -182,6 +182,7 @@ pub enum Effect {
     /// Ask what a page tool needs.
     PageToolWindow(crate::verbs::PageTool),
     HelpWindow(crate::verbs::HelpPage),
+    SmallTool(crate::verbs::SmallTool),
     /// Extract pages to a file.
     RunExtract { pages: String, dest: std::path::PathBuf },
     /// Import pages from a file.
@@ -237,7 +238,7 @@ pub enum Effect {
     /// Add a picture from this path, or ask for one.
     AddImage(Option<std::path::PathBuf>),
     /// Set the reader's layout.
-    SetLayout(crate::reader::Layout),
+    SetLayout(crate::reader::Layout, Option<bool>),
     /// Reverse the page order.
     RunReversePages,
     /// Toggle the Organize grid.
@@ -385,6 +386,7 @@ pub fn plan(verb: &Verb, env: &CommandEnv) -> Option<Vec<Effect>> {
         Verb::BlankDocWindow => vec![Effect::BlankPaperWindow],
         Verb::PageToolWindow(tool) => vec![Effect::PageToolWindow(*tool)],
         Verb::HelpWindow(page) => vec![Effect::HelpWindow(*page)],
+        Verb::SmallTool(tool) => vec![Effect::SmallTool(*tool)],
         Verb::Extract { pages, dest } => {
             vec![Effect::RunExtract { pages: pages.clone(), dest: dest.clone() }]
         }
@@ -424,7 +426,7 @@ pub fn plan(verb: &Verb, env: &CommandEnv) -> Option<Vec<Effect>> {
         Verb::EditText => vec![Effect::EditText],
         Verb::AddText(text) => vec![Effect::AddText(text.clone())],
         Verb::AddImage(path) => vec![Effect::AddImage(path.clone())],
-        Verb::SetLayout(layout) => vec![Effect::SetLayout(layout.clone())],
+        Verb::SetLayout(layout, paged) => vec![Effect::SetLayout(*layout, *paged)],
         Verb::ReversePages => vec![Effect::RunReversePages],
         Verb::Thumbnails => vec![Effect::ToggleOrganizeGrid],
         Verb::ToggleAppearance => vec![Effect::ToggleAppearance],
@@ -646,6 +648,10 @@ mod tests {
             (
                 Verb::HelpWindow(crate::verbs::HelpPage::About),
                 vec![Effect::HelpWindow(crate::verbs::HelpPage::About)],
+            ),
+            (
+                Verb::SmallTool(crate::verbs::SmallTool::WordCount),
+                vec![Effect::SmallTool(crate::verbs::SmallTool::WordCount)],
             ),
             (
                 Verb::Extract { pages: "1-2".into(), dest: "o.pdf".into() },

@@ -59,10 +59,12 @@ impl crate::PagifyApp {
         };
         let last = page_count.saturating_sub(1);
         let current_page = self.tab().view_state.page;
+        // By rows: the other page of a pair is on show already.
+        let row = |forward: bool, end: usize| self.tab().doc.as_ref().and_then(|d| d.strip.next_row(current_page, forward)).unwrap_or(end);
         let wanted = match target {
             PageTarget::Number(n) => n - 1,
-            PageTarget::Next => current_page.saturating_add(1),
-            PageTarget::Previous => current_page.saturating_sub(1),
+            PageTarget::Next => row(true, page_count),
+            PageTarget::Previous => row(false, 0),
             PageTarget::First => 0,
             PageTarget::Last => last,
         };
@@ -72,6 +74,9 @@ impl crate::PagifyApp {
         }
         self.tab_mut().view_state.page = wanted;
         self.tab_mut().zoom_settle.zoom_basis = wanted;
+        if let Some(doc) = &mut self.tab_mut().doc {
+            doc.strip.show(wanted);
+        }
         let scroll_pt = self.tab().doc.as_ref().map(|d| d.strip.scroll_to(wanted)).unwrap_or(0.0);
         self.tab_mut().view_state.scroll_pt = scroll_pt;
         self.tab_mut().view_state.scroll_to_pt = Some(scroll_pt);

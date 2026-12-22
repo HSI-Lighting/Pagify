@@ -167,6 +167,7 @@ pub enum Verb {
     PageToolWindow(PageTool),
     /// `manual`, `shortcuts`, `about`.
     HelpWindow(HelpPage),
+    SmallTool(SmallTool),
     Page(PageTarget),
     Zoom(ZoomTarget),
     /// Rotate the *page*, in degrees clockwise. Quarter turns only — PDF stores
@@ -470,7 +471,9 @@ pub enum Verb {
     AddImage(Option<PathBuf>),
 
     /// How pages are arranged: one per row, or two as a spread.
-    SetLayout(crate::reader::Layout),
+    /// How pages are arranged, and whether one row is shown at a time; `None`
+    /// leaves that as it is.
+    SetLayout(crate::reader::Layout, Option<bool>),
 
     /// Change the sheet size, scaling the content to match.
     ResizePages { pages: String, width_pt: f32, height_pt: f32 },
@@ -628,6 +631,16 @@ pub enum PageTool {
     Move,
     Swap,
     Insert,
+}
+
+/// Tools that need no words after their name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmallTool {
+    KeepTool,
+    SearchHighlight,
+    Interleave,
+    FromClipboard,
+    WordCount,
 }
 
 /// The parts of the Help window.
@@ -855,11 +868,8 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("formimport", "the forms phase", "the Import tool"),
     ("formrecognise", "the forms phase", "the Run Form Field Recognition tool"),
     ("formtosheet", "the forms phase", "the Form to sheet tool"),
-    ("fromclipboard", "the conversion phase", "the From Clipboard tool"),
     ("fromfiles", "the conversion phase", "the From Files tool"),
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
-    ("interleave", "the page phase", "the Interleaving tool"),
-    ("keeptool", "the annotation phase", "the Keep Tool Selected tool"),
     ("managecomments", "the annotation phase", "the Manage Comments tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
@@ -867,15 +877,11 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("readaloud", "the viewing phase", "the Read tool"),
     ("resetform", "the forms phase", "the Reset Form tool"),
     ("ruler", "the viewing phase", "the Toggle Ruler tool"),
-    ("searchhighlight", "the annotation phase", "the Search & Highlight tool"),
     ("tooffice", "the conversion phase", "the To MS Office tool"),
     ("toolsettings", "the forms phase", "the Tool Settings tool"),
     ("tooltip", "the forms phase", "the Add Tooltip tool"),
-    ("viewcontinuous", "the viewing phase", "the Continuous tool"),
-    ("viewcontinuousfacing", "the viewing phase", "the Continuous Facing tool"),
     ("viewsetting", "the viewing phase", "the View Setting tool"),
     ("viewsplit", "the viewing phase", "the Split tool"),
-    ("wordcount", "the viewing phase", "the Word Count tool"),
 ];
 
 /// Parse a line as a Pagify verb.
@@ -1011,6 +1017,7 @@ pub fn claimed_tokens() -> Vec<&'static str> {
     let mut tokens = vec![
         "open", "close", "save", "saveas", "blankdoc", "page", "p", "next", "zoom", "z", "fit",
         "rotate", "undo", "redo", "pdfium", "version", "checkupdate", "quit", "exit", "help", "manual", "shortcuts", "about",
+        "keeptool", "searchhighlight", "interleave", "fromclipboard", "wordcount", "viewcontinuous", "viewcontinuousfacing",
         "close!", "quit!", "exit!",
         // Several page operations are spelt out rather than taking the short
         // word: `delete`, `insert`, `scale`, `mp` and `dist` are all live
@@ -1308,9 +1315,11 @@ fn parse_document_edits(head: &str, rest: &[&str], tail: &str) -> Option<Result<
                 Ok(Verb::AddImage(Some(resolve_path(tail))))
             }
         }
-        "viewsingle" => Ok(Verb::SetLayout(crate::reader::Layout::Single)),
-        "viewfacing" => Ok(Verb::SetLayout(crate::reader::Layout::Facing)),
-        "viewcover" => Ok(Verb::SetLayout(crate::reader::Layout::FacingWithCover)),
+        "viewsingle" => Ok(Verb::SetLayout(crate::reader::Layout::Single, Some(true))),
+        "viewfacing" => Ok(Verb::SetLayout(crate::reader::Layout::Facing, Some(true))),
+        "viewcontinuous" => Ok(Verb::SetLayout(crate::reader::Layout::Single, Some(false))),
+        "viewcontinuousfacing" => Ok(Verb::SetLayout(crate::reader::Layout::Facing, Some(false))),
+        "viewcover" => Ok(Verb::SetLayout(crate::reader::Layout::FacingWithCover, None)),
         "croppages" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Crop)),
         "resizepages" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Resize)),
         "replacepage" => Ok(Verb::PageToolWindow(PageTool::Replace)),
@@ -1607,6 +1616,11 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "manual" => Ok(Verb::HelpWindow(HelpPage::Manual)),
         "shortcuts" => Ok(Verb::HelpWindow(HelpPage::Shortcuts)),
         "about" => Ok(Verb::HelpWindow(HelpPage::About)),
+        "keeptool" => Ok(Verb::SmallTool(SmallTool::KeepTool)),
+        "searchhighlight" => Ok(Verb::SmallTool(SmallTool::SearchHighlight)),
+        "interleave" => Ok(Verb::SmallTool(SmallTool::Interleave)),
+        "fromclipboard" => Ok(Verb::SmallTool(SmallTool::FromClipboard)),
+        "wordcount" => Ok(Verb::SmallTool(SmallTool::WordCount)),
         "checkupdate" => Ok(Verb::CheckUpdate),
         "textlayer" | "whytext" => Ok(Verb::TextLayer),
         "quit" | "exit" => Ok(Verb::Quit { force: false }),

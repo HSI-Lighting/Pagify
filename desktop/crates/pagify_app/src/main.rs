@@ -58,6 +58,7 @@ mod page_tools;
 mod reflow;
 mod sign_window;
 mod help;
+mod small_tools;
 mod quick_tools;
 mod suggest;
 mod ribbon;
@@ -599,6 +600,11 @@ struct PanelsState {
     extract_ask: Option<ExtractAsk>,
     page_ask: Option<page_tools::PageAsk>,
     sign_ask: Option<sign_window::SignAsk>,
+    highlight_search: Option<small_tools::HighlightSearch>,
+    /// The document's figures, and the selection's.
+    word_count: Option<(small_tools::Counted, Option<small_tools::Counted>)>,
+    /// The comment tool to take up again once its words are in.
+    kept_tool: Option<Tool>,
     /// The reading view, while it stands in for the pages.
     reflow: Option<reflow::Reflow>,
     /// The title the last article box was given, offered for the next.
@@ -841,6 +847,8 @@ struct ViewState {
     /// owns its own offset — so going to a page changed which page was
     /// *current* without moving the window to it.
     scroll_to_pt: Option<f32>,
+    /// How far the wheel has gone past the end of a page shown on its own.
+    wheel: f32,
     canvas_pt: egui::Vec2,
     /// Every match, as (page, character range).
     /// Where the current match is, waiting for the next frame to scroll to it.
@@ -1067,10 +1075,10 @@ impl DocTab {
             scales: None,
             tool: None,
             last_measure: None,
-            view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
+            view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, wheel: 0.0, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -1254,6 +1262,8 @@ struct LibraryState {
 /// Preference defaults and the snap/grid settings the pointer obeys.
 struct PrefsState {
     ortho: bool,
+    /// Keep Tool Selected: the comment tools that are put down after one use stay.
+    keep_tool: bool,
     defaults: tools::Defaults,
     /// Whether the next Rectangle or Circle is drawn filled solid rather than
     /// hollow — chosen up front, on the Draw tab, before either tool is armed.
@@ -1323,6 +1333,7 @@ struct UiState {
     blank_paper: Option<blank_paper::BlankPaper>,
     /// The Help window, and which part of it, while it is open.
     help: Option<pagify_shell::verbs::HelpPage>,
+    interleave: Option<small_tools::Interleave>,
 }
 
 /// The session log.
@@ -3302,12 +3313,21 @@ impl PagifyApp {
                 let show_hand_by_default =
                     self.tab().tool_state.hand_shown_before_any_tool_is_picked
                         && self.tab().pointer == pagify_shell::verbs::PointerMode::Select;
+                let showing = self.tab().doc.as_ref().map(|d| match (d.strip.layout(), d.strip.is_by_row()) {
+                    (pagify_shell::reader::Layout::Single, true) => "viewsingle",
+                    (pagify_shell::reader::Layout::Single, false) => "viewcontinuous",
+                    (pagify_shell::reader::Layout::Facing, true) => "viewfacing",
+                    (pagify_shell::reader::Layout::Facing, false) => "viewcontinuousfacing",
+                    (pagify_shell::reader::Layout::FacingWithCover, _) => "viewcover",
+                });
                 let live = |command: &ribbon::Command| -> bool {
                     let c = command.text().trim();
                     command.lit_by(armed)
                         || in_hand == Some(c)
                         || (c == "fill" && self.prefs_state.draw_fill)
                         || (c == "ortho" && self.prefs_state.ortho)
+                        || (c == "keeptool" && self.prefs_state.keep_tool)
+                        || showing == Some(c)
                         || (c == "pagesrail" && self.ui_state.show_thumbs)
                         || (c == "thumbnails" && self.ui_state.organize_open)
                         || (c == "reflow" && self.tab().panels.reflow.is_some())
@@ -3575,6 +3595,10 @@ impl PagifyApp {
         self.draw_page_tool(&ctx);
         self.draw_sign_window(&ctx);
         self.draw_help(&ctx);
+        self.draw_word_count(&ctx);
+        self.draw_highlight_search(&ctx);
+        self.draw_interleave(&ctx);
+        self.keep_tool_in_hand();
         self.draw_exporting(&ctx);
         #[cfg(target_os = "windows")]
         self.draw_print_window(&ctx);
@@ -5147,9 +5171,9 @@ impl PagifyApp {
             } else {
                 pagify_shell::session_log::SessionLog::start()
             }, },
-            prefs_state: PrefsState { ortho: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
+            prefs_state: PrefsState { ortho: false, keep_tool: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
@@ -10697,15 +10721,20 @@ impl PagifyApp {
         }
     }
 
+    /// Refuses a new file's place when a tab has that file open.
+    pub(crate) fn not_open(&self, dest: &std::path::Path) -> Result<(), String> {
+        let target = std::fs::canonicalize(dest).ok();
+        let open = target.is_some() && self.tabs.iter().any(|t| t.doc.as_ref().is_some_and(|d| std::fs::canonicalize(d.session.path()).ok() == target));
+        if open { Err("that file is open in a tab — choose another name for the new document.".into()) } else { Ok(()) }
+    }
+
     /// `blankdoc [paper] <path>`: write one `size` sheet (points) there and open
     /// it in a tab of its own.
     fn new_blank(&mut self, dest: &std::path::Path, size: (f32, f32)) {
         // **Never over a file a tab is reading.** PDFium loads pages from it
         // as they are needed; replacing it would pull them out from under that tab.
-        let target = std::fs::canonicalize(dest).ok();
-        if target.is_some() && self.tabs.iter().any(|t| t.doc.as_ref().is_some_and(|d| std::fs::canonicalize(d.session.path()).ok() == target)) {
-            self.say_error("that file is open in a tab — choose another name for the new document.");
-            return;
+        if let Err(why) = self.not_open(dest) {
+            return self.say_error(why);
         }
         match Session::write_blank(dest, size) {
             Ok(()) => self.open(&dest.to_string_lossy()),
@@ -11028,6 +11057,7 @@ impl PagifyApp {
         self.tab_mut().pointer = Default::default();
         self.clear_find_highlight();
         self.tab_mut().panels.reflow = None;
+        self.tab_mut().panels.kept_tool = None;
         if self.clipboard_state.paste_ghost.take().is_some() {
             self.say_info("nothing was pasted.");
         }
@@ -12503,7 +12533,12 @@ impl PagifyApp {
             // single-page, and using it here would quietly put a spread back to
             // one-up every time a page was added or removed — and the turn the
             // view is at is kept for the same reason.
+            let by_row = doc.strip.is_by_row();
             doc.strip = Strip::with_layout_turned(&sizes, PAGE_GAP_PT, doc.strip.layout(), doc.strip.turned());
+            if by_row {
+                // Drawing turns it to the page being read.
+                doc.strip = doc.strip.clone().by_row(0);
+            }
             self.tab_mut().view_state.page = self.tab_mut().view_state.page.min(count.saturating_sub(1));
             self.tab_mut().zoom_settle.zoom_basis = self.tab_mut().zoom_settle.zoom_basis.min(count.saturating_sub(1));
         }
@@ -15104,7 +15139,7 @@ impl PagifyApp {
     }
 
     /// One page per row, or two as a spread.
-    fn set_layout(&mut self, layout: pagify_shell::reader::Layout) {
+    fn set_layout(&mut self, layout: pagify_shell::reader::Layout, by_row: Option<bool>) {
         use pagify_shell::reader::Layout;
         // The strip is a different shape, so where the window was pointing no
         // longer means the same thing. Going back to the page the reader was on
@@ -15116,15 +15151,22 @@ impl PagifyApp {
         };
         if let Ok(sizes) = doc.session.page_sizes() {
             // The turn the view is at survives a change of layout.
+            let by_row = by_row.unwrap_or(doc.strip.is_by_row());
             doc.strip = Strip::with_layout_turned(&sizes, PAGE_GAP_PT, layout, doc.strip.turned());
+            if by_row {
+                doc.strip = doc.strip.clone().by_row(page);
+            }
         }
+        let by_row = doc.strip.is_by_row();
         let scroll_to_pt = doc.strip.top_of(page);
         self.tab_mut().view_state.scroll_to_pt = scroll_to_pt;
         self.tab_mut().zoom_settle.settling = 3;
 
         self.say_info(match layout {
-            Layout::Single => "one page at a time.",
-            Layout::Facing => "two pages side by side.",
+            Layout::Single if by_row => "one page at a time.",
+            Layout::Single => "pages in one scrolling column.",
+            Layout::Facing if by_row => "two pages side by side, one pair at a time.",
+            Layout::Facing => "two pages side by side, scrolling.",
             Layout::FacingWithCover => "two pages side by side, the first one alone.",
         });
     }
