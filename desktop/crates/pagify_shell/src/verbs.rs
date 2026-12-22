@@ -438,6 +438,8 @@ pub enum Verb {
     /// Report the calibration currently in force.
     Scale,
     Measure(MeasureKind),
+    /// Every measurement in the document to a CSV file; `None` asks where.
+    ExportMeasurements(Option<PathBuf>),
 
     /// List every annotation on this page, including ones made elsewhere.
     ListMarks,
@@ -658,6 +660,7 @@ pub struct AppPointArg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasureKind {
     Distance,
+    Perimeter,
     Area,
 }
 
@@ -1064,7 +1067,7 @@ pub fn help_text(topic: Option<&str>) -> Vec<String> {
         "review     highlight   note <text>".into(),
         "text       find <text>   findnext / fn   findprev / fp   — ⌘C copies a selection".into(),
         "           reflow — rebuild this page's reading order, when it does not read right".into(),
-        "measure    calibrate [distance] [unit]   pagescale   measure <distance|area>".into(),
+        "measure    calibrate [distance] [unit]   pagescale   measure <distance|perimeter|area>   measure export [file]".into(),
         "edit       undo redo".into(),
         "text       textlayer   — what kind of text this page has, and why selection".into(),
         "           may be doing nothing".into(),
@@ -1562,7 +1565,12 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "measure" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {
             None | Some("distance") | Some("d") => Ok(Verb::Measure(MeasureKind::Distance)),
             Some("area") | Some("a") => Ok(Verb::Measure(MeasureKind::Area)),
-            Some(other) => Err(format!("measure: expected distance or area, got '{other}'")),
+            Some("perimeter") | Some("p") => Ok(Verb::Measure(MeasureKind::Perimeter)),
+            Some("export") => {
+                let path = tail["export".len()..].trim();
+                Ok(Verb::ExportMeasurements((!path.is_empty()).then(|| resolve_path(path))))
+            }
+            Some(other) => Err(format!("measure: expected distance, perimeter, area or export, got '{other}'")),
         },
 
         "pick" => match rest.first() {

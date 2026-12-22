@@ -136,6 +136,7 @@ fn every_tool_ids_ribbon_command_matches_what_the_ribbon_table_expects() {
         (Tool::Draw(DrawKind::Cloud), "cloud"),
         (Tool::EraseMark, "erase"),
         (Tool::Measure(MeasureKind::Distance), "measure distance"),
+        (Tool::Measure(MeasureKind::Perimeter), "measure perimeter"),
         (Tool::Measure(MeasureKind::Area), "measure area"),
         (Tool::Lock, "lock"),
         (Tool::ArticleBox, "articlebox"),

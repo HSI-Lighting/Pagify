@@ -53,6 +53,9 @@ impl crate::PagifyApp {
         if !matches!(&tool, Tool::Measure(_)) {
             self.tab_mut().last_measure = None;
         }
+        if matches!(tool, Tool::Measure(_) | Tool::Calibrate(_)) {
+            self.refresh_scales();
+        }
         self.tab_mut().tool = Some(ArmedTool { kind: tool, page, objects: Vec::new(), points: Vec::new() });
     }
 
@@ -149,6 +152,9 @@ impl crate::PagifyApp {
         let page = armed.page;
         let repeats = armed.kind.repeats();
         let kind_for_rearm = armed.kind.clone();
+        if matches!(armed.kind, Tool::Measure(_) | Tool::Calibrate(_)) {
+            self.refresh_scales();
+        }
         let effect = armed.kind.on_click(self, page, armed.objects, armed.points);
         let failed = matches!(effect, ToolEffect::Say(Kind::Error, _));
         match effect {

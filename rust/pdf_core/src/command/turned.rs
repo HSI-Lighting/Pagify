@@ -204,6 +204,16 @@ fn carry_annotation(annotation: Annotation, f: Frame, back: bool) -> Annotation 
         Annotation::Fill { outline, fill_color, stroke_color, width } => {
             Annotation::Fill { outline: points(outline), fill_color, stroke_color, width }
         }
+        Annotation::Measure { what, points: ps, label, color, width, units_per_point, unit, turns } => Annotation::Measure {
+            what,
+            points: points(ps),
+            label,
+            color,
+            width,
+            units_per_point,
+            unit,
+            turns: (turns + if back { f.turns() } else { (4 - f.turns() % 4) % 4 } as u8) % 4,
+        },
         Annotation::Image { rect, rgba, width, height } => {
             // The pixels are turned the other way so that, once the page turns,
             // the picture reads upright and the right way round.

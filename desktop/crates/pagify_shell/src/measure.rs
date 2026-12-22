@@ -34,6 +34,8 @@ pub struct Calibration {
     /// metres, feet, or chains, and Pagify has no business having opinions.
     pub unit: String,
     pub reference: Option<Reference>,
+    /// Set by a person, now or in the file. False only for page points.
+    calibrated: bool,
 }
 
 impl Default for Calibration {
@@ -41,11 +43,16 @@ impl Default for Calibration {
     /// uncalibrated document measures in the only unit that is actually known
     /// about it, and says so.
     fn default() -> Self {
-        Calibration { units_per_point: 1.0, unit: "pt".into(), reference: None }
+        Calibration { units_per_point: 1.0, unit: "pt".into(), reference: None, calibrated: false }
     }
 }
 
 impl Calibration {
+    /// The scale a page was saved with.
+    pub fn stored(units_per_point: f64, unit: &str) -> Self {
+        Calibration { units_per_point, unit: unit.into(), reference: None, calibrated: true }
+    }
+
     /// Calibrate from two points on the page and the real distance between them.
     pub fn from_two_points(
         from: AppPoint,
@@ -72,11 +79,12 @@ impl Calibration {
                 to: [to.x, to.y],
                 stated,
             }),
+            calibrated: true,
         })
     }
 
     pub fn is_calibrated(&self) -> bool {
-        self.reference.is_some()
+        self.calibrated
     }
 
     pub fn units_per_point(&self) -> f64 {
@@ -101,6 +109,9 @@ impl Calibration {
                 "1 pt = {:.6} {} (from a stated {} {} between two points)",
                 self.units_per_point, self.unit, r.stated, self.unit
             ),
+            None if self.calibrated => {
+                format!("1 pt = {:.6} {} (the scale saved in this PDF)", self.units_per_point, self.unit)
+            }
             None => "not calibrated — measurements are in page points".to_string(),
         }
     }

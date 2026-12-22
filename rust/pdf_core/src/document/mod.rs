@@ -842,6 +842,12 @@ pub trait Document: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The pages that carry measurements, Pagify's or another program's. Asked
+    /// of the file as a whole: listing a page's marks loads the page.
+    fn measured_pages(&self) -> Result<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
     /// Whether any page could hold a text mark ([`Self::text_marks`]).
     /// `false` is a promise that none does; `true` is only a maybe. Asking
     /// every page loads every page, which on a CAD set is most of the time
@@ -2244,6 +2250,72 @@ pub struct Color {
     pub a: u8,
 }
 
+/// What an [`Annotation::Measure`] measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeasureKind {
+    Distance,
+    Perimeter,
+    Area,
+}
+
+/// How big a measurement's figure is set, and its arrowheads, in points.
+pub(crate) const MEASURE_TEXT: f32 = 10.0;
+pub(crate) const MEASURE_ARROW: f32 = 8.0;
+
+/// Where a measurement's figure goes, top-left space like its points.
+pub struct FigurePlace {
+    /// The middle of the figure's baseline.
+    pub middle: Point,
+    /// Unit vector the words run along.
+    pub along: (f32, f32),
+    /// The room it is given, near enough: what hit tests and `/Rect` use.
+    pub corners: [Point; 4],
+}
+
+/// Above the longest leg and along it, or level in the middle of an area, and
+/// never upside down as the page is shown.
+pub fn figure_place(kind: MeasureKind, points: &[Point], label: &str, turns: u8) -> FigurePlace {
+    // To the reader's right, in the page's own frame.
+    let right = [(1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0f32)][usize::from(turns % 4)];
+    let up = |(x, y): (f32, f32)| (y, -x);
+    let (middle, along) = if kind == MeasureKind::Area {
+        let n = points.len().max(1) as f32;
+        let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x / n, y + p.y / n));
+        let u = up(right);
+        // Down by a third of the letters' height: middle, not baseline.
+        (Point { x: x - u.0 * MEASURE_TEXT / 3.0, y: y - u.1 * MEASURE_TEXT / 3.0 }, right)
+    } else {
+        let length = |w: &[Point]| (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+        let leg = points.windows(2).max_by(|a, b| length(a).total_cmp(&length(b)));
+        match leg {
+            Some(w) if length(w) > 0.0 => {
+                let l = length(w);
+                let mut t = ((w[1].x - w[0].x) / l, (w[1].y - w[0].y) / l);
+                let across = t.0 * right.0 + t.1 * right.1;
+                let climbs = t.0 * up(right).0 + t.1 * up(right).1;
+                // Straight up the page reads from the bottom, as drawings do.
+                if across < -1e-3 || (across.abs() <= 1e-3 && climbs < 0.0) {
+                    t = (-t.0, -t.1);
+                }
+                let u = up(t);
+                let gap = MEASURE_ARROW / 2.0 + 1.0;
+                (Point { x: (w[0].x + w[1].x) / 2.0 + u.0 * gap, y: (w[0].y + w[1].y) / 2.0 + u.1 * gap }, t)
+            }
+            _ => (points.first().copied().unwrap_or(Point { x: 0.0, y: 0.0 }), right),
+        }
+    };
+    // Helvetica's figures are 0.556 of the size wide; 0.6 leaves a little room.
+    let half = label.chars().count() as f32 * MEASURE_TEXT * 0.3;
+    let u = up(along);
+    let at = |s: f32, h: f32| Point { x: middle.x + along.0 * s + u.0 * h, y: middle.y + along.1 * s + u.1 * h };
+    FigurePlace {
+        middle,
+        along,
+        corners: [at(-half, -MEASURE_TEXT * 0.25), at(half, -MEASURE_TEXT * 0.25), at(half, MEASURE_TEXT), at(-half, MEASURE_TEXT)],
+    }
+}
+
 /// A point in page space, top-left origin with y increasing downwards.
 ///
 /// A struct rather than a tuple so the JSON reads `{"x":1,"y":2}`. A bare pair
@@ -2271,6 +2343,7 @@ impl Annotation {
             | Annotation::Squiggly { color, .. }
             | Annotation::Ink { color, .. }
             | Annotation::Note { color, .. }
+            | Annotation::Measure { color, .. }
             | Annotation::Text { color, .. } => color.a == 0,
             // A picture is never invisible bookkeeping — it is always the
             // thing somebody put there.
@@ -2333,6 +2406,14 @@ impl Annotation {
                 })
             }
             Annotation::Note { rect, .. } => Some(*rect),
+            Annotation::Measure { what, points, label, width, turns, .. } => {
+                around(points.iter().chain(&figure_place(*what, points, label, *turns).corners).map(|p| (p.x, p.y)))
+                    .map(|r| {
+                        // The arrowheads are wider than the line they end.
+                        let pad = width / 2.0 + MEASURE_ARROW;
+                        Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad }
+                    })
+            }
             // Every part and both ends of every line, so a mark's runs and rules are
             // all held to "nothing new goes over a lock".
             Annotation::Text { glyphs, more, rules, .. } => around(
@@ -2521,6 +2602,27 @@ pub enum Annotation {
         fill_color: Color,
         stroke_color: Color,
         width: f32,
+    },
+    /// A distance, perimeter or area read off the page, with its figure.
+    ///
+    /// PDFium can make none of the three annotations PDF has for these, so one
+    /// just placed is a stamp that looks right; every save writes it as the
+    /// standard `/Line`, `/PolyLine` or `/Polygon` dimension other programs list
+    /// and edit — see [`crate::pdf::measure::standardise`].
+    Measure {
+        what: MeasureKind,
+        points: Vec<Point>,
+        /// The figure as shown, `12.400 m`.
+        label: String,
+        color: Color,
+        width: f32,
+        /// The scale it was read at; `0` when the file does not say.
+        units_per_point: f64,
+        unit: String,
+        /// Quarter turns clockwise the page is shown at, so that the figure
+        /// reads upright.
+        #[serde(default)]
+        turns: u8,
     },
     /// A clickable web link over one rectangular area of the page.
     ///

@@ -3,7 +3,6 @@
 
 use crate::hub;
 use crate::{Awaiting, Closing, Doc, DocTab, Tab, NEXT_DOC_ID};
-use pagify_shell::measure::Calibration;
 use pagify_shell::reader::{Strip, PAGE_GAP_PT};
 use pagify_shell::Session;
 use pdf_core::error::PdfError;
@@ -157,7 +156,7 @@ impl crate::PagifyApp {
                     .unwrap_or_else(|| path.to_string());
 
                 self.tab_mut().markup.clear();
-                self.tab_mut().calibration = Calibration::default();
+                self.tab_mut().scales = None;
                 // A readout belongs to the page it measured; the next document
                 // has its own pages and no measurement on them yet.
                 self.tab_mut().last_measure = None;

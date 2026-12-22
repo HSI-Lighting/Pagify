@@ -276,6 +276,10 @@ pub struct PdfiumDocument {
     /// appended edit reads from `written` has changed). `touch_annotation`
     /// is the lighter call that keeps the two apart.
     exact_content: bool,
+    /// Whether marks have been placed or taken off that `written` does not
+    /// show. Its content is still good to append to, but only through PDFium's
+    /// incremental save, which carries them; the bytes alone would lose them.
+    marks_pending: bool,
     /// Whether the file had to be mended to be opened at all — see
     /// [`repair_misplaced_xref_type`]. The document in memory is sound; the file
     /// it came from is not, until this is saved over it.
@@ -429,7 +433,7 @@ impl PdfiumDocument {
             && self.security.is_none()
             && !self.redacted
             && PdfiumDocument::signature_count(self) > 0;
-        if !(self.exact_pending || unchanged) {
+        if self.marks_pending || !(self.exact_pending || unchanged) {
             return Ok(false);
         }
         let bytes = match (&self.written, &self.source) {
@@ -460,6 +464,7 @@ impl PdfiumDocument {
     /// nothing an appended edit starts from has changed. See `exact_content`.
     fn touch_annotation(&mut self) {
         self.dirty = true;
+        self.marks_pending = true;
     }
 
     /// The bytes an edit through Pagify's own writer starts from.
@@ -469,24 +474,30 @@ impl PdfiumDocument {
     /// signed bytes stay where the signature's range says they are. For
     /// anything else, PDFium's re-serialisation, which the writer then
     /// rewrites: the same as ever.
+    ///
+    /// Marks placed since those bytes were kept are not in them, and reopening
+    /// from an edit of the bytes alone took every such mark off the page.
+    /// PDFium's incremental save is the same bytes with the marks appended.
     fn edit_base(&self) -> Result<EditBase> {
+        let base = self.edit_base_without_marks()?;
+        if !base.exact || !self.marks_pending {
+            return Ok(base);
+        }
+        Ok(EditBase { bytes: self.appended_bytes()?, exact: true })
+    }
+
+    /// The file with everything done since it was opened appended to it.
+    fn appended_bytes(&self) -> Result<Vec<u8>> {
+        crate::pdf::measure::standardise(close_trailing_xref_object(self.save_with_flags(FPDF_INCREMENTAL)?), true)
+    }
+
+    /// [`Self::edit_base`] as the bytes were kept, for a caller that accounts
+    /// for the marks placed since itself.
+    fn edit_base_without_marks(&self) -> Result<EditBase> {
         if let Some(bytes) = self.exact_bytes() {
             return Ok(EditBase { bytes, exact: true });
         }
         Ok(EditBase { bytes: self.readable_bytes()?, exact: false })
-    }
-
-    /// [`Self::edit_base`], with marks placed since the signed bytes were kept.
-    ///
-    /// Those bytes do not hold them, and reopening from an edit of the bytes
-    /// alone took every such mark off the page. PDFium's incremental save is the
-    /// same bytes with the marks appended, so the signature stays good.
-    fn edit_base_with_marks(&self) -> Result<EditBase> {
-        let base = self.edit_base()?;
-        if !base.exact || !self.dirty {
-            return Ok(base);
-        }
-        Ok(EditBase { bytes: close_trailing_xref_object(self.save_with_flags(FPDF_INCREMENTAL)?), exact: true })
     }
 
     /// The document's file byte for byte, when it is signed and nothing is
@@ -558,6 +569,7 @@ impl PdfiumDocument {
         if let Some(exact) = exact {
             self.written = Some(exact);
             self.exact_pending = true;
+            self.marks_pending = false;
         }
         Ok(())
     }
@@ -819,6 +831,7 @@ impl PdfiumDocument {
             written: None,
             exact_pending: false,
             exact_content: true,
+            marks_pending: false,
             repaired_on_open: false,
             typing_fonts: Vec::new(),
             substituted: None,
@@ -1012,6 +1025,10 @@ impl Document for PdfiumDocument {
 
     fn page_count(&self) -> usize {
         self.page_count
+    }
+
+    fn measured_pages(&self) -> Result<Vec<usize>> {
+        crate::pdf::measure::measured_pages(&crate::pdf::File::parse(&self.edit_base()?.bytes)?)
     }
 
     /// **On a page of its own, thrown away after the picture is made.**
@@ -5463,6 +5480,7 @@ impl DocumentMut for PdfiumDocument {
             .document
             .save_to_bytes()
             .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+        let bytes = crate::pdf::measure::standardise(bytes, false)?;
         let file = crate::pdf::File::parse(&bytes)?;
         let signed = crate::pdf::sign::sign(&file, &identity, about)?;
 
@@ -5482,6 +5500,7 @@ impl DocumentMut for PdfiumDocument {
         self.dirty = true;
         self.exact_pending = true;
         self.exact_content = true;
+        self.marks_pending = false;
         Ok(who)
     }
 
@@ -5820,7 +5839,7 @@ impl DocumentMut for PdfiumDocument {
         let was_secured = self.already_secured;
         let plus = self.secure_plus;
         let permissions = self.permissions();
-        let mut base = self.edit_base()?;
+        let mut base = self.edit_base_without_marks()?;
 
         // **An annotation this is about to consume is not the only thing
         // that might be live and unsaved.** `base.bytes`, when exact, is
@@ -6864,6 +6883,8 @@ impl DocumentMut for PdfiumDocument {
                 .map_err(|e| PdfError::Pdfium(e.to_string()))?
         };
 
+        let bytes = crate::pdf::measure::standardise(bytes, false)?;
+
         // The password goes on last, because everything after it would be
         // writing plaintext into a file that is supposed to be ciphertext.
         let bytes = match &self.security {
@@ -6907,6 +6928,8 @@ impl DocumentMut for PdfiumDocument {
                 .save_to_bytes()
                 .map_err(|e| PdfError::Pdfium(e.to_string()))?
         };
+
+        let bytes = crate::pdf::measure::standardise(bytes, false)?;
 
         // Highlights, underlines and ink get an appearance of their own, as
         // Foxit and Acrobat write them, and stay marks.
@@ -6982,7 +7005,7 @@ impl DocumentMut for PdfiumDocument {
         unit: &str,
     ) -> Result<Vec<(usize, crate::pdf::measure::StoredViewports)>> {
         let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
-        let base = self.edit_base_with_marks()?;
+        let base = self.edit_base()?;
         let file = crate::pdf::File::parse(&base.bytes)?;
         let (replacements, before) = crate::pdf::measure::set_scale(&file, pages, units_per_point, unit)?;
         let rewritten = Self::write_edit(&base, &file, &replacements, &[])?;
@@ -6992,7 +7015,7 @@ impl DocumentMut for PdfiumDocument {
 
     fn restore_page_scales(&mut self, before: &[(usize, crate::pdf::measure::StoredViewports)]) -> Result<()> {
         let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
-        let base = self.edit_base_with_marks()?;
+        let base = self.edit_base()?;
         let file = crate::pdf::File::parse(&base.bytes)?;
         let replacements = crate::pdf::measure::restore(&file, before)?;
         let rewritten = Self::write_edit(&base, &file, &replacements, &[])?;
@@ -7056,7 +7079,7 @@ impl DocumentMut for PdfiumDocument {
         if self.write_exact_if_unchanged(dest)? {
             return Ok(());
         }
-        let bytes = close_trailing_xref_object(self.save_with_flags(FPDF_INCREMENTAL)?);
+        let bytes = self.appended_bytes()?;
         dest.write_all(&bytes)?;
         self.dirty = false;
         // What PDFium just wrote is, by construction, exactly its current
@@ -7069,6 +7092,7 @@ impl DocumentMut for PdfiumDocument {
         // A document with no signature keeps nothing: on an 80 MB catalogue
         // this copy is 80 MB, and it would answer no question.
         self.written = (PdfiumDocument::signature_count(self) > 0).then(|| bytes.clone());
+        self.marks_pending = false;
         Ok(())
     }
 
@@ -7230,6 +7254,10 @@ const ANNOT_SQUIGGLY: FPDF_ANNOTATION_SUBTYPE = 11;
 const ANNOT_STRIKEOUT: FPDF_ANNOTATION_SUBTYPE = 12;
 const ANNOT_INK: FPDF_ANNOTATION_SUBTYPE = 15;
 const ANNOT_STAMP: FPDF_ANNOTATION_SUBTYPE = 13;
+/// What a measurement is once saved. PDFium reads these and cannot make them.
+const ANNOT_LINE: FPDF_ANNOTATION_SUBTYPE = 4;
+const ANNOT_POLYGON: FPDF_ANNOTATION_SUBTYPE = 7;
+const ANNOT_POLYLINE: FPDF_ANNOTATION_SUBTYPE = 8;
 
 /// `FPDF_ANNOT_FLAG_PRINT`, from `fpdf_annot.h` (ISO 32000-1 table 165, bit 3):
 /// draw the annotation when printing. Without it a print job and a preview that
@@ -17224,6 +17252,11 @@ fn bounding_box(annotation: &Annotation) -> Option<Rect> {
                 grow(p.x - pad, p.y - pad, p.x + pad, p.y + pad);
             }
         }
+        Annotation::Measure { .. } => {
+            if let Some(r) = annotation.bounds() {
+                grow(r.left, r.top, r.right, r.bottom);
+            }
+        }
         Annotation::Link { rect, .. } => grow(
             rect.left.min(rect.right),
             rect.top.min(rect.bottom),
@@ -17543,6 +17576,7 @@ impl PdfiumDocument {
             // tries the picture reader before the fill reader below: the two
             // are told apart by what they carry, not by which subtype they are.
             Annotation::Fill { .. } => ANNOT_STAMP,
+            Annotation::Measure { .. } => ANNOT_STAMP,
             Annotation::Link { .. } => ANNOT_LINK,
             // Routed away in `add_annotation`: text is page content, not an
             // annotation, and there is no subtype that would make it one.
@@ -17620,6 +17654,7 @@ impl PdfiumDocument {
             | Annotation::Ink { color, .. }
             | Annotation::Note { color, .. }
             | Annotation::Text { color, .. } => *color,
+            Annotation::Measure { color, .. } => *color,
             Annotation::Fill { stroke_color, .. } => *stroke_color,
             Annotation::Image { .. } => unreachable!("returned above"),
             Annotation::Link { .. } => unreachable!("returned above"),
@@ -17705,6 +17740,7 @@ impl PdfiumDocument {
             Annotation::Note { contents, .. } => {
                 unsafe { bindings.FPDFAnnot_SetStringValue_str(annot, "Contents", contents) };
             }
+            Annotation::Measure { .. } => self.build_measurement(annot, annotation, space)?,
             Annotation::Link { .. } => unreachable!("returned above"),
         }
 
@@ -17775,6 +17811,183 @@ impl PdfiumDocument {
             )
         };
         Ok(())
+    }
+
+    /// A measurement's line, arrowheads and figure, as the stamp PDFium has just
+    /// created, with what it measured beside them for the save to make the
+    /// standard annotation of.
+    ///
+    /// ponytail: the figure is set in Helvetica, so a unit written in another
+    /// script draws blank on the page (its text is kept right in the file).
+    /// Embed a face through `embed_font` if somebody needs one.
+    fn build_measurement(&self, annot: FPDF_ANNOTATION, mark: &Annotation, space: &PageSpace) -> Result<()> {
+        use crate::document::{figure_place, MeasureKind, MEASURE_ARROW, MEASURE_TEXT};
+        let Annotation::Measure { what: kind, points, label, color, width, units_per_point, unit, turns } = mark else {
+            return Err(PdfError::InvalidArgument("not a measurement".into()));
+        };
+        if points.len() < if *kind == MeasureKind::Area { 3 } else { 2 } {
+            return Err(PdfError::InvalidArgument("a measurement needs more points than that".into()));
+        }
+        let bindings = pdfium()?.bindings();
+        let (r, g, b, a) = (color.r as c_uint, color.g as c_uint, color.b as c_uint, color.a as c_uint);
+        let attach = |object: FPDF_PAGEOBJECT| {
+            if unsafe { bindings.FPDFAnnot_AppendObject(annot, object) } == 0 {
+                return Err(PdfError::Pdfium("the measurement could not be attached".into()));
+            }
+            Ok(())
+        };
+        let path = |ring: &[Point], closed: bool, filled: bool| {
+            let (x, y) = space.to_pdf(ring[0].x, ring[0].y);
+            let path = unsafe { bindings.FPDFPageObj_CreateNewPath(x, y) };
+            if path.is_null() {
+                return Err(PdfError::Pdfium("could not create the measurement's line".into()));
+            }
+            unsafe {
+                for p in &ring[1..] {
+                    let (x, y) = space.to_pdf(p.x, p.y);
+                    bindings.FPDFPath_LineTo(path, x, y);
+                }
+                if closed {
+                    bindings.FPDFPath_Close(path);
+                }
+                bindings.FPDFPageObj_SetStrokeColor(path, r, g, b, a);
+                bindings.FPDFPageObj_SetFillColor(path, r, g, b, a);
+                bindings.FPDFPageObj_SetStrokeWidth(path, *width);
+                bindings.FPDFPath_SetDrawMode(path, if filled { FILLMODE_WINDING } else { 0 }, 1);
+            }
+            attach(path)
+        };
+
+        path(points, *kind == MeasureKind::Area, false)?;
+        if *kind == MeasureKind::Distance {
+            let (from, to) = (points[0], points[1]);
+            let length = (to.x - from.x).hypot(to.y - from.y);
+            if length > 0.0 {
+                let (dx, dy) = ((to.x - from.x) / length, (to.y - from.y) / length);
+                // On a very short line the two heads meet and go no further.
+                let back = MEASURE_ARROW.min(length / 2.0);
+                for (tip, s) in [(from, 1.0), (to, -1.0)] {
+                    let (x, y) = (tip.x + dx * back * s, tip.y + dy * back * s);
+                    let (wx, wy) = (-dy * back * 0.3, dx * back * 0.3);
+                    path(&[tip, Point { x: x + wx, y: y + wy }, Point { x: x - wx, y: y - wy }], true, true)?;
+                }
+            }
+        }
+
+        let place = figure_place(*kind, points, label, *turns);
+        let words = unsafe { bindings.FPDFPageObj_NewTextObj(self.document.handle(), "Helvetica", MEASURE_TEXT) };
+        if words.is_null() {
+            return Err(PdfError::Pdfium("could not set the measurement's figure".into()));
+        }
+        let (mut left, mut bottom, mut right, mut top) = (0.0, 0.0, 0.0, 0.0);
+        let (x, y) = space.to_pdf(place.middle.x, place.middle.y);
+        // Down is up between the two frames, so the vector's y turns over.
+        let (cos, sin) = (f64::from(place.along.0), -f64::from(place.along.1));
+        unsafe {
+            bindings.FPDFText_SetText_str(words, label);
+            bindings.FPDFPageObj_SetFillColor(words, r, g, b, a);
+            bindings.FPDFPageObj_GetBounds(words, &mut left, &mut bottom, &mut right, &mut top);
+            let half = f64::from(right - left) / 2.0;
+            bindings.FPDFPageObj_Transform(
+                words,
+                cos,
+                sin,
+                -sin,
+                cos,
+                f64::from(x) - half * cos,
+                f64::from(y) - half * sin,
+            );
+        }
+        attach(words)?;
+
+        let kept = crate::pdf::measure::Dimension {
+            kind: *kind,
+            points: points.iter().map(|p| space.to_pdf(p.x, p.y).into()).collect(),
+            label: label.clone(),
+            color: [color.r, color.g, color.b, color.a],
+            width: *width,
+            units_per_point: *units_per_point,
+            unit: unit.clone(),
+            turns: *turns,
+        };
+        let kept = serde_json::to_string(&kept).map_err(|e| PdfError::InvalidArgument(e.to_string()))?;
+        if !set_annotation_string(annot, crate::pdf::measure::MEASURE_KEY, &kept)
+            || !set_annotation_string(annot, "Contents", label)
+        {
+            return Err(PdfError::Pdfium("could not keep what was measured".into()));
+        }
+        Ok(())
+    }
+
+    /// The inverse of [`Self::build_measurement`], before a save or after one,
+    /// and of another program's dimension. `None` for a plain line or polygon.
+    fn read_measurement(
+        &self,
+        annot: FPDF_ANNOTATION,
+        subtype: FPDF_ANNOTATION_SUBTYPE,
+        space: &PageSpace,
+    ) -> Option<Annotation> {
+        use crate::document::MeasureKind;
+        let bindings = pdfium().ok()?.bindings();
+        let kept: Option<crate::pdf::measure::Dimension> = read_annotation_string(annot, crate::pdf::measure::MEASURE_KEY)
+            .and_then(|kept| serde_json::from_str(&kept).ok());
+
+        let mut raw = Vec::new();
+        let kind = match subtype {
+            ANNOT_LINE => {
+                let mut ends = [FS_POINTF { x: 0.0, y: 0.0 }; 2];
+                let [from, to] = &mut ends;
+                if unsafe { bindings.FPDFAnnot_GetLine(annot, from, to) } == 0 {
+                    return None;
+                }
+                raw.extend(ends);
+                MeasureKind::Distance
+            }
+            ANNOT_POLYGON | ANNOT_POLYLINE => {
+                let count = unsafe { bindings.FPDFAnnot_GetVertices(annot, std::ptr::null_mut(), 0) };
+                raw = vec![FS_POINTF { x: 0.0, y: 0.0 }; count as usize];
+                unsafe { bindings.FPDFAnnot_GetVertices(annot, raw.as_mut_ptr(), count) };
+                if subtype == ANNOT_POLYGON { MeasureKind::Area } else { MeasureKind::Perimeter }
+            }
+            _ => {
+                let kept = kept.as_ref()?;
+                raw.extend(kept.points.iter().map(|p| FS_POINTF { x: p[0], y: p[1] }));
+                kept.kind
+            }
+        };
+        // A saved one says what it shows in the standard place, which is what
+        // another program that has moved it since will have changed.
+        let label = read_annotation_string(annot, "Contents").or_else(|| kept.as_ref().map(|k| k.label.clone()))?;
+        if kept.is_none() && !read_annotation_string(annot, "Subj").is_some_and(|s| s.contains("Measurement")) {
+            return None;
+        }
+        if raw.len() < if kind == MeasureKind::Area { 3 } else { 2 } {
+            return None;
+        }
+
+        let drawn = || {
+            let object = unsafe { bindings.FPDFAnnot_GetObject(annot, 0) };
+            let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
+            (!object.is_null()
+                && unsafe { bindings.FPDFPageObj_GetStrokeColor(object, &mut r, &mut g, &mut b, &mut a) } != 0)
+                .then_some(Color { r: r as u8, g: g as u8, b: b as u8, a: a as u8 })
+        };
+        Some(Annotation::Measure {
+            what: kind,
+            points: raw
+                .iter()
+                .map(|p| {
+                    let (x, y) = space.to_top_left(p.x, p.y);
+                    Point { x, y }
+                })
+                .collect(),
+            label,
+            color: annotation_colour_key(annot).or_else(drawn).unwrap_or(DEFAULT_MARK_COLOUR),
+            width: kept.as_ref().map_or(1.0, |k| k.width),
+            units_per_point: kept.as_ref().map_or(0.0, |k| k.units_per_point),
+            unit: kept.as_ref().map(|k| k.unit.clone()).unwrap_or_default(),
+            turns: kept.map_or(0, |k| k.turns),
+        })
     }
 
     /// Build a picture into a `/Stamp` annotation PDFium has just created:
@@ -18235,8 +18448,14 @@ impl PdfiumDocument {
             // A picture and a fill are both a `/Stamp` carrying one page
             // object; which this is turns on whether that object is an image
             // or a path, not on the subtype.
+            ANNOT_LINE | ANNOT_POLYGON | ANNOT_POLYLINE => match self.read_measurement(annot, subtype, space) {
+                Some(mark) => mark,
+                None => return Ok(None),
+            },
+
             ANNOT_STAMP => match self
-                .read_image_annotation(annot, space)
+                .read_measurement(annot, subtype, space)
+                .or_else(|| self.read_image_annotation(annot, space))
                 .or_else(|| self.read_fill_annotation(annot, space))
             {
                 Some(mark) => mark,

@@ -1201,6 +1201,7 @@ impl Annotation {
             Annotation::Text { .. } => "Text",
             Annotation::Image { .. } => "Picture",
             Annotation::Fill { .. } => "Fill",
+            Annotation::Measure { .. } => "Measurement",
             Annotation::Link { .. } => "Link",
         }
     }

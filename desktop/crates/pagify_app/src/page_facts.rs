@@ -62,6 +62,9 @@ pub(crate) fn foreign_rects(marks: &[IndexedAnnotation]) -> Vec<(usize, Vec<Rect
                 Annotation::Note { rect, .. } => vec![*rect],
                 Annotation::Image { rect, .. } => vec![*rect],
                 Annotation::Link { rect, .. } => vec![*rect],
+                Annotation::Measure { what, points, label, turns, .. } => {
+                    crate::measuring::hit_rects(*what, points, label, *turns)
+                }
                 // Ink and Fill are this engine's own markup, tracked live in
                 // `markup::Layer` rather than hit-tested here; text is page content
                 // rather than an annotation.

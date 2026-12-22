@@ -788,6 +788,7 @@ impl crate::PagifyApp {
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     set |= enter && (field.lost_focus() || unit.lost_focus());
                 });
+                ui.checkbox(&mut pending.this_page_only, "This page only");
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     set |= ui.button("Set scale").clicked();
@@ -821,8 +822,7 @@ impl crate::PagifyApp {
         let length: f64 = typed.parse().map_err(|_| format!("calibrate: '{typed}' is not a length"))?;
         let scale = pagify_shell::measure::Calibration::from_two_points(pending.from, pending.to, length, &pending.unit)?;
         let label = pagify_shell::measure::measure_distance(&scale, pending.from, pending.to).render_value();
-        let said = scale.describe();
-        self.tab_mut().calibration = scale;
+        let said = self.keep_scale(&scale, pending.this_page_only.then_some(pending.page))?;
         self.tab_mut().last_measure = Some(crate::LastMeasure {
             page: pending.page,
             points: vec![pending.from, pending.to],
@@ -830,6 +830,76 @@ impl crate::PagifyApp {
             closed: false,
         });
         Ok(said)
+    }
+
+    /// Write a scale into the document, on one page or on every page. An edit
+    /// like any other: saved with the file, and `undo` takes it back.
+    pub(crate) fn keep_scale(
+        &mut self,
+        scale: &pagify_shell::measure::Calibration,
+        only: Option<usize>,
+    ) -> Result<String, String> {
+        let count = self.tab().doc.as_ref().map(|d| d.page_count).ok_or("nothing open.")?;
+        let pages: Vec<usize> = only.map_or_else(|| (0..count).collect(), |page| vec![page]);
+        // One edit: a scale and the old figures must never be on a page together.
+        let (remeasured, updated) = self.remeasured(&pages, scale)?;
+        let mut commands = vec![pdf_core::command::Command::SetPageScale {
+            pages,
+            units_per_point: scale.units_per_point(),
+            unit: scale.unit.clone(),
+        }];
+        commands.extend(remeasured);
+        self.run_group_command(commands)?;
+        self.refresh_scales();
+        let mut said = match only {
+            Some(page) => format!("{}, on page {}", scale.describe(), page + 1),
+            None => format!("{}, on every page", scale.describe()),
+        };
+        if updated > 0 {
+            said += &format!(". {updated} measurement{} updated", if updated == 1 { "" } else { "s" });
+        }
+        Ok(said)
+    }
+
+    /// Bring the held scales up to the document as it now stands. Free when
+    /// nothing has changed since they were read.
+    pub(crate) fn refresh_scales(&mut self) {
+        let Some(doc) = &self.tab().doc else { return };
+        let now = doc.session.undo_generation();
+        if self.tab().scales.as_ref().is_some_and(|(at, _)| *at == now) {
+            return;
+        }
+        match doc.session.page_scales() {
+            Ok(pages) => self.tab_mut().scales = Some((now, pages)),
+            // Never measure with a scale that may no longer be the page's.
+            Err(e) => {
+                self.tab_mut().scales = Some((now, Vec::new()));
+                self.say_error(format!("this PDF's scale could not be read, so measurements are in points; {e}"));
+            }
+        }
+    }
+
+    /// The scale in force at a point of a page, or anywhere on it.
+    pub(crate) fn scale_at(
+        &self,
+        page: usize,
+        at: Option<pagify_shell::page_space::AppPoint>,
+    ) -> pagify_shell::measure::Calibration {
+        let held = self.tab().scales.as_ref().and_then(|(_, pages)| pages.get(page));
+        held.into_iter()
+            .flatten()
+            .rev()
+            .find(|s| {
+                at.is_none_or(|p| {
+                    // A hair of slack: a click on the page's very edge is on it.
+                    p.x >= s.area.left as f64 - 0.5
+                        && p.x <= s.area.right as f64 + 0.5
+                        && p.y >= s.area.top as f64 - 0.5
+                        && p.y <= s.area.bottom as f64 + 0.5
+                })
+            })
+            .map(|s| pagify_shell::measure::Calibration::stored(s.units_per_point, &s.unit))
+            .unwrap_or_default()
     }
 
     /// Ask for a password, whatever it is for, in one window.

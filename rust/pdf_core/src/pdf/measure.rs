@@ -11,7 +11,9 @@
 use super::flatten::collect_pages;
 use super::object::Lexer;
 use super::{write_object, Dict, File, Object};
+use crate::document::MeasureKind;
 use crate::error::{PdfError, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// The exact factor, as text, beside the `/X` format it belongs to.
@@ -279,4 +281,153 @@ pub(crate) fn restore(file: &File<'_>, before: &[(usize, StoredViewports)]) -> R
         stored.map(|bytes| Lexer::new(bytes, 0).object()).transpose()
     })
     .map(|(replacements, _)| replacements)
+}
+
+/// The key a measurement's own account of itself is kept under, as text PDFium
+/// copies through.
+pub(crate) const MEASURE_KEY: &str = "PagifyMeasure";
+
+/// What [`MEASURE_KEY`] holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Dimension {
+    pub kind: MeasureKind,
+    /// In the page's own space, unlike everything above the engine.
+    pub points: Vec<[f32; 2]>,
+    pub label: String,
+    pub color: [u8; 4],
+    pub width: f32,
+    pub units_per_point: f64,
+    pub unit: String,
+    #[serde(default)]
+    pub turns: u8,
+}
+
+/// The `/IT` each kind is known by, with its subtype and the subject Foxit and
+/// Acrobat both list it under.
+fn intent(kind: MeasureKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        MeasureKind::Distance => ("Line", "LineDimension", "Distance Measurement"),
+        MeasureKind::Perimeter => ("PolyLine", "PolyLineDimension", "Perimeter Measurement"),
+        MeasureKind::Area => ("Polygon", "PolygonDimension", "Area Measurement"),
+    }
+}
+
+/// `annot` as the standard annotation for what it measures. The appearance it
+/// was placed with stays, so it looks the same before and after a save.
+fn standard(annot: &mut Dict, d: &Dimension) {
+    let (subtype, it, subject) = intent(d.kind);
+    let flat = |points: &[[f32; 2]]| {
+        Object::Array(points.iter().flatten().map(|n| Object::Number(format!("{n}").into_bytes())).collect())
+    };
+    let share = |byte: u8| Object::Number(format!("{}", (f64::from(byte) / 255.0 * 1e4).round() / 1e4).into_bytes());
+    annot.set(b"Subtype", name(subtype));
+    annot.set(b"IT", name(it));
+    annot.set(b"Subj", text(subject));
+    annot.set(b"Contents", text(&d.label));
+    annot.set(b"C", Object::Array(d.color[..3].iter().map(|c| share(*c)).collect()));
+    annot.set(b"BS", dict(vec![(b"W", Object::Number(format!("{}", d.width).into_bytes())), (b"S", name("S"))]));
+    if d.kind == MeasureKind::Distance {
+        annot.set(b"L", flat(&d.points));
+        annot.set(b"LE", Object::Array(vec![name("ClosedArrow"), name("ClosedArrow")]));
+        annot.set(b"Cap", Object::Bool(true));
+        annot.set(b"CP", name("Top"));
+    } else {
+        annot.set(b"Vertices", flat(&d.points));
+    }
+    if d.units_per_point > 0.0 {
+        annot.set(b"Measure", measure_dictionary(d.units_per_point, &d.unit));
+    }
+}
+
+fn dimension(annot: &Dict) -> Option<Dimension> {
+    serde_json::from_str(&read_text(annot.get(MEASURE_KEY.as_bytes())?)?).ok()
+}
+
+/// Every measurement still held as a placed stamp, written as what it is.
+///
+/// `append` for a file that may only be added to — a signed one. Bytes with no
+/// such stamp come back as they went in.
+pub(crate) fn standardise(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
+    if !bytes.windows(MEASURE_KEY.len()).any(|w| w == MEASURE_KEY.as_bytes()) {
+        return Ok(bytes);
+    }
+    let file = File::parse(&bytes)?;
+    let mut replacements: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut next = file.next_object_number()?;
+    let mut done: BTreeSet<u32> = BTreeSet::new();
+    let written = |object: &Object| {
+        let mut body = Vec::new();
+        write_object(&mut body, object);
+        body
+    };
+    for page in pages_of(&file)? {
+        let Some(annots) = page.dict.get(b"Annots") else { continue };
+        if annots.as_reference().is_some_and(|(n, _)| !done.insert(n)) {
+            continue;
+        }
+        let Object::Array(mut items) = file.resolve(annots)? else { continue };
+        let mut inline_changed = false;
+        for item in &mut items {
+            let Some(mut annot) = as_dict(&file, Some(item)) else { continue };
+            if annot.get(b"Subtype").and_then(Object::as_name) != Some(b"Stamp") {
+                continue;
+            }
+            let Some(d) = dimension(&annot) else { continue };
+            standard(&mut annot, &d);
+            match item.as_reference() {
+                Some((n, _)) => {
+                    if done.insert(n) {
+                        replacements.push((n, written(&Object::Dict(annot))));
+                    }
+                }
+                // PDFium writes a mark straight into the page's list. One with
+                // no object of its own is one some readers never list.
+                None => {
+                    extra.push((next, written(&Object::Dict(annot))));
+                    *item = Object::Reference(next, 0);
+                    next += 1;
+                    inline_changed = true;
+                }
+            }
+        }
+        if inline_changed {
+            match annots.as_reference() {
+                Some((n, _)) => replacements.push((n, written(&Object::Array(items)))),
+                None => {
+                    let mut dict = page.dict.clone();
+                    dict.set(b"Annots", Object::Array(items));
+                    replacements.push((page.number, written(&Object::Dict(dict))));
+                }
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return Ok(bytes);
+    }
+    if append {
+        file.append_revision(&replacements, &extra)
+    } else {
+        file.rewrite_adding(&replacements, &extra, &Dict::default())
+    }
+}
+
+/// The pages with a measurement on them, whoever made it.
+pub fn measured_pages(file: &File<'_>) -> Result<Vec<usize>> {
+    let measures = |annot: &Object| {
+        as_dict(file, Some(annot)).is_some_and(|annot| {
+            annot.get(MEASURE_KEY.as_bytes()).is_some()
+                || annot.get(b"IT").and_then(Object::as_name).is_some_and(|it| {
+                    [MeasureKind::Distance, MeasureKind::Perimeter, MeasureKind::Area]
+                        .iter()
+                        .any(|k| intent(*k).1.as_bytes() == it)
+                })
+        })
+    };
+    Ok(pages_of(file)?
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| as_array(file, page.dict.get(b"Annots")).unwrap_or_default().iter().any(measures))
+        .map(|(index, _)| index)
+        .collect())
 }

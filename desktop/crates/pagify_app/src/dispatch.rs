@@ -210,13 +210,15 @@ impl crate::PagifyApp {
                 self.arm_tool(Tool::Calibrate(known), page);
             }
             Effect::ReportScale => {
-                let d = self.tab_mut().calibration.describe();
+                self.refresh_scales();
+                let d = self.scale_at(self.tab().view_state.page, None).describe();
                 self.say_info(d);
             }
             Effect::ArmMeasure(kind) => {
                 let page = self.tab_mut().view_state.page;
                 self.arm_tool(Tool::Measure(kind), page);
             }
+            Effect::ExportMeasurements(path) => self.export_measurements(path),
             Effect::SayError(text) => self.say_error(text),
             Effect::TakePick(at) => self.take_pick(at),
             Effect::Sensitivity(what) => self.act_sensitivity(what),

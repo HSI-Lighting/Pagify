@@ -59,9 +59,8 @@ pub(crate) struct ArmedTool {
 /// beside the geometry for exactly this reason; Pagify keeps the drawn line and
 /// its figure up the same way, and clears it when the next measurement starts.
 ///
-/// Session-only: nothing is written to the page, and `last_measure` is dropped
-/// with the tab. A measurement is a question asked of the page, not a mark on
-/// it (PdfCraft saves its own as annotations; that is a separate feature).
+/// Only for a page with no scale, whose figure means nothing real: once there is
+/// one, the measurement is kept on the page itself — see `finish_measuring`.
 #[derive(Debug, Clone)]
 pub(crate) struct LastMeasure {
     pub(crate) page: usize,
@@ -179,7 +178,7 @@ impl Tool {
             Tool::Draw(DrawKind::Line | DrawKind::Circle | DrawKind::Rectangle | DrawKind::Arrow) => 2,
             Tool::Draw(DrawKind::Polyline | DrawKind::Spline | DrawKind::Cloud) => usize::MAX,
             Tool::Measure(MeasureKind::Distance) => 2,
-            Tool::Measure(MeasureKind::Area) => usize::MAX,
+            Tool::Measure(MeasureKind::Perimeter | MeasureKind::Area) => usize::MAX,
             Tool::Modify(pick) => pick.points,
             Tool::Markup(_) | Tool::Link | Tool::MatchProperties { .. } => 0,
         }
@@ -285,10 +284,13 @@ impl Tool {
                 }
             },
             Tool::EraseMark => {
-                "click a highlight, underline or strike-out to erase it — Escape puts the eraser down".into()
+                "click a highlight, underline, strike-out or measurement to erase it — Escape puts the eraser down".into()
             }
             Tool::Measure(MeasureKind::Distance) => {
                 if points_done == 0 { "measure: from".into() } else { "measure: to".into() }
+            }
+            Tool::Measure(MeasureKind::Perimeter) => {
+                format!("measure perimeter: point {} — Enter to finish", points_done + 1)
             }
             Tool::Measure(MeasureKind::Area) => {
                 format!("measure area: corner {} — Enter to close", points_done + 1)
@@ -384,6 +386,7 @@ impl Tool {
             Tool::Draw(DrawKind::Cloud) => Some(ToolId::Cloud),
             Tool::EraseMark => Some(ToolId::EraseMark),
             Tool::Measure(MeasureKind::Distance) => Some(ToolId::MeasureDistance),
+            Tool::Measure(MeasureKind::Perimeter) => Some(ToolId::MeasurePerimeter),
             Tool::Measure(MeasureKind::Area) => Some(ToolId::MeasureArea),
             Tool::Modify(_) => None,
             Tool::Lock => Some(ToolId::Lock),
@@ -558,7 +561,7 @@ impl Tool {
             },
             Tool::Calibrate(known) => match (points.first(), points.get(1), known) {
                 (Some(a), Some(b), None) if measure::distance(*a, *b) >= 1e-6 => {
-                    let last = &app.tab().calibration;
+                    let last = app.scale_at(page, Some(*a));
                     let unit = if last.is_calibrated() { last.unit.clone() } else { "m".into() };
                     return ToolEffect::OpenScalePrompt(PendingScale {
                         page,
@@ -567,14 +570,12 @@ impl Tool {
                         length: String::new(),
                         unit,
                         focused: false,
+                        this_page_only: false,
                     });
                 }
                 (Some(_), Some(_), None) => Err("calibrate: those two points are the same place".into()),
                 (Some(a), Some(b), Some((distance, unit))) => match Calibration::from_two_points(*a, *b, distance, &unit) {
-                    Ok(calibration) => {
-                        app.tab_mut().calibration = calibration;
-                        Ok(app.tab_mut().calibration.describe())
-                    }
+                    Ok(calibration) => app.keep_scale(&calibration, None),
                     Err(e) => Err(e),
                 },
                 _ => Err("calibrate: two points are needed.".into()),
@@ -608,31 +609,7 @@ impl Tool {
                 Some(at) => app.erase_mark_at(page, at),
                 None => Err("nothing was clicked.".into()),
             },
-            Tool::Measure(MeasureKind::Distance) => {
-                let measurement =
-                    measure::measure_distance(&app.tab_mut().calibration, points[0], points[1]);
-                app.tab_mut().last_measure = Some(LastMeasure {
-                    page,
-                    points: points.clone(),
-                    label: measurement.render_value(),
-                    closed: false,
-                });
-                Ok(measurement.render())
-            }
-            Tool::Measure(MeasureKind::Area) => {
-                if points.len() < 3 {
-                    Err("measure area: needs at least three corners.".into())
-                } else {
-                    let measurement = measure::measure_area(&app.tab_mut().calibration, &points);
-                    app.tab_mut().last_measure = Some(LastMeasure {
-                        page,
-                        points: points.clone(),
-                        label: measurement.render_value(),
-                        closed: true,
-                    });
-                    Ok(measurement.render())
-                }
-            }
+            Tool::Measure(kind) => app.finish_measuring(kind, page, points),
             Tool::Modify(pick) => Self::modify_clicked(app, page, pick, &objects, &points, height),
             Tool::Lock => match (points.first(), points.get(1)) {
                 (Some(a), Some(b)) => match area_between(*a, *b) {
@@ -840,6 +817,7 @@ impl Tool {
         &self,
         app: &mut PagifyApp,
         ui: &mut egui::Ui,
+        page: usize,
         view: PageView,
         points: &[AppPoint],
         at: AppPoint,
@@ -898,7 +876,7 @@ impl Tool {
                     );
                     if matches!(self, Tool::Measure(MeasureKind::Distance)) {
                         let label = measure::measure_distance(
-                            &app.tab().calibration,
+                            &app.scale_at(page, Some(first)),
                             first,
                             at,
                         )
@@ -971,17 +949,21 @@ impl Tool {
             // curve isn't known until enough points exist to tessellate
             // it. An area measurement is the same shape: the boundary so
             // far, trailing to the pointer.
-            Tool::Draw(DrawKind::Polyline | DrawKind::Spline) | Tool::Measure(MeasureKind::Area) => {
+            Tool::Draw(DrawKind::Polyline | DrawKind::Spline)
+            | Tool::Measure(MeasureKind::Perimeter | MeasureKind::Area) => {
                 let mut path: Vec<egui::Pos2> = points.iter().map(|p| view.to_screen(*p)).collect();
                 path.push(view.to_screen(at));
                 ui.painter().add(egui::Shape::line(path, egui::Stroke::new(1.0, theme::violet_bright())));
                 // The area of the ring so far, including the pointer: the same
                 // reading that will be said and kept when Enter closes it.
-                if matches!(self, Tool::Measure(MeasureKind::Area)) && points.len() + 1 >= 3 {
+                if let Tool::Measure(kind) = self {
                     let mut ring = points.to_vec();
                     ring.push(at);
-                    let label = measure::measure_area(&app.tab().calibration, &ring).render_value();
-                    paint_measure_label(ui, view.to_screen(at), &label);
+                    if ring.len() >= if *kind == MeasureKind::Area { 3 } else { 2 } {
+                        let scale = app.scale_at(page, ring.first().copied());
+                        let label = crate::measuring::reading(*kind, &scale, &ring).render_value();
+                        paint_measure_label(ui, view.to_screen(at), &label);
+                    }
                 }
             }
             // Resolved by a text-selection drag, which egui already draws
@@ -1105,6 +1087,7 @@ pub(crate) enum ToolId {
     Cloud,
     EraseMark,
     MeasureDistance,
+    MeasurePerimeter,
     MeasureArea,
     Lock,
     ArticleBox,
@@ -1136,6 +1119,8 @@ pub(crate) struct PendingScale {
     pub(crate) unit: String,
     /// Whether the length field has been given the keyboard yet.
     pub(crate) focused: bool,
+    /// One page of a set drawn at its own scale; otherwise every page's.
+    pub(crate) this_page_only: bool,
 }
 
 /// A text selection waiting for the address to link it to.

@@ -782,7 +782,7 @@ fn calibrating_from_the_button_takes_the_length_typed_after_the_two_points() {
     h.run_steps(3);
 
     assert!(h.query_by_label("Set scale").is_none(), "the box stayed open");
-    let scale = &h.state().tab().calibration;
+    let scale = h.state().scale_at(0, None);
     assert!(scale.is_calibrated(), "the length typed was not taken");
     assert_eq!(scale.length(200.0), 5.0);
 }

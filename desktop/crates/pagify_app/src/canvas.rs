@@ -1536,7 +1536,7 @@ impl crate::PagifyApp {
             .unwrap_or_else(|| view.to_page(cursor));
         let kind = armed.kind.clone();
         let points = armed.points.clone();
-        kind.preview(self, ui, view, &points, at);
+        kind.preview(self, ui, page, view, &points, at);
     }
 
     /// The measurement just finished: its line and its figure, still on the

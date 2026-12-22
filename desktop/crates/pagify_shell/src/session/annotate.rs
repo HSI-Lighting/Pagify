@@ -50,6 +50,23 @@ impl Session {
         })
     }
 
+    /// Every page's drawing scales, areas in the displayed frame. Where two
+    /// overlap, the later one wins.
+    pub fn page_scales(&self) -> Result<Vec<Vec<pdf_core::document::DrawingScale>>> {
+        let mut pages = registry::with_session(self.handle, |s| s.document.page_scales())?;
+        for (page, scales) in pages.iter_mut().enumerate().filter(|(_, s)| !s.is_empty()) {
+            let frame = self.frame(page);
+            scales.iter_mut().for_each(|s| s.area = frame.rect(s.area));
+        }
+        Ok(pages)
+    }
+
+    /// The pages with measurements on them — see
+    /// [`pdf_core::document::Document::measured_pages`].
+    pub fn measured_pages(&self) -> Result<Vec<usize>> {
+        registry::with_session(self.handle, |s| s.document.measured_pages())
+    }
+
     /// What kind of text, if any, a page has.
     pub fn classify(&self, page: usize) -> Result<pdf_core::document::PageClassification> {
         registry::with_session(self.handle, |s| s.document.page(page)?.classify())

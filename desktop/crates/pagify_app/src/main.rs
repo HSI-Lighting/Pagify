@@ -34,6 +34,7 @@ mod overlay;
 mod page_facts;
 mod previews;
 mod edit;
+mod measuring;
 mod panels;
 mod picking;
 mod tool;
@@ -70,7 +71,6 @@ use pagify_shell::block_input::{self, PageBlocks, PickPath, PickTrace};
 use pagify_shell::block_input::looks_rotated;
 use pagify_shell::command::{CommandBox, Dispatch, Escaped, Kind, Submit};
 use pagify_shell::markup::{Markup, HIT_TOLERANCE_PT};
-use pagify_shell::measure::Calibration;
 use pagify_shell::page_space::AppPoint;
 use pagify_shell::reader::{Strip, PAGE_GAP_PT};
 use pagify_shell::recent::Recent;
@@ -951,7 +951,9 @@ struct ToolState {
 struct DocTab {
     doc: Option<Doc>,
     markup: Markup,
-    calibration: Calibration,
+    /// Each page's scales as the file has them, and the history they were read
+    /// at. `None` until something is measured — see [`PagifyApp::refresh_scales`].
+    scales: Option<(u64, Vec<Vec<pdf_core::document::DrawingScale>>)>,
     /// A `Tool` armed and part-way through collecting its objects/points —
     /// see [`ArmedTool`]'s own doc.
     tool: Option<ArmedTool>,
@@ -1045,7 +1047,7 @@ impl DocTab {
         DocTab {
             doc: None,
             markup: Markup::default(),
-            calibration: Calibration::default(),
+            scales: None,
             tool: None,
             last_measure: None,
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
@@ -2993,6 +2995,7 @@ fn describe_where(annotation: &pdf_core::document::Annotation) -> String {
         A::Note { rect, .. } => Some(*rect),
         A::Image { rect, .. } => Some(*rect),
         A::Link { rect, .. } => Some(*rect),
+        A::Measure { .. } => annotation.bounds(),
         A::Ink { .. } | A::Text { .. } | A::Fill { .. } => None,
     };
     match first {
@@ -4279,7 +4282,11 @@ impl PagifyApp {
                     let page = self.tab().view_state.page;
                     let marks = self.tab().markup.existing(page).map(|l| l.len()).unwrap_or(0);
                     let page_count = self.tab().doc.as_ref().map(|d| d.page_count);
-                    let calibrated = self.tab().calibration.is_calibrated();
+                    let calibrated = self
+                        .tab()
+                        .scales
+                        .as_ref()
+                        .is_some_and(|(_, pages)| pages.get(page).is_some_and(|s| !s.is_empty()));
                     let zoom_pct = self.resolved_zoom() * 100.0;
                     ui.small(match page_count {
                         Some(page_count) => format!(
@@ -7378,7 +7385,7 @@ impl PagifyApp {
     }
 
     /// Run one edit per group member as a single, all-or-nothing history entry.
-    fn run_group_command(&mut self, commands: Vec<pdf_core::command::Command>) -> Result<(), String> {
+    pub(crate) fn run_group_command(&mut self, commands: Vec<pdf_core::command::Command>) -> Result<(), String> {
         let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
         let (what, started) = (commands.first().map(|c| c.description()).unwrap_or_default(), std::time::Instant::now());
         let done = doc.session.execute(pdf_core::command::Command::Batch { commands });
@@ -15466,7 +15473,8 @@ impl PagifyApp {
                 Some(A::Underline { .. }) => "underline",
                 Some(A::StrikeOut { .. }) => "strike-out",
                 Some(A::Squiggly { .. }) => "squiggle",
-                Some(_) => return Err("that is not a highlight, underline or strike-out — the Eraser leaves it alone.".into()),
+                Some(A::Measure { .. }) => "measurement",
+                Some(_) => return Err("that is not a highlight, underline, strike-out or measurement — the Eraser leaves it alone.".into()),
                 None => return Err("no highlight there — click on one to erase it.".into()),
             }
         };

@@ -9,7 +9,7 @@ use harness::{serial, skip_without_pdfium};
 
 use pdf_core::command::{Command, CommandHistory};
 use pdf_core::document::pdfium_doc::PdfiumDocument;
-use pdf_core::document::{Annotation, Color, Document, DocumentMut, Rect};
+use pdf_core::document::{Annotation, Color, Document, DocumentMut, MeasureKind, Point, Rect};
 
 /// A factor no 32-bit float can hold.
 const FACTOR: f64 = 5.0 / 141.732_283_464_566_93;
@@ -126,4 +126,132 @@ fn nonsense_scales_are_refused_and_change_nothing() {
         assert!(history.execute(bad.clone(), &mut doc).is_err(), "{bad:?}");
     }
     assert!(scales(&doc).iter().all(Option::is_none));
+}
+
+fn highlight(doc: &mut PdfiumDocument) {
+    let rect = Rect { left: 20.0, top: 20.0, right: 90.0, bottom: 40.0 };
+    let color = Color { r: 255, g: 235, b: 0, a: 255 };
+    doc.add_annotation(0, &Annotation::Highlight { rects: vec![rect], color }).expect("highlight");
+}
+
+/// Any edit, not only a scale: it started from bytes the mark was not in.
+#[test]
+fn editing_a_signed_document_keeps_marks_not_saved_yet() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("rsa-signed.pdf");
+    let original = harness::fixture_bytes("rsa-signed.pdf");
+    let before = doc.annotations(0).expect("read").len();
+    highlight(&mut doc);
+    let area = Rect { left: 200.0, top: 200.0, right: 220.0, bottom: 220.0 };
+    doc.whiteout(0, area, Color { r: 255, g: 255, b: 255, a: 255 }).expect("whiteout");
+    assert_eq!(doc.annotations(0).expect("read").len(), before + 1, "the highlight was lost");
+    let mut bytes = Vec::new();
+    doc.save_incremental(&mut bytes).expect("save");
+    assert!(bytes.starts_with(&original), "the signed bytes moved");
+}
+
+/// Signing keeps its bytes to be written verbatim. A mark made before that
+/// save was left out of the file, and the document said it was saved.
+#[test]
+fn a_mark_made_between_signing_and_saving_is_saved() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("single-page.pdf");
+    let p12 = harness::fixture_bytes("test-signer-sm2.p12");
+    doc.sign_document(&p12, "pagify", &pdf_core::pdf::sign::Reason::default()).expect("sign");
+    let before = doc.annotations(0).expect("read").len();
+    highlight(&mut doc);
+    let mut bytes = Vec::new();
+    doc.save_incremental(&mut bytes).expect("save");
+    let file = pdf_core::pdf::File::parse(&bytes).expect("parse");
+    let checked = pdf_core::pdf::validate::check(&file, &bytes).expect("check");
+    // Good over what was signed, with something added since.
+    assert_eq!(checked.len(), 1);
+    assert!(
+        matches!(checked[0].verdict, pdf_core::pdf::validate::Verdict::Incomplete { .. }),
+        "{:?}",
+        checked[0]
+    );
+    let again = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
+    assert_eq!(again.annotations(0).expect("read").len(), before + 1, "the highlight was not saved");
+}
+
+fn measurement(kind: MeasureKind, points: &[(f32, f32)], label: &str) -> Annotation {
+    Annotation::Measure {
+        what: kind,
+        points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
+        label: label.into(),
+        color: Color { r: 220, g: 30, b: 30, a: 255 },
+        width: 1.0,
+        units_per_point: FACTOR,
+        unit: "m".into(),
+        turns: 0,
+    }
+}
+
+fn three() -> [Annotation; 3] {
+    [
+        measurement(MeasureKind::Distance, &[(50.0, 100.0), (200.0, 100.0)], "5.292 m"),
+        measurement(MeasureKind::Perimeter, &[(50.0, 150.0), (150.0, 150.0), (150.0, 200.0)], "5.292 m"),
+        measurement(MeasureKind::Area, &[(50.0, 230.0), (150.0, 230.0), (150.0, 290.0)], "3.733 m²"),
+    ]
+}
+
+/// What another program finds: the standard annotations, not stamps.
+#[test]
+fn measurements_are_saved_as_the_standard_dimension_comments() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    for signed in [false, true] {
+        let mut doc = open(if signed { "rsa-signed.pdf" } else { "single-page.pdf" });
+        let before = doc.annotations(0).expect("read").len();
+        let mut history = CommandHistory::new(20);
+        for mark in three() {
+            history.execute(Command::AddAnnotation { page_index: 0, annotation: mark }, &mut doc).expect("place");
+        }
+        let read = |doc: &PdfiumDocument| -> Vec<Annotation> {
+            doc.annotations(0).expect("read").into_iter().skip(before).map(|m| m.annotation).collect()
+        };
+        assert_eq!(read(&doc), three(), "not read back as placed (signed: {signed})");
+
+        let mut bytes = Vec::new();
+        if signed {
+            doc.save_incremental(&mut bytes).expect("save");
+            assert!(bytes.starts_with(&harness::fixture_bytes("rsa-signed.pdf")), "the signed bytes moved");
+        } else {
+            let none = |_: &str| None;
+            doc.save_full_copy_with_fixups(&mut bytes, &pdf_core::document::SaveFixups { find_face: &none })
+                .expect("save");
+        }
+        if let Ok(to) = std::env::var("PAGIFY_KEEP_MEASURED") {
+            std::fs::write(format!("{to}/measured-{signed}.pdf"), &bytes).expect("keep");
+        }
+        for wanted in ["/LineDimension", "/PolyLineDimension", "/PolygonDimension", "/ClosedArrow"] {
+            assert!(bytes.windows(wanted.len()).any(|w| w == wanted.as_bytes()), "no {wanted} (signed: {signed})");
+        }
+        let inline = b"/Annots[<<";
+        assert!(signed || !bytes.windows(inline.len()).any(|w| w == inline), "a measurement has no object of its own");
+        let again = PdfiumDocument::open_bytes(bytes, None).expect("reopen");
+        assert_eq!(read(&again), three(), "not read back after the save (signed: {signed})");
+        assert_eq!(again.measured_pages().expect("pages"), vec![0]);
+    }
+}
+
+/// Erasing one that was saved, and undoing that, gives it back whole.
+#[test]
+fn a_saved_measurement_can_be_erased_and_brought_back() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut doc = open("single-page.pdf");
+    let [mark, ..] = three();
+    doc.add_annotation(0, &mark).expect("place");
+    let mut again = saved(&mut doc);
+    let mut history = CommandHistory::new(20);
+    history.execute(Command::RemoveAnnotation { page_index: 0, index: 0 }, &mut again).expect("erase");
+    assert!(again.annotations(0).expect("read").is_empty());
+    assert!(again.measured_pages().expect("pages").is_empty());
+    history.undo(&mut again).expect("undo");
+    let back = saved(&mut again);
+    assert_eq!(back.annotations(0).expect("read")[0].annotation, mark);
 }

@@ -93,6 +93,8 @@ pub enum Effect {
     ReportScale,
     /// Arm the distance or area measure tool.
     ArmMeasure(MeasureKind),
+    /// Every measurement to a CSV file; `None` asks where.
+    ExportMeasurements(Option<std::path::PathBuf>),
     /// Say a line in the error colour.
     SayError(String),
     /// Deliver a typed pick, already flipped from kernel space to app space.
@@ -290,6 +292,7 @@ pub fn plan(verb: &Verb, env: &CommandEnv) -> Option<Vec<Effect>> {
         }
         Verb::Scale => vec![Effect::ReportScale],
         Verb::Measure(kind) => vec![Effect::ArmMeasure(*kind)],
+        Verb::ExportMeasurements(path) => vec![Effect::ExportMeasurements(path.clone())],
         // Tools: the guards and the one coordinate flip live here now, where
         // they can be tested without a window.
         Verb::Pick(at) => {

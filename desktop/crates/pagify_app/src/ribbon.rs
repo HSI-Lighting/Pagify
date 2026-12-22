@@ -423,8 +423,10 @@ impl Tab {
                 ("\u{E6D0}", "Erase", Command::Tool(ToolId::EraseMark, "erase")),
                 ("\u{E41C}", "Calibrate", Command::Tool(ToolId::Calibrate, "calibrate")),
                 ("\u{EB95}", "Distance", Command::Tool(ToolId::MeasureDistance, "measure distance")),
+                ("\u{E922}", "Perimeter", Command::Tool(ToolId::MeasurePerimeter, "measure perimeter")),
                 ("\u{EA49}", "Area", Command::Tool(ToolId::MeasureArea, "measure area")),
                 ("\u{EAF6}", "Page Scale", Command::Verb("pagescale")),
+                ("\u{F09B}", "Export Measurements", Command::Verb("measure export")),
     ];
 
     pub(crate) fn buttons(self) -> &'static [Tool] {

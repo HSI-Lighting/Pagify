@@ -724,17 +724,125 @@ mod tools_chain {
         app.submit("pick 100,0");
         let mut pending = app.tab_mut().panels.pending_scale.take().expect("nothing asked for the length");
         assert!(app.tab().tool.is_none(), "calibrate stayed in hand");
-        assert!(!app.tab().calibration.is_calibrated(), "scaled before the length was known");
+        assert!(!app.scale_at(0, None).is_calibrated(), "scaled before the length was known");
 
         for bad in ["", "zero", "0", "-3", "inf", "2,500"] {
             pending.length = bad.into();
             assert!(app.apply_scale(&pending).is_err(), "{bad:?} was taken as a length");
-            assert!(!app.tab().calibration.is_calibrated());
+            assert!(!app.scale_at(0, None).is_calibrated());
         }
         pending.length = " 2.5 ".into();
         pending.unit = "m".into();
         app.apply_scale(&pending).expect("a plain number is a length");
-        assert_eq!(app.tab().calibration.length(200.0), 5.0);
+        assert_eq!(app.scale_at(0, None).length(200.0), 5.0);
+    }
+
+    fn kept(app: &PagifyApp) -> Vec<String> {
+        let marks = app.tab().doc.as_ref().unwrap().session.annotations(0).expect("read");
+        marks
+            .into_iter()
+            .filter_map(|m| match m.annotation {
+                pdf_core::document::Annotation::Measure { label, .. } => Some(label),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With a scale, a measurement is a comment on the page; without one it is
+    /// only shown, because its figure means nothing real.
+    #[test]
+    fn a_measurement_is_kept_on_the_page_once_there_is_a_scale() {
+        let mut app = app();
+        app.submit("measure distance");
+        app.submit("pick 0,0");
+        app.submit("pick 100,0");
+        assert!(kept(&app).is_empty(), "points were kept as if they were a size");
+        assert!(app.tab().last_measure.is_some());
+        app.escape();
+
+        app.submit("calibrate 5 m");
+        app.submit("pick 0,0");
+        app.submit("pick 100,0");
+        app.submit("measure distance");
+        app.submit("pick 20,50");
+        app.submit("pick 220,50");
+        app.escape();
+        app.submit("measure perimeter");
+        app.submit("pick 20,80");
+        app.submit("pick 120,80");
+        app.submit("pick 120,130");
+        app.resolve_tool();
+        app.escape();
+        app.submit("measure area");
+        app.submit("pick 20,150");
+        app.submit("pick 120,150");
+        app.submit("pick 120,250");
+        app.submit("pick 20,250");
+        app.resolve_tool();
+        app.escape();
+        assert_eq!(kept(&app), ["10.000 m", "7.500 m", "25.000 m²"], "{:?}", errors(&app));
+
+        // A corrected scale corrects every figure, in one step either way.
+        app.submit("calibrate 10 m");
+        app.submit("pick 0,0");
+        app.submit("pick 100,0");
+        assert_eq!(kept(&app), ["20.000 m", "15.000 m", "100.000 m²"]);
+        assert!(app.cmd.history().last().unwrap().text.contains("3 measurements updated"));
+        app.submit("undo");
+        assert_eq!(kept(&app), ["10.000 m", "7.500 m", "25.000 m²"]);
+        app.refresh_scales();
+        assert_eq!(app.scale_at(0, None).length(100.0), 5.0, "the figures went back and the scale did not");
+
+        let csv = std::env::temp_dir().join(format!("pagify-measure-{}.csv", std::process::id()));
+        app.submit(&format!("measure export {}", csv.display()));
+        let written = std::fs::read_to_string(&csv).expect("no file was written");
+        let _ = std::fs::remove_file(&csv);
+        assert_eq!(
+            written,
+            "\u{feff}\"Page\",\"Type\",\"Value\",\"Unit\"\r\n\
+             \"1\",\"Distance\",\"10.000\",\"m\"\r\n\
+             \"1\",\"Perimeter\",\"7.500\",\"m\"\r\n\
+             \"1\",\"Area\",\"25.000\",\"m²\"\r\n"
+        );
+
+        // The Eraser takes one by its line, and leaves a click inside a room alone.
+        app.submit("erase");
+        app.submit("pick 40,170");
+        assert_eq!(kept(&app).len(), 3, "a click inside a room took the room");
+        app.submit("pick 20,170");
+        assert_eq!(kept(&app), ["10.000 m", "7.500 m"], "{:?}", errors(&app));
+    }
+
+    /// Kept in the file, page by page, and never carried to another file.
+    #[test]
+    fn a_scale_is_saved_with_the_pdf_and_belongs_to_it_alone() {
+        let mut app = app();
+        app.submit("calibrate");
+        app.submit("pick 0,0");
+        app.submit("pick 141.73,0");
+        let mut pending = app.tab_mut().panels.pending_scale.take().expect("nothing asked for the length");
+        pending.length = "5".into();
+        pending.this_page_only = true;
+        app.apply_scale(&pending).expect("set");
+        let exact = app.scale_at(0, None);
+        assert_eq!(exact.units_per_point(), 5.0 / 141.73);
+        assert!(!app.scale_at(1, None).is_calibrated(), "it spread to a page nobody asked for");
+
+        let saved = std::env::temp_dir().join(format!("pagify-scale-{}.pdf", std::process::id()));
+        app.submit(&format!("saveas {}", saved.display()));
+        let mut again = PagifyApp::new(Some(&saved.display().to_string()));
+        again.refresh_scales();
+        let _ = std::fs::remove_file(&saved);
+        assert_eq!(again.scale_at(0, None).units_per_point(), exact.units_per_point(), "not exact after a save");
+        assert!(!again.scale_at(1, None).is_calibrated());
+
+        app.submit("undo");
+        app.refresh_scales();
+        assert!(!app.scale_at(0, None).is_calibrated(), "undo left the scale");
+
+        let mut other = PagifyApp::new(Some(&fixture("single-page.pdf")));
+        other.refresh_scales();
+        assert!(!other.scale_at(0, None).is_calibrated(), "a scale leaked into another file");
     }
 
     /// Two clicks on one spot say so at once, instead of asking a length for nothing.
@@ -756,7 +864,7 @@ mod tools_chain {
         app.submit("pick 100,0");
         app.escape();
         assert!(app.tab().panels.pending_scale.is_none());
-        assert!(!app.tab().calibration.is_calibrated());
+        assert!(!app.scale_at(0, None).is_calibrated());
     }
 
     #[test]
