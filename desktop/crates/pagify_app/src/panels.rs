@@ -979,13 +979,14 @@ impl crate::PagifyApp {
             ui.label("Keep something new");
             let field = ui.add(
                 egui::TextEdit::multiline(&mut panel.adding)
+                    .return_key(crate::NEW_LINE)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .hint_text("Jane Smith"),
             );
             // Enter finishes it, since a snippet is usually one line — and
             // Shift-Enter is still how a second line is typed.
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let entered = crate::enter_applies(ui, &field);
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {

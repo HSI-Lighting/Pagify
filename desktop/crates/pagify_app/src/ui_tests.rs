@@ -4237,27 +4237,29 @@ fn opening_the_font_picker_takes_focus_off_the_run_editor() {
     );
 }
 
-/// **Typing in the editor and pressing Enter applies the change.**
-///
-/// **Reported from use: a change went live the moment Enter was pressed,
-/// before the Apply button anybody could see was ever touched.** A
-/// paragraph's own multiline box already had to treat Enter as "add a
-/// line" rather than "submit"; a single line used to be the odd one out.
-/// Now neither submits on Enter — only Apply does, for both, the same
-/// way `the_run_editor_apply_button_can_be_pressed` proves it for this
-/// exact scenario. Enter still does something, though — it adds the line
-/// `a_single_run_can_grow_a_second_line_in_its_own_style` proves gets
-/// written out correctly once Apply *is* pressed.
+/// Press Enter in whatever has the focus, with `modifiers` held.
+pub(crate) fn press_enter(h: &mut egui_kittest::Harness<'static, PagifyApp>, modifiers: egui::Modifiers) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+    }
+}
+
+/// **Shift+Enter types a new line in the editor, and Enter applies the change**, asked for
+/// from use. The last word and the Enter arrive in one frame, as fast typing does.
 #[test]
-fn pressing_enter_in_the_run_editor_does_not_apply_it() {
+fn enter_applies_the_run_editor_and_shift_enter_adds_a_line() {
     let mut h = harness("text-lines.pdf");
     h.state_mut().submit("edittext");
     h.run_steps(1);
     let word = a_character_on_screen(&mut h);
     click(&mut h, word);
     h.run_steps(2);
-
-    let original = h.state().tab().edit.editing_run.as_ref().cloned().expect("no run").original;
 
     // Clear what is there and type over it, through the field itself.
     h.input_mut().events.push(egui::Event::Key {
@@ -4269,36 +4271,21 @@ fn pressing_enter_in_the_run_editor_does_not_apply_it() {
     });
     h.run_steps(1);
     h.input_mut().events.push(egui::Event::Text("TYPED".into()));
-    h.run_steps(1);
-    for pressed in [true, false] {
-        h.input_mut().events.push(egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: Default::default(),
-        });
-    }
+    press_enter(&mut h, egui::Modifiers::SHIFT);
     h.run_steps(2);
-
-    assert!(
-        h.state().tab().edit.editing_run.is_some(),
-        "Enter closed the editor — it should take a click on Apply, not a keystroke"
-    );
-    // A newline, not nothing — Enter now adds a line here the same way
-    // it already did in a paragraph's own box — but still no submit.
     assert_eq!(
-        h.state().tab().edit.editing_run.as_ref().unwrap().buffer,
-        "TYPED\n",
-        "Enter should have added a line, and nothing more, still unapplied"
+        h.state().tab().edit.editing_run.as_ref().expect("Shift+Enter closed the editor").buffer,
+        "TYPED\n"
     );
+
+    h.input_mut().events.push(egui::Event::Text("BELOW".into()));
+    press_enter(&mut h, egui::Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().tab().edit.editing_run.is_none(), "Enter did not apply the change");
     let app = h.state_mut();
     app.tab_mut().doc.as_mut().unwrap().caches.text = None;
     let page = app.characters(0).map(|c| c.text()).unwrap_or_default();
-    assert!(
-        !page.contains("TYPED"),
-        "Enter changed the page before Apply was ever pressed:\n{page}\nwas: {original}"
-    );
+    assert!(page.contains("TYPED") && page.contains("BELOW"), "the words are not on the page:\n{page}");
 }
 
 /// And the Apply button beside it can be pressed, for the same reason.

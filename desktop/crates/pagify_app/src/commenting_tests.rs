@@ -1,6 +1,6 @@
 //! The Comment tab's tools, with a real mouse on a real page.
 
-use super::ui_tests::{async_harness, click, fixture, harness};
+use super::ui_tests::{async_harness, click, fixture, harness, press_enter};
 use super::*;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -78,6 +78,41 @@ fn a_note_goes_where_it_is_clicked_and_says_what_was_typed() {
     assert!(refused.contains("removemark 1"), "{refused}");
     h.state_mut().submit("removemark 1");
     assert!(on_page(&h).is_empty(), "{}", said(&h));
+}
+
+/// The same keys wherever a box takes several lines: Shift+Enter is a new line, Enter is done.
+#[test]
+fn enter_places_what_was_typed_and_shift_enter_is_a_new_line() {
+    let mut h = harness("single-page.pdf");
+    let type_two_lines = |h: &mut Harness<'static, PagifyApp>| {
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("one".into()));
+        press_enter(h, egui::Modifiers::SHIFT);
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::Text("two".into()));
+        press_enter(h, egui::Modifiers::NONE);
+        h.run_steps(2);
+    };
+    // A note, a callout, and text put on the page.
+    arm(&mut h, "note");
+    click_page(&mut h, 60.0, 80.0);
+    type_two_lines(&mut h);
+    let marks = on_page(&h);
+    let [Annotation::Note { contents, .. }] = marks.as_slice() else { panic!("{marks:?}\n{}", said(&h)) };
+    assert_eq!(contents, "one\ntwo");
+
+    h.state_mut().place_comment(pagify_shell::verbs::CommentTool::Callout, 0, &[AppPoint { x: 20.0, y: 200.0 }, AppPoint { x: 40.0, y: 150.0 }]).unwrap();
+    type_two_lines(&mut h);
+    assert!(h.state().tab().edit.new_text_box.is_none(), "Enter did not place the callout: {}", said(&h));
+    assert_eq!(commenting::says(&on_page(&h)[1]), Some("one\ntwo"));
+
+    h.state_mut().begin_text_box(0, AppPoint { x: 50.0, y: 20.0 }, AppPoint { x: 150.0, y: 60.0 }).expect("box opened");
+    type_two_lines(&mut h);
+    assert!(h.state().tab().edit.new_text_box.is_none(), "Enter did not add the text: {}", said(&h));
+    let app = h.state_mut();
+    app.tab_mut().doc.as_mut().unwrap().caches.text = None;
+    let page = app.characters(0).map(|c| c.text()).unwrap_or_default();
+    assert!(page.contains("one") && page.contains("two"), "{page}");
 }
 
 /// What a comment says is shown while the pointer rests on it, and only then.

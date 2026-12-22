@@ -5,7 +5,7 @@
 //! wrapping and right-to-left words are the same. All of them are saved as the
 //! standard comments other programs list — see `pdf_core::pdf::comment`.
 
-use crate::{AppPoint, NewTextBox, PagifyApp, TextAlign};
+use crate::{enter_applies, AppPoint, NewTextBox, PagifyApp, TextAlign, NEW_LINE};
 use pagify_shell::rich_text::{CharLook, RichText};
 use pagify_shell::verbs::CommentTool;
 use pdf_core::command::Command;
@@ -755,16 +755,14 @@ impl PagifyApp {
                 let field = if stamp {
                     egui::TextEdit::singleline(&mut pending.words)
                 } else {
-                    egui::TextEdit::multiline(&mut pending.words).desired_rows(3)
+                    egui::TextEdit::multiline(&mut pending.words).desired_rows(3).return_key(NEW_LINE)
                 };
                 let field = ui.add(field.desired_width(f32::INFINITY).hint_text(hint));
                 // Once: the command box holds the keyboard until now.
                 if !std::mem::replace(&mut pending.focused, true) {
                     field.request_focus();
                 }
-                // Enter is a new line in the longer ones.
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && (stamp || i.modifiers.command));
-                add |= enter && (field.lost_focus() || field.has_focus());
+                add |= enter_applies(ui, &field);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     add |= ui.button(if editing { "Change" } else if stamp { "Place" } else { "Add" }).clicked();

@@ -2144,6 +2144,22 @@ impl From<TextAlign> for pagify_shell::text_layout::RowAlign {
     }
 }
 
+/// The key that types a new line wherever a box takes several, since Enter alone applies.
+const NEW_LINE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+
+/// Whether Enter was pressed in this box: the same as its Apply (or Add) button. With Shift
+/// it is a new line, and a key held down is not a second press. A one-line box gives the
+/// focus up on Enter, so that counts as being in it.
+fn enter_applies(ui: &egui::Ui, field: &egui::Response) -> bool {
+    (field.has_focus() || field.lost_focus())
+        && ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                    if !modifiers.shift)
+            })
+        })
+}
+
 /// The new text box's margin, in screen points, between its edge and its words.
 const BOX_MARGIN_PX: i8 = 2;
 
@@ -16999,6 +17015,7 @@ impl PagifyApp {
             ui.ctx().input(|i| i.time),
         );
         let mut settle = None;
+        let apply;
         // Read once, before the borrow below — app-wide font state, not any
         // one paragraph's own.
         let em_ratio = self.faces_state.editor_face_metrics.map(|m| (m.ascent - m.descent) as f32 / 1000.0);
@@ -17439,9 +17456,8 @@ impl PagifyApp {
             style.visuals.selection.bg_fill = theme::violet().gamma_multiply(0.35);
             // Always multiline: a single run can grow a second line of its
             // own exactly the way a paragraph already could (see
-            // `apply_one_edit`), so Enter has to add a line here too
-            // rather than submit — a singleline field could never do that.
-            let editor = egui::TextEdit::multiline(&mut edit.buffer).layouter(&mut layouter);
+            // `apply_one_edit`). Shift+Enter types it; Enter applies.
+            let editor = egui::TextEdit::multiline(&mut edit.buffer).return_key(NEW_LINE).layouter(&mut layouter);
             // Its text starts where the box does, so the rows sit where they were put.
             let editor = if in_place_now { editor.margin(egui::Margin::ZERO) } else { editor };
             // `.frame(Frame::NONE)`, not just a background colour and zero
@@ -17454,6 +17470,7 @@ impl PagifyApp {
             // meant to avoid; a blank frame leaves only what is drawn
             // explicitly.
             let response = ui.put(rect, editor.id(id).frame(egui::Frame::NONE));
+            apply = enter_applies(ui, &response);
             edit.shown = drawn_rows.borrow_mut().take().map(|galley| (galley, rect.min));
             edit.row_widths_pt = row_inks.borrow().iter().map(|(_, width)| width / view.scale.max(0.01)).collect();
             // Remembered each frame the page-without-the-words is under the typed words, so
@@ -17571,18 +17588,14 @@ impl PagifyApp {
         // No hairline, no grip: matches the look of the page around it
         // rather than marking itself off as a widget.
 
-        // **Enter never submits here — only Apply does**, for a single line
-        // exactly the same as it already does for a paragraph. A paragraph's
-        // own multiline box already had to treat Enter as "add a line", not
-        // "submit", since a paragraph legitimately grows a line; a single
-        // line used to be the odd one out, submitting immediately, which
-        // read as a change going live before anyone pressed the button that
-        // says "apply this" — reported from use. Escape still leaves
-        // whatever was typed here alone.
         if settle.is_some() {
             if let Some(run) = self.tab_mut().edit.editing_run.as_mut() {
                 run.look = settle;
             }
+        }
+        // Last, so what was typed in this same frame is in the words that are applied.
+        if apply {
+            self.apply_editing_page();
         }
     }
 
@@ -17777,11 +17790,13 @@ fn wrap_typed_last_line(
         let response = ui.put(
             rect,
             egui::TextEdit::multiline(&mut new_text.buffer)
+                .return_key(NEW_LINE)
                 .id(id)
                 .background_color(paper)
                 .margin(egui::Margin::same(BOX_MARGIN_PX))
                 .layouter(&mut layouter),
         );
+        let apply = enter_applies(ui, &response);
         new_text.wrap_px = wrap.get();
         // The looks follow the typing: what was typed takes the look before it.
         if new_text.buffer != new_text.rich.text() {
@@ -17853,6 +17868,9 @@ fn wrap_typed_last_line(
                 egui::Stroke::new(1.5, theme::violet_bright()),
                 egui::StrokeKind::Outside,
             );
+        }
+        if apply {
+            self.apply_new_text_box(ui);
         }
     }
 
