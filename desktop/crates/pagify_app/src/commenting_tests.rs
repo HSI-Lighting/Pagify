@@ -478,3 +478,31 @@ fn write_a_sample() {
         .expect("kept");
     println!("{}", said(&h));
 }
+
+/// Two corners, a title, and the next box: with the pointer, as it is used.
+#[test]
+fn an_article_box_drawn_on_the_page_asks_for_its_title_and_is_added() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = crate::ui_tests::harness("text-lines.pdf");
+    let boxes = |h: &egui_kittest::Harness<'_, PagifyApp>| {
+        let marks = h.state().tab().doc.as_ref().unwrap().session.annotations(0).unwrap();
+        marks.iter().filter(|m| matches!(m.annotation, Annotation::Comment { what: CommentKind::Article, .. })).count()
+    };
+    h.state_mut().submit("articlebox");
+    for done in 1..=2 {
+        let window = h.state().tab().view_state.viewport_rect.expect("drawn");
+        for corner in [window.center() - egui::vec2(60.0, 40.0), window.center() + egui::vec2(60.0, 40.0)] {
+            h.event(egui::Event::PointerMoved(corner));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                h.run_steps(2);
+            }
+        }
+        h.run_steps(3);
+        assert!(h.state().tab().panels.pending_comment.is_some(), "box {done}: the title was not asked for");
+        h.get_by_label("Add").click();
+        h.run_steps(4);
+        assert_eq!(boxes(&h), done);
+        assert!(matches!(h.state().tab().tool.as_ref().map(|t| &t.kind), Some(Tool::ArticleBox)), "not ready for the next box");
+    }
+}

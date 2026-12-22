@@ -363,7 +363,7 @@ impl Tool {
     /// one that let go after a single line would mean a trip to the ribbon
     /// between every line, and a box would become four trips.
     /// `Fill`/`Redact`/`Whiteout`/`SignRectangle`/`SignLine`/`Lock`/
-    /// `ArticleBox` all follow this: a run of stamps, redactions or form
+    /// all follow this: a run of stamps, redactions or form
     /// marks should not mean a trip to the ribbon between each one.
     ///
     /// The exceptions — `Signature`, `PlaceImage`, `PlaceText`, `Calibrate`
@@ -389,7 +389,9 @@ impl Tool {
                 | Tool::PlaceImage { .. }
                 | Tool::PlaceText
                 | Tool::Calibrate(_)
-                // These hand over to a box or a window to type in.
+                // These hand over to a box or a window to type in. Arming a tool
+                // shuts that window, so `kept_tool` brings back the ones that stay.
+                | Tool::ArticleBox
                 | Tool::Comment(CommentTool::Textbox | CommentTool::Callout | CommentTool::Note | CommentTool::Insert)
         )
     }

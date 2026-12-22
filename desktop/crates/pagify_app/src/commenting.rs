@@ -803,6 +803,7 @@ impl PagifyApp {
             });
         cancel |= !open || ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if cancel {
+            self.tab_mut().panels.kept_tool = None;
             return self.say_info(if editing { "the comment was left as it was." } else { "nothing was added." });
         }
         if add {

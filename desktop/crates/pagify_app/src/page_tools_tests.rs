@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 use crate::ui_tests::{drag, fixture, harness};
 use egui_kittest::kittest::Queryable as _;
 use pagify_shell::Session;
@@ -76,9 +77,9 @@ fn replace_puts_any_number_of_pages_where_the_old_ones_were_in_one_undo() {
     let mut app = PagifyApp::new(Some(&fixture("pages-ladder.pdf")));
     let before = sizes(&app);
     app.open_page_tool(PageTool::Replace);
-    app.replace_with_file(Path::new(&fixture("quadrants.pdf")));
+    app.take_files(&[PathBuf::from(fixture("quadrants.pdf"))]);
     let mut ask = app.tab().panels.page_ask.clone().expect("window");
-    let theirs = ask.source.clone().expect("the file was not taken").1;
+    let theirs = ask.sources.first().expect("the file was not taken").1;
     ask.pages = "1-2".into();
     ask.source_pages = "1".into();
     assert!(theirs >= 1);
@@ -299,7 +300,7 @@ fn insert_puts_blank_pages_or_another_files_where_it_was_told() {
     insert.blank = false;
     assert!(app.run_page_tool(&insert).unwrap_err().contains("Choose the file"));
     app.tab_mut().panels.page_ask = Some(insert);
-    app.replace_with_file(Path::new(&fixture("text-lines.pdf")));
+    app.take_files(&[PathBuf::from(fixture("text-lines.pdf"))]);
     let insert = app.tab().panels.page_ask.clone().unwrap();
     assert_eq!(app.run_page_tool(&PageAsk { source_pages: "1".into(), after: false, ..insert }), Ok(None));
     assert_eq!(sizes(&app)[1..], before[..]);
@@ -362,4 +363,25 @@ fn signing_asks_for_a_certificate_and_a_wrong_password_can_be_typed_again() {
     app.answer_passcode("pagify");
     assert!(app.tab().secure_state.awaiting_password.is_none(), "{:?}", app.tab().secure_state.password_problem);
     assert_eq!(app.tab().doc.as_ref().unwrap().session.signature_count(), 1);
+}
+
+#[test]
+fn insert_takes_several_files_in_order_and_one_undo_takes_them_out() {
+    let mut app = PagifyApp::new(Some(&fixture("pages-ladder.pdf")));
+    let before = sizes(&app);
+    app.submit("insertpage");
+    let ask = app.tab_mut().panels.page_ask.as_mut().unwrap();
+    (ask.blank, ask.other, ask.after) = (false, 1, true);
+    let files = ["text-lines.pdf", "no-such-file.pdf", "two-column.pdf", "pages-ladder.pdf"].map(|f| PathBuf::from(fixture(f)));
+    app.take_files(&files[..3]);
+    app.take_files(&files[3..]);
+    let ask = app.tab().panels.page_ask.clone().unwrap();
+    assert_eq!(ask.sources.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [files[0].clone(), files[2].clone(), files[3].clone()]);
+    let theirs: Vec<_> = [0, 2, 3].iter().flat_map(|i| sizes(&PagifyApp::new(files[*i].to_str()))).collect();
+    assert_eq!(app.run_page_tool(&ask), Ok(None));
+    let mut want = before.clone();
+    want.splice(1..1, theirs);
+    assert_eq!(sizes(&app), want);
+    app.submit("undo");
+    assert_eq!(sizes(&app), before);
 }

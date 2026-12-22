@@ -15334,19 +15334,20 @@ impl PagifyApp {
             }
         };
 
-        if let Err(e) = self.import_these(source, &pages, at) {
+        if let Err(e) = self.import_these(&[(source.to_path_buf(), pages)], at) {
             self.say_error(format!("import: {e}"));
         }
     }
 
-    /// `pages` of `source` in front of page `at`.
-    pub(crate) fn import_these(&mut self, source: &std::path::Path, pages: &[usize], at: usize) -> Result<(), String> {
+    /// These pages of each file, in order, in front of page `at`.
+    pub(crate) fn import_these(&mut self, files: &[(PathBuf, Vec<usize>)], at: usize) -> Result<(), String> {
         let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
         if let Some(why) = self.drawn_on(&(at..doc.page_count).collect::<Vec<_>>()) {
             return Err(why);
         }
-        let total = doc.session.import_from(source, pages, at).map_err(|e| e.to_string())?;
-        self.after_page_change(format!("imported {} page(s); {total} in all.", pages.len()));
+        let total = doc.session.import_all(files, at).map_err(|e| e.to_string())?;
+        let pages: usize = files.iter().map(|(_, pages)| pages.len()).sum();
+        self.after_page_change(format!("imported {pages} page(s); {total} in all."));
         Ok(())
     }
 

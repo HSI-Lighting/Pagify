@@ -152,7 +152,12 @@ impl crate::PagifyApp {
         let page = armed.page;
         let repeats = armed.kind.repeats();
         let kind_for_rearm = armed.kind.clone();
-        if !repeats && self.prefs_state.keep_tool && matches!(armed.kind, Tool::Comment(_)) {
+        let stays = match armed.kind {
+            Tool::ArticleBox => true,
+            Tool::Comment(_) => !repeats && self.prefs_state.keep_tool,
+            _ => false,
+        };
+        if stays {
             self.tab_mut().panels.kept_tool = Some(armed.kind.clone());
         }
         if matches!(armed.kind, Tool::Measure(_) | Tool::Calibrate(_)) {

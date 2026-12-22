@@ -53,6 +53,16 @@ impl Session {
         self.execute(Self::import_command(source, pages, at)?).map(|state| state.page_count)
     }
 
+    /// Bring pages in from several files, one after the other, as one step to undo.
+    pub fn import_all(&self, files: &[(std::path::PathBuf, Vec<usize>)], mut at: usize) -> Result<usize> {
+        let mut commands = Vec::new();
+        for (source, pages) in files {
+            commands.push(Self::import_command(source, pages, at)?);
+            at += pages.len();
+        }
+        self.execute(pdf_core::command::Command::Batch { commands }).map(|state| state.page_count)
+    }
+
     /// Put `with` of another file where `pages` are, which need not be as many.
     /// They go in where the first of `pages` was; one undo puts it all back.
     pub fn replace_from(&self, pages: &[usize], source: &Path, with: &[usize]) -> Result<usize> {

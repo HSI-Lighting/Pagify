@@ -1,7 +1,7 @@
 //! The one window the page tools ask in: Insert, Delete, Move, Swap, Crop, Resize,
 //! Replace, Split and the exports. Which pages, what that tool needs, and the button that does it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pagify_shell::page_space::AppPoint;
 use pagify_shell::organize::parse_range;
@@ -29,8 +29,9 @@ pub(crate) struct PageAsk {
     /// Crop: off the left, top, right and bottom, in millimetres.
     pub margins_mm: [f32; 4],
     pub paper: BlankPaper,
-    /// Replace: the other file and how many pages it has.
-    pub source: Option<(PathBuf, usize)>,
+    /// Replace and Insert: the other file and how many pages it has. Insert
+    /// takes several, in this order.
+    pub sources: Vec<(PathBuf, usize)>,
     pub source_pages: String,
     pub split_by: SplitBy,
     pub every: usize,
@@ -56,7 +57,7 @@ impl PageAsk {
             problem: None,
             margins_mm: [0.0; 4],
             paper: BlankPaper::default(),
-            source: None,
+            sources: Vec::new(),
             source_pages: "all".into(),
             split_by: SplitBy::Every,
             every: 1,
@@ -145,17 +146,42 @@ fn place_row(ui: &mut egui::Ui, ask: &mut PageAsk, count: usize) {
     });
 }
 
-/// The other file, and which of its pages. `true` when it is to be chosen.
+/// The other file or files, and which pages of a single one. `true` when more are to be chosen.
 fn source_rows(ui: &mut egui::Ui, ask: &mut PageAsk) -> bool {
     let choose = ui
-        .horizontal(|ui| {
-            let choose = ui.button("Choose file\u{2026}").clicked();
-            if let Some((path, theirs)) = &ask.source {
-                ui.label(format!("{} ({theirs} pages)", path.file_name().unwrap_or_default().to_string_lossy()));
-            }
-            choose
+        .button(match (ask.tool, ask.sources.is_empty()) {
+            (PageTool::Insert, true) => "Choose files\u{2026}",
+            (PageTool::Insert, false) => "Add files\u{2026}",
+            _ => "Choose file\u{2026}",
         })
-        .inner;
+        .clicked();
+    let many = ask.sources.len() > 1;
+    let (mut up, mut out) = (None, None);
+    egui::ScrollArea::vertical().id_salt("page-tool-files").max_height(180.0).show(ui, |ui| {
+        for (i, (path, theirs)) in ask.sources.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if many && ui.add_enabled(i > 0, egui::Button::new("Up").small()).clicked() {
+                    up = Some(i);
+                }
+                if many && ui.small_button("Remove").clicked() {
+                    out = Some(i);
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                ui.add(egui::Label::new(format!("{name} ({theirs} pages)")).truncate());
+            });
+        }
+    });
+    if let Some(i) = up {
+        ask.sources.swap(i, i - 1);
+    }
+    if let Some(i) = out {
+        ask.sources.remove(i);
+    }
+    if many {
+        let total: usize = ask.sources.iter().map(|(_, pages)| pages).sum();
+        ui.weak(format!("All {total} pages go in, in this order."));
+        return choose;
+    }
     ui.horizontal(|ui| {
         let label = ui.label("Its pages:");
         ui.add(egui::TextEdit::singleline(&mut ask.source_pages).desired_width(150.0)).labelled_by(label.id);
@@ -268,13 +294,24 @@ impl PagifyApp {
         Ok("crop: check the margins and the pages, then Crop.".into())
     }
 
-    /// The file whose pages go in, once it is known to be one.
-    pub(crate) fn replace_with_file(&mut self, path: &Path) {
-        let count = pagify_shell::Session::open(path).and_then(|s| s.page_count());
+    /// The files whose pages go in, once they are known to be PDFs. Insert adds
+    /// them to those it has; Replace takes one.
+    pub(crate) fn take_files(&mut self, paths: &[PathBuf]) {
         let Some(ask) = &mut self.tab_mut().panels.page_ask else { return };
-        match count {
-            Ok(count) => (ask.source, ask.problem) = (Some((path.to_path_buf(), count)), None),
-            Err(e) => ask.problem = Some(format!("That file could not be opened: {e}")),
+        ask.problem = None;
+        for path in paths {
+            match pagify_shell::Session::open(path).and_then(|s| s.page_count()) {
+                Ok(count) => {
+                    if ask.tool != PageTool::Insert {
+                        ask.sources.clear();
+                    }
+                    ask.sources.push((path.clone(), count));
+                }
+                Err(e) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    ask.problem = Some(format!("{name} could not be opened: {e}"));
+                }
+            }
         }
     }
 
@@ -296,9 +333,15 @@ impl PagifyApp {
                 if ask.blank {
                     return self.insert_blanks(at, ask.paper.size_pt(), ask.how_many).map(|()| None);
                 }
-                let (source, theirs) = ask.source.as_ref().ok_or("Choose the file the new pages come from.")?;
-                let pages = parse_range(&ask.source_pages, *theirs).map_err(|e| format!("In the other file: {e}"))?;
-                return self.import_these(source, &pages, at).map(|()| None);
+                let files: Vec<(PathBuf, Vec<usize>)> = match ask.sources.as_slice() {
+                    [] => return Err("Choose the files the new pages come from.".into()),
+                    [(source, theirs)] => {
+                        let pages = parse_range(&ask.source_pages, *theirs).map_err(|e| format!("In the other file: {e}"))?;
+                        vec![(source.clone(), pages)]
+                    }
+                    many => many.iter().map(|(source, theirs)| (source.clone(), (0..*theirs).collect())).collect(),
+                };
+                return self.import_these(&files, at).map(|()| None);
             }
             _ => {}
         }
@@ -326,7 +369,7 @@ impl PagifyApp {
                 self.resize_pages(&ask.pages, w, h);
             }
             PageTool::Replace => {
-                let (source, theirs) = ask.source.as_ref().ok_or("Choose the file the new pages come from.")?;
+                let (source, theirs) = ask.sources.first().ok_or("Choose the file the new pages come from.")?;
                 let with = parse_range(&ask.source_pages, *theirs).map_err(|e| format!("In the other file: {e}"))?;
                 // Drawn shapes are kept by page number: those on a page that goes, or
                 // on one that gets another number, would land on the wrong page.
@@ -428,7 +471,7 @@ impl PagifyApp {
                 PageTool::Insert => {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut ask.blank, true, "Blank pages");
-                        ui.selectable_value(&mut ask.blank, false, "From another PDF");
+                        ui.selectable_value(&mut ask.blank, false, "From other PDFs");
                     });
                     ui.add_space(6.0);
                     if ask.blank {
@@ -504,9 +547,9 @@ impl PagifyApp {
         }
         self.tab_mut().panels.page_ask = Some(ask.clone());
         if choose {
-            if let Some(path) = rfd::FileDialog::new().set_title("The PDF the pages come from").add_filter("PDF", &["pdf"]).pick_file() {
-                self.replace_with_file(&path);
-            }
+            let dialog = rfd::FileDialog::new().set_title("The PDF the pages come from").add_filter("PDF", &["pdf"]);
+            let paths = if ask.tool == PageTool::Insert { dialog.pick_files() } else { dialog.pick_file().map(|path| vec![path]) };
+            self.take_files(&paths.unwrap_or_default());
         }
         if go {
             let done = self.run_page_tool(&ask).and_then(|export| match export {
