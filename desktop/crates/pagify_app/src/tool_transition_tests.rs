@@ -235,6 +235,7 @@ fn every_kind() -> Vec<Tool> {
             repeating: false,
         }),
         Tool::Lock,
+        Tool::CropArea,
         Tool::ArticleBox,
         Tool::PickText,
         Tool::Markup(pagify_shell::verbs::Markup::Highlight),

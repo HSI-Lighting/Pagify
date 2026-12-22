@@ -53,6 +53,8 @@ mod print_window;
 #[cfg(target_os = "windows")]
 mod print_windows;
 mod blank_paper;
+mod page_export;
+mod page_tools;
 mod quick_tools;
 mod suggest;
 mod ribbon;
@@ -592,6 +594,8 @@ struct PanelsState {
     pending_link: Option<PendingLink>,
     /// The Extract dialog, while it is open on this tab.
     extract_ask: Option<ExtractAsk>,
+    page_ask: Option<page_tools::PageAsk>,
+    exporting: Option<page_export::Exporting>,
     /// The Print window, while it is open on this tab.
     #[cfg(target_os = "windows")]
     print_ask: Option<print_window::PrintAsk>,
@@ -1058,7 +1062,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_article_box: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -3541,6 +3545,8 @@ impl PagifyApp {
         self.draw_bookmark_panel(&ctx);
         self.draw_link_prompt(&ctx);
         self.draw_extract_dialog(&ctx);
+        self.draw_page_tool(&ctx);
+        self.draw_exporting(&ctx);
         #[cfg(target_os = "windows")]
         self.draw_print_window(&ctx);
         self.draw_article_box_prompt(&ctx);
@@ -12683,29 +12689,21 @@ impl PagifyApp {
             }
         };
 
-        let mut done = 0usize;
-        for page in &pages {
-            if doc
-                .session
-                .execute(pdf_core::command::Command::SetPageSize {
-                    index: *page,
-                    width_pt,
-                    height_pt,
-                })
-                .is_ok()
-            {
-                done += 1;
-            }
+        if let Some(why) = self.fixed_on(&pages) {
+            self.say_error(format!("resize: {why}"));
+            return;
         }
-
-        if done == 0 {
-            self.say_error("nothing was resized.");
+        let Some(doc) = &self.tab().doc else { return };
+        let done = pages.len();
+        if let Err(e) = doc.session.execute(pdf_core::command::Command::ResizePages { pages, width_pt, height_pt }) {
+            self.say_error(format!("resize: {e}"));
             return;
         }
         self.after_page_change(format!(
-            "{done} page{} resized to {width_pt:.0}×{height_pt:.0}pt. The content was scaled to \
-             fit and centred.",
-            if done == 1 { "" } else { "s" }
+            "{done} page{} resized to {:.0} × {:.0} mm. The content was scaled to fit and centred.",
+            if done == 1 { "" } else { "s" },
+            width_pt * 25.4 / 72.0,
+            height_pt * 25.4 / 72.0
         ));
     }
 
@@ -12719,7 +12717,8 @@ impl PagifyApp {
     /// Each page is trimmed from **its own** current crop, so cropping twice
     /// trims twice — and a document of mixed page sizes keeps its proportions
     /// rather than being forced to one rectangle.
-    fn crop_pages(&mut self, spec: &str, margin: f32) {
+    /// `inset` is left, top, right and bottom, in points.
+    fn crop_pages(&mut self, spec: &str, inset: [f32; 4]) {
         let Some(doc) = &self.tab_mut().doc else {
             self.say_error("nothing open.");
             return;
@@ -12731,35 +12730,39 @@ impl PagifyApp {
                 return;
             }
         };
+        if let Some(why) = self.fixed_on(&pages) {
+            self.say_error(format!("crop: {why}"));
+            return;
+        }
+        let Some(doc) = &self.tab().doc else { return };
 
-        let mut done = 0usize;
-        let mut refused = 0usize;
-        for page in &pages {
-            let Ok(now) = doc.session.page_crop(*page) else { continue };
+        // One command for all of them, so one undo puts them all back.
+        let mut commands = Vec::new();
+        for &index in &pages {
+            let Ok(now) = doc.session.page_crop(index) else { continue };
             let crop = pdf_core::document::Rect {
-                left: now.left.min(now.right) + margin,
-                top: now.top.min(now.bottom) + margin,
-                right: now.left.max(now.right) - margin,
-                bottom: now.top.max(now.bottom) - margin,
+                left: now.left.min(now.right) + inset[0],
+                top: now.top.min(now.bottom) + inset[1],
+                right: now.left.max(now.right) - inset[2],
+                bottom: now.top.max(now.bottom) - inset[3],
             };
-            match doc
-                .session
-                .execute(pdf_core::command::Command::SetPageCrop { index: *page, crop })
-            {
-                Ok(_) => done += 1,
-                // A page too small to take the inset is left alone rather than
-                // collapsed to nothing.
-                Err(_) => refused += 1,
+            // A page too small to take the inset is left alone rather than
+            // collapsed to nothing.
+            if crop.right - crop.left >= 1.0 && crop.bottom - crop.top >= 1.0 {
+                commands.push(pdf_core::command::Command::SetPageCrop { index, crop });
             }
         }
-
+        let (done, refused) = (commands.len(), pages.len() - commands.len());
         if done == 0 {
             self.say_error("nothing was cropped — is the inset larger than the page?");
             return;
         }
+        if let Err(e) = doc.session.execute(pdf_core::command::Command::Batch { commands }) {
+            self.say_error(format!("crop: {e}"));
+            return;
+        }
         self.after_page_change(format!(
-            "{done} page{} cropped by {margin:.0}pt{}. What is outside is still in the file — \
-             `undo` puts it back.",
+            "{done} page{} cropped{}. What is outside is still in the file — `undo` puts it back.",
             if done == 1 { "" } else { "s" },
             if refused > 0 { format!(", {refused} too small to trim") } else { String::new() }
         ));

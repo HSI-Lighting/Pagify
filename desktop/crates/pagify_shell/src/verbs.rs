@@ -163,6 +163,8 @@ pub enum Verb {
     BlankDocDialog((f32, f32)),
     /// Bare `blankdoc`: ask what paper.
     BlankDocWindow,
+    /// `croppages`, `split`, `toimage`...: ask what that tool needs in its window.
+    PageToolWindow(PageTool),
     Page(PageTarget),
     Zoom(ZoomTarget),
     /// Rotate the *page*, in degrees clockwise. Quarter turns only — PDF stores
@@ -607,6 +609,21 @@ impl Markup {
     }
 }
 
+/// The tools that work on whole pages and ask for what they need in one window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTool {
+    Crop,
+    Resize,
+    Replace,
+    Split,
+    /// Every picture in the pages, each as a file of its own.
+    ExportImages,
+    /// Each page as a picture.
+    ToImage,
+    ToHtml,
+    ToText,
+}
+
 /// A paper size by name, or `WxH` in points.
 ///
 /// The names are portrait; a landscape sheet is the numbers the other way
@@ -823,7 +840,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("editxfa", "the forms phase", "the Edit Static XFA Form tool"),
     ("email", "the sharing phase", "the Email tool"),
     ("emailattach", "the sharing phase", "the Attach to Email tool"),
-    ("exportimages", "the conversion phase", "the Export All Images tool"),
     ("fieldbarcode", "the forms phase", "the Barcode tool"),
     ("fieldbutton", "the forms phase", "the Push Button tool"),
     ("fieldcheckbox", "the forms phase", "the Check Box tool"),
@@ -860,7 +876,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("readingoptions", "the accessibility phase", "the Reading Options tool"),
     ("readingorder", "the accessibility phase", "the Reading Order tool"),
     ("rearrange", "the page phase", "the Rearrange tool"),
-    ("replacepage", "the page phase", "the Replace tool"),
     ("reportissue", "the documentation phase", "the Report an Issue tool"),
     ("requestsignature", "the signing phase", "the Request Signature tool"),
     ("resetform", "the forms phase", "the Reset Form tool"),
@@ -873,14 +888,10 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("shortcuts", "the documentation phase", "the Keyboard Shortcuts tool"),
     ("signbranding", "the signing phase", "the Add E-Sign Branding tool"),
     ("snapshot", "the capture phase", "the Snapshot tool"),
-    ("split", "the page phase", "the Split tool"),
     ("tagspanel", "the accessibility phase", "the Tags Panel tool"),
-    ("tohtml", "the conversion phase", "the To HTML tool"),
-    ("toimage", "the conversion phase", "the To Image tool"),
     ("tooffice", "the conversion phase", "the To MS Office tool"),
     ("toolsettings", "the forms phase", "the Tool Settings tool"),
     ("tooltip", "the forms phase", "the Add Tooltip tool"),
-    ("toother", "the conversion phase", "the To Other tool"),
     ("trackreviews", "the sharing phase", "the Track Reviews tool"),
     ("transitions", "the viewing phase", "the Page Transitions tool"),
     ("viewcontinuous", "the viewing phase", "the Continuous tool"),
@@ -1030,7 +1041,7 @@ pub fn claimed_tokens() -> Vec<&'static str> {
         // would take away erase, block insert, the scale tool, match-properties
         // and distance from anyone who also uses SIMLUX. The guard test in
         // tests/command_box.rs is what caught every one of them.
-        "extract", "import", "deletepage", "delpage", "insertpage", "movepage",
+        "extract", "replacepage", "split", "exportimages", "toimage", "tohtml", "toother", "import", "deletepage", "delpage", "insertpage", "movepage",
         "highlight", "hl", "note", "areahighlight", "textbox", "callout", "inserttext", "replacetext", "pencil", "stamp", "customstamp", "tickmark", "calibrate", "cal", "pagescale", "measure",
         "find", "findnext", "fn", "findprev", "fp", "replace", "spelling", "bookmark",
         "articlebox", "weblinks", "jointext", "reflow",
@@ -1323,6 +1334,14 @@ fn parse_document_edits(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "viewsingle" => Ok(Verb::SetLayout(crate::reader::Layout::Single)),
         "viewfacing" => Ok(Verb::SetLayout(crate::reader::Layout::Facing)),
         "viewcover" => Ok(Verb::SetLayout(crate::reader::Layout::FacingWithCover)),
+        "croppages" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Crop)),
+        "resizepages" if rest.is_empty() => Ok(Verb::PageToolWindow(PageTool::Resize)),
+        "replacepage" => Ok(Verb::PageToolWindow(PageTool::Replace)),
+        "split" => Ok(Verb::PageToolWindow(PageTool::Split)),
+        "exportimages" => Ok(Verb::PageToolWindow(PageTool::ExportImages)),
+        "toimage" => Ok(Verb::PageToolWindow(PageTool::ToImage)),
+        "tohtml" => Ok(Verb::PageToolWindow(PageTool::ToHtml)),
+        "toother" => Ok(Verb::PageToolWindow(PageTool::ToText)),
         "resizepages" => {
             let pages = rest.first().copied().unwrap_or("all").to_string();
             match rest.get(1).and_then(|n| paper_size(n)) {

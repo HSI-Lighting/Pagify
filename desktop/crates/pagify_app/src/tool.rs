@@ -135,6 +135,8 @@ pub(crate) enum Tool {
     Modify(tools::Pick),
     /// Two corners of an area to hide, sealed under a passcode.
     Lock,
+    /// Two corners of what a crop keeps.
+    CropArea,
     /// Two corners of a labelled region — see [`PendingArticleBox`] for the
     /// title, asked for once the area is drawn.
     ArticleBox,
@@ -177,6 +179,7 @@ impl Tool {
             | Tool::SignRectangle
             | Tool::SignLine
             | Tool::Lock
+            | Tool::CropArea
             | Tool::ArticleBox => 2,
             Tool::Draw(DrawKind::Line | DrawKind::Circle | DrawKind::Rectangle | DrawKind::Arrow | DrawKind::Pencil) => 2,
             Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_)) => 1,
@@ -325,6 +328,10 @@ impl Tool {
                 0 => "lock: first corner of the area to hide".into(),
                 _ => "lock: opposite corner".into(),
             },
+            Tool::CropArea => match points_done {
+                0 => "crop: first corner of what to keep".into(),
+                _ => "crop: opposite corner".into(),
+            },
             Tool::ArticleBox => match points_done {
                 0 => "article box: first corner".into(),
                 _ => "article box: opposite corner".into(),
@@ -434,6 +441,8 @@ impl Tool {
             Tool::Measure(MeasureKind::Area) => Some(ToolId::MeasureArea),
             Tool::Modify(_) => None,
             Tool::Lock => Some(ToolId::Lock),
+            // Its button opens the window this hands back to.
+            Tool::CropArea => None,
             Tool::ArticleBox => Some(ToolId::ArticleBox),
             Tool::PickText => Some(ToolId::EditText),
             Tool::Markup(kind) => Some(match kind {
@@ -674,6 +683,10 @@ impl Tool {
                 },
                 _ => Err("lock: two corners are needed.".into()),
             },
+            Tool::CropArea => match (points.first(), points.get(1)) {
+                (Some(a), Some(b)) => app.crop_area_drawn(page, *a, *b),
+                _ => Err("crop: two corners are needed.".into()),
+            },
             Tool::ArticleBox => match (points.first(), points.get(1)) {
                 (Some(a), Some(b)) => match area_between(*a, *b) {
                     Some(rect) => {
@@ -899,6 +912,7 @@ impl Tool {
             | Tool::Draw(DrawKind::Rectangle)
             | Tool::Lock
             | Tool::Comment(CommentTool::Textbox | CommentTool::AreaHighlight)
+            | Tool::CropArea
             | Tool::ArticleBox => {
                 if let Some(first) = points.first().copied() {
                     ui.painter().rect_stroke(

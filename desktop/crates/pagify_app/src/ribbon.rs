@@ -207,8 +207,8 @@ impl Tab {
                 ("\u{E8D4}", "Swap", Command::Verb("swappages ")),
                 ("\u{EAF4}", "Interleaving", Command::Verb("interleave")),
                 ("\u{E418}", "Rotate Pages", Command::Verb("rotatepages")),
-                ("\u{E3BE}", "Crop Pages", Command::Verb("croppages all ")),
-                ("\u{E85B}", "Resize Pages", Command::Verb("resizepages all ")),
+                ("\u{E3BE}", "Crop Pages", Command::Verb("croppages")),
+                ("\u{E85B}", "Resize Pages", Command::Verb("resizepages")),
                 ("\u{E53C}", "Flatten", Command::Verb("flatten")),
                 ("\u{E41C}", "Page Marks", Command::Verb("pagemarks")),
     ];

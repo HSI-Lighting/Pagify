@@ -785,14 +785,6 @@ mod tests {
             Ok((String::new(), crate::document::TextStyle::default()))
         }
 
-        fn transform_page(&mut self, _index: usize, _matrix: [f32; 6]) -> Result<()> {
-            Ok(())
-        }
-
-        fn set_page_media(&mut self, _index: usize, _w: f32, _h: f32) -> Result<()> {
-            Ok(())
-        }
-
         fn set_page_crop(
             &mut self,
             _index: usize,

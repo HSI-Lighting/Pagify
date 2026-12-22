@@ -1153,6 +1153,56 @@ impl Document for PdfiumDocument {
         Ok(meta)
     }
 
+    fn pictures_on(&self, page_index: usize, smallest: u32) -> Result<Vec<crate::document::Picture>> {
+        self.validate_page_index(page_index)?;
+        let page_number = i32::try_from(page_index).map_err(|_| {
+            PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
+        })?;
+        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let bindings = pdfium()?.bindings();
+        let mut found = Vec::new();
+        // Groups wait their turn with how deep they are: a file can nest one in itself.
+        let mut waiting: std::collections::VecDeque<(FPDF_PAGEOBJECT, usize)> =
+            (0..unsafe { bindings.FPDFPage_CountObjects(raw.handle) })
+                .map(|i| (unsafe { bindings.FPDFPage_GetObject(raw.handle, i) }, 0))
+                .collect();
+        while let Some((object, depth)) = waiting.pop_front() {
+            if object.is_null() {
+                continue;
+            }
+            let kind = unsafe { bindings.FPDFPageObj_GetType(object) };
+            if kind == pdfium_render::prelude::FPDF_PAGEOBJ_FORM as i32 && depth < 16 {
+                for i in 0..unsafe { bindings.FPDFFormObj_CountObjects(object) } {
+                    waiting.push_back((unsafe { bindings.FPDFFormObj_GetObject(object, i as c_ulong) }, depth + 1));
+                }
+            }
+            if kind != pdfium_render::prelude::FPDF_PAGEOBJ_IMAGE as i32 {
+                continue;
+            }
+            let (mut width, mut height) = (0, 0);
+            unsafe { bindings.FPDFImageObj_GetImagePixelSize(object, &mut width, &mut height) };
+            if width < smallest.max(1) || height < smallest.max(1) {
+                continue;
+            }
+            // A JPEG as it is: saving its pixels again would be bigger and worse.
+            let mut name = [0u8; 16];
+            let jpeg = unsafe { bindings.FPDFImageObj_GetImageFilterCount(object) } == 1
+                && unsafe {
+                    bindings.FPDFImageObj_GetImageFilter(object, 0, name.as_mut_ptr() as *mut c_void, name.len() as c_ulong)
+                } == 10
+                && name.starts_with(b"DCTDecode\0");
+            if jpeg {
+                let length = unsafe { bindings.FPDFImageObj_GetImageDataRaw(object, std::ptr::null_mut(), 0) };
+                let mut bytes = vec![0u8; length as usize];
+                unsafe { bindings.FPDFImageObj_GetImageDataRaw(object, bytes.as_mut_ptr() as *mut c_void, length) };
+                found.push(crate::document::Picture::Jpeg(bytes));
+            } else if let Some((rgba, width, height)) = image_object_pixels(object) {
+                found.push(crate::document::Picture::Pixels { rgba, width, height });
+            }
+        }
+        Ok(found)
+    }
+
     fn images_on(&self, page_index: usize) -> Result<Vec<crate::document::PageImage>> {
         self.validate_page_index(page_index)?;
         let page_number = i32::try_from(page_index).map_err(|_| {
@@ -6307,65 +6357,6 @@ impl DocumentMut for PdfiumDocument {
         self.redacted || self.security.is_some() || self.remove_password
     }
 
-    fn transform_page(&mut self, index: usize, matrix: [f32; 6]) -> Result<()> {
-        self.validate_page_index(index)?;
-        let page_number = i32::try_from(index).map_err(|_| {
-            PdfError::InvalidArgument(format!("page index {index} is out of range"))
-        })?;
-        let page = RawPage::open(self.document.handle(), page_number)?;
-        let bindings = pdfium()?.bindings();
-
-        let m = FS_MATRIX {
-            a: matrix[0],
-            b: matrix[1],
-            c: matrix[2],
-            d: matrix[3],
-            e: matrix[4],
-            f: matrix[5],
-        };
-        // No clip: the whole page moves, and a clip rectangle here would cut the
-        // content at the *old* boundary while it is on its way to the new one.
-        let ok = unsafe {
-            bindings.FPDFPage_TransFormWithClip(page.handle, &m, std::ptr::null())
-        } != 0;
-        if !ok {
-            // PDFium refuses a page with nothing on it, and it is right to —
-            // there is no content stream to rewrite. That is not a failure:
-            // moving nothing succeeds trivially, and treating it as an error
-            // means a blank page cannot be resized along with the rest of the
-            // document it belongs to.
-            let objects = unsafe { bindings.FPDFPage_CountObjects(page.handle) };
-            if objects > 0 {
-                return Err(PdfError::Pdfium("this page could not be transformed".into()));
-            }
-        }
-        self.touch();
-        Ok(())
-    }
-
-    fn set_page_media(&mut self, index: usize, width_pt: f32, height_pt: f32) -> Result<()> {
-        self.validate_page_index(index)?;
-        if width_pt < 1.0 || height_pt < 1.0 {
-            return Err(PdfError::InvalidArgument(
-                "a page must be at least a point across".into(),
-            ));
-        }
-        let page_number = i32::try_from(index).map_err(|_| {
-            PdfError::InvalidArgument(format!("page index {index} is out of range"))
-        })?;
-        let page = RawPage::open(self.document.handle(), page_number)?;
-        let bindings = pdfium()?.bindings();
-
-        unsafe {
-            bindings.FPDFPage_SetMediaBox(page.handle, 0.0, 0.0, width_pt, height_pt);
-            // The crop follows the sheet. Left behind, it would keep showing a
-            // window the size of the old page onto the new one.
-            bindings.FPDFPage_SetCropBox(page.handle, 0.0, 0.0, width_pt, height_pt);
-        }
-        self.touch();
-        Ok(())
-    }
-
     fn page_rotation(&self, index: usize) -> Result<u8> {
         self.validate_page_index(index)?;
         let page_index = i32::try_from(index).map_err(|_| {
@@ -7144,6 +7135,32 @@ impl DocumentMut for PdfiumDocument {
             let base = EditBase { bytes: Vec::new(), exact: false };
             self.adopt_edit(&base, flat.bytes, was_secured, plus, permissions)?;
         }
+        Ok(before)
+    }
+
+    fn resize_pages(&mut self, pages: &[usize], width_pt: f32, height_pt: f32) -> Result<Vec<u8>> {
+        if !(width_pt >= 1.0 && height_pt >= 1.0 && width_pt.is_finite() && height_pt.is_finite()) {
+            return Err(PdfError::InvalidArgument("a page must be at least a point across".into()));
+        }
+        // Rewrites the page, which breaks every signature over it.
+        if PdfiumDocument::signature_count(self) > 0 {
+            return Err(PdfError::InvalidArgument(
+                "this document is signed — resizing a page rewrites it, which breaks the signature".into(),
+            ));
+        }
+        // A lock remembers the place it covers, and the page to bring back.
+        for &index in pages {
+            if !self.locked_items_on(index)?.is_empty() {
+                return Err(PdfError::InvalidArgument(format!("page {} has something locked on it — unlock it first", index + 1)));
+            }
+        }
+        let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
+        let before = self.readable_bytes()?;
+        let file = crate::pdf::File::parse(&before)?;
+        let (replaced, added) = crate::pdf::resize::resize(&file, pages, width_pt.into(), height_pt.into())?;
+        let base = EditBase { bytes: Vec::new(), exact: false };
+        let rewritten = Self::write_edit(&base, &file, &replaced, &added)?;
+        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)?;
         Ok(before)
     }
 
@@ -18212,15 +18229,16 @@ impl PdfiumDocument {
     /// anything it did not write.
     fn read_comment(&self, annot: FPDF_ANNOTATION, space: &PageSpace) -> Option<Annotation> {
         let kept = read_annotation_string(annot, crate::pdf::comment::COMMENT_KEY)?;
-        let crate::pdf::comment::Kept { mut mark, rect, .. } = serde_json::from_str(&kept).ok()?;
+        let crate::pdf::comment::Kept { mut mark, rect, inner, .. } = serde_json::from_str(&kept).ok()?;
         let mut now = FS_RECTF { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
         if unsafe { pdfium().ok()?.bindings().FPDFAnnot_GetRect(annot, &mut now) } == 0 {
             return None;
         }
         let Annotation::Comment { rect: box_, points, text, words, rules, .. } = &mut mark else { return None };
-        // Moved by another program since: everything goes with it.
-        let (was, is) = (space.to_top_left(rect[0], rect[3]), space.to_top_left(now.left, now.top));
-        let by = (is.0 - was.0, is.1 - was.1);
+        // Moved by another program since, or on a page cropped since: everything
+        // goes with it.
+        let is = space.to_top_left(inner[0] + now.left - rect[0], inner[3] + now.top - rect[3]);
+        let by = (is.0 - box_.left.min(box_.right), is.1 - box_.top.min(box_.bottom));
         if by.0.hypot(by.1) > 0.01 {
             let ends = rules.iter_mut().flat_map(|r| [&mut r.from, &mut r.to]);
             for p in points.iter_mut().chain(ends) {
@@ -19140,7 +19158,12 @@ fn picture_pixels(annot: FPDF_ANNOTATION) -> Option<(Vec<u8>, u32, u32)> {
     {
         return None;
     }
+    image_object_pixels(object)
+}
 
+/// The straight RGBA pixels of an image object, with their width and height.
+fn image_object_pixels(object: FPDF_PAGEOBJECT) -> Option<(Vec<u8>, u32, u32)> {
+    let bindings = pdfium().ok()?.bindings();
     let bitmap = unsafe { bindings.FPDFImageObj_GetBitmap(object) };
     if bitmap.is_null() {
         return None;

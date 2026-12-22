@@ -2001,7 +2001,7 @@ impl crate::PagifyApp {
         // running text still reads as clickable rather than as selectable
         // prose.
         self.update_pointer_cursor(ui, page, at);
-        if self.armed_tool_gesture(&response, at, answered_above) {
+        if self.armed_tool_gesture(&response, at, Self::pressed_at(ui, view, at), answered_above) {
             return;
         }
         self.page_drag(ui, &response, view, page, at);
@@ -2091,6 +2091,7 @@ impl crate::PagifyApp {
         &mut self,
         response: &egui::Response,
         at: AppPoint,
+        pressed: AppPoint,
         answered_above: bool,
     ) -> bool {
         if self.tab_mut().tool.is_none() {
@@ -2104,7 +2105,7 @@ impl crate::PagifyApp {
         // tool does would swallow that drag as a wandered-click pick instead.
         if self.tab_mut().tool.as_ref().is_some_and(|t| !t.kind.wants_selection()) {
             self.tab_mut().selection.text_drag = None;
-            if self.drawn_by_dragging(response, at, answered_above) {
+            if self.drawn_by_dragging(response, at, pressed, answered_above) {
                 return true;
             }
             // Not the click the click-away block above has already answered —
@@ -2131,13 +2132,13 @@ impl crate::PagifyApp {
 
     /// The tools a drag alone finishes: the pencil, and a comment of two points,
     /// which may also be clicked one after the other. `true` when it was one.
-    fn drawn_by_dragging(&mut self, response: &egui::Response, at: AppPoint, answered_above: bool) -> bool {
+    fn drawn_by_dragging(&mut self, response: &egui::Response, at: AppPoint, pressed: AppPoint, answered_above: bool) -> bool {
         let Some(armed) = self.tab_mut().tool.as_mut() else { return false };
         let far = |a: AppPoint, b: AppPoint, by: f64| (a.x - b.x).hypot(a.y - b.y) > by;
         match &armed.kind {
             Tool::Draw(DrawKind::Pencil) => {
                 if response.drag_started() && !answered_above {
-                    armed.points = vec![at];
+                    armed.points = vec![pressed];
                 } else if response.dragged() && armed.points.last().is_some_and(|last| far(*last, at, 0.75)) {
                     armed.points.push(at);
                 }
@@ -2150,12 +2151,12 @@ impl crate::PagifyApp {
                 }
                 true
             }
-            kind @ Tool::Comment(_) if kind.wants_points() == 2 => {
+            kind @ (Tool::Comment(_) | Tool::CropArea) if kind.wants_points() == 2 => {
                 if response.drag_started() && !answered_above {
                     let first = armed.points.is_empty();
-                    self.tab_mut().selection.drag_from = Some(at);
+                    self.tab_mut().selection.drag_from = Some(pressed);
                     if first {
-                        self.take_pick(at);
+                        self.take_pick(pressed);
                     }
                 }
                 if response.drag_stopped() {

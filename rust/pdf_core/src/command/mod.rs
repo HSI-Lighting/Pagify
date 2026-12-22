@@ -113,6 +113,13 @@ pub enum Command {
         width_pt: f32,
         height_pt: f32,
     },
+    /// [`Command::SetPageSize`] for several pages at once: one rewrite of the
+    /// file, and one undo.
+    ResizePages {
+        pages: Vec<usize>,
+        width_pt: f32,
+        height_pt: f32,
+    },
     /// Replace the words in one run of text.
     SetTextRun {
         page_index: usize,
@@ -623,19 +630,6 @@ pub enum UndoRecord {
         pivot: crate::document::Point,
         degrees: f32,
     },
-    /// Put a resized page back exactly as it was.
-    ///
-    /// The **inverse matrix**, not the previous size. Re-deriving a scale from
-    /// the old dimensions would centre the content on the way back, so a page
-    /// whose content was not centred to begin with would not return to where it
-    /// started. An inverse is exact.
-    RestorePageSize {
-        index: usize,
-        matrix: [f32; 6],
-        width_pt: f32,
-        height_pt: f32,
-    },
-
     /// Removes a mark that an add put there.
     RemoveAnnotation {
         page_index: usize,
@@ -663,7 +657,7 @@ pub enum UndoRecord {
     RemoveBookmark {
         added: crate::document::BookmarkAdded,
     },
-    /// Takes back a `FlattenMarks`: the whole document as it was before.
+    /// Takes back a `FlattenMarks` or a resize: the whole document as it was before.
     RestoreDocument {
         bytes: Vec<u8>,
     },
@@ -738,36 +732,21 @@ impl Command {
                 // just set rather than what was there.
                 let previous = doc.page_crop(*index)?;
                 doc.set_page_crop(*index, *crop)?;
+                // Told from the page as it is *now*, which starts at the new corner.
+                let (x, y) = (crop.left.min(crop.right), crop.top.min(crop.bottom));
+                let previous = crate::document::Rect {
+                    left: previous.left - x,
+                    top: previous.top - y,
+                    right: previous.right - x,
+                    bottom: previous.bottom - y,
+                };
                 Ok(UndoRecord::SetPageCrop { index: *index, crop: previous })
             }
             Command::SetPageSize { index, width_pt, height_pt } => {
-                let before = doc.page_crop(*index)?;
-                let (was_w, was_h) = (
-                    (before.right - before.left).abs().max(1.0),
-                    (before.bottom - before.top).abs().max(1.0),
-                );
-
-                // Fit, then centre. `min` of the two ratios rather than each
-                // axis on its own: filling the sheet exactly means stretching
-                // one axis, and a page of stretched type is worse than a page
-                // with a margin.
-                let scale = (*width_pt / was_w).min(*height_pt / was_h);
-                let (tx, ty) = (
-                    (*width_pt - was_w * scale) / 2.0,
-                    (*height_pt - was_h * scale) / 2.0,
-                );
-
-                doc.transform_page(*index, [scale, 0.0, 0.0, scale, tx, ty])?;
-                doc.set_page_media(*index, *width_pt, *height_pt)?;
-
-                // The exact inverse: undo the translate, then the scale.
-                let back = 1.0 / scale;
-                Ok(UndoRecord::RestorePageSize {
-                    index: *index,
-                    matrix: [back, 0.0, 0.0, back, -tx * back, -ty * back],
-                    width_pt: was_w,
-                    height_pt: was_h,
-                })
+                Ok(UndoRecord::RestoreDocument { bytes: doc.resize_pages(&[*index], *width_pt, *height_pt)? })
+            }
+            Command::ResizePages { pages, width_pt, height_pt } => {
+                Ok(UndoRecord::RestoreDocument { bytes: doc.resize_pages(pages, *width_pt, *height_pt)? })
             }
             Command::SetTextRun { page_index, object, text, style } => {
                 // The write reports both the words and the appearance it
@@ -1082,6 +1061,7 @@ impl Command {
                 format!("Edit text on page {}", page_index + 1)
             }
             Command::SetPageSize { index, .. } => format!("Resize page {}", index + 1),
+            Command::ResizePages { pages, .. } => format!("Resize {} pages", pages.len()),
             Command::MoveObject { page_index, .. } => format!("Move on page {}", page_index + 1),
             Command::MoveObjects { page_index, objects, .. } => {
                 format!("Move {} things on page {}", objects.len(), page_index + 1)
@@ -1168,6 +1148,7 @@ impl Command {
             // Pieces come off the page: the raster from before is wrong.
             Command::ReplaceTextLines { page_index, .. } => vec![*page_index],
             Command::SetPageSize { index, .. } => vec![*index],
+            Command::ResizePages { pages, .. } => pages.clone(),
             // A mark changes one page and renumbers nothing, so the rest of the
             // cache survives — which matters, because marks are made far more
             // often than pages are moved.
@@ -1337,13 +1318,6 @@ impl UndoRecord {
             }
             UndoRecord::RotateObject { page_index, object, pivot, degrees } => {
                 doc.rotate_object_mut(page_index, object, pivot, degrees)
-            }
-            UndoRecord::RestorePageSize { index, matrix, width_pt, height_pt } => {
-                // The sheet first, then the content: transforming into a page
-                // that is still the new size would clip against the wrong
-                // boundary on the way back.
-                doc.set_page_media(index, width_pt, height_pt)?;
-                doc.transform_page(index, matrix)
             }
             UndoRecord::RemoveAnnotation { page_index, index } => {
                 doc.remove_annotation(page_index, index)
