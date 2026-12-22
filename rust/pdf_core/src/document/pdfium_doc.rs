@@ -1557,6 +1557,67 @@ impl Document for PdfiumDocument {
         Self::page_scale_on(&RawPage::open(self.document.handle(), page_number)?)
     }
 
+    fn line_ends(&self, page_index: usize) -> Result<Vec<Point>> {
+        self.validate_page_index(page_index)?;
+        let page_number = i32::try_from(page_index).map_err(|_| {
+            PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
+        })?;
+        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let space = raw.space()?;
+        let bindings = pdfium()?.bindings();
+        /// As deep into forms as [`Self::drawn_walk`] goes.
+        const DEEPEST: usize = 4;
+        const BEZIER_TO: i32 = 1;
+
+        let mut out = Vec::new();
+        let mut stack: Vec<(FPDF_PAGEOBJECT, usize, [f32; 6])> = (0..unsafe { bindings.FPDFPage_CountObjects(raw.handle) })
+            .map(|i| (unsafe { bindings.FPDFPage_GetObject(raw.handle, i) }, 0, IDENTITY_MATRIX))
+            .collect();
+        while let Some((handle, depth, to_page)) = stack.pop() {
+            if handle.is_null() {
+                continue;
+            }
+            let kind = unsafe { bindings.FPDFPageObj_GetType(handle) } as u32;
+            if kind != FPDF_PAGEOBJ_PATH && (kind != FPDF_PAGEOBJ_FORM || depth >= DEEPEST) {
+                continue;
+            }
+            let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+            unsafe { bindings.FPDFPageObj_GetMatrix(handle, &mut m) };
+            let m = matrices([m.a, m.b, m.c, m.d, m.e, m.f], to_page);
+            if kind == FPDF_PAGEOBJ_FORM {
+                for i in 0..unsafe { bindings.FPDFFormObj_CountObjects(handle) } {
+                    stack.push((unsafe { bindings.FPDFFormObj_GetObject(handle, i as c_ulong) }, depth + 1, m));
+                }
+                continue;
+            }
+            // A curve is three points, and only the third is on the page.
+            let mut of_curve = 0;
+            for i in 0..unsafe { bindings.FPDFPath_CountSegments(handle) } {
+                let segment = unsafe { bindings.FPDFPath_GetPathSegment(handle, i) };
+                if segment.is_null() {
+                    continue;
+                }
+                if unsafe { bindings.FPDFPathSegment_GetType(segment) } == BEZIER_TO {
+                    of_curve = (of_curve + 1) % 3;
+                    if of_curve != 0 {
+                        continue;
+                    }
+                } else {
+                    of_curve = 0;
+                }
+                let (mut x, mut y) = (0.0f32, 0.0f32);
+                if unsafe { bindings.FPDFPathSegment_GetPoint(segment, &mut x, &mut y) } == 0 {
+                    continue;
+                }
+                let (x, y) = space.to_top_left(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+                if x.is_finite() && y.is_finite() {
+                    out.push(Point { x, y });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// One load of the page for all four, the raw reads through the handle
     /// of the `PdfPage` the other two need. Nothing outlives the call, so no
     /// later edit can find a page read before it.

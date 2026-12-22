@@ -1057,6 +1057,12 @@ pub trait Document: Send + Sync {
         Err(PdfError::Unsupported("listing what a page draws"))
     }
 
+    /// Where the lines a page draws begin, turn and end: what a measurement is
+    /// taken from. In no particular order, and with repeats.
+    fn line_ends(&self, _page_index: usize) -> Result<Vec<Point>> {
+        Ok(Vec::new())
+    }
+
     /// Some of a page's pictures and shapes, lifted out of its content stream
     /// into a one-page clip that draws exactly them — the page's own operators
     /// and original images, not a picture of them. Words are refused.

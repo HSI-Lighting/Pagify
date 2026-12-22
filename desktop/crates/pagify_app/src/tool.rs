@@ -208,6 +208,11 @@ impl Tool {
         matches!(self, Tool::Measure(_))
     }
 
+    /// Whether its points belong on the corners of the page's own drawing.
+    pub(crate) fn measures_the_page(&self) -> bool {
+        matches!(self, Tool::Measure(_) | Tool::Calibrate(_))
+    }
+
     /// Whether Enter can end it early — true exactly when there is no
     /// fixed number of points to wait for.
     pub(crate) fn ends_on_enter(&self) -> bool {

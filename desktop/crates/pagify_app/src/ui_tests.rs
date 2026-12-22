@@ -4516,6 +4516,34 @@ fn a_drawing_tool_still_snaps_to_what_is_there() {
     );
 }
 
+/// Measuring takes the page's own corners: the click lands on the end of the line, not
+/// where the hand was. Alt lets go of it.
+#[test]
+fn measuring_snaps_to_the_corners_of_the_drawing() {
+    let mut h = harness("quadrants.pdf");
+    let view = h.state().tab().view_state.last_view.expect("page never drawn");
+    let ends = h.state().tab().doc.as_ref().unwrap().session.line_ends(0).expect("read");
+    let corner = ends.first().expect("this page draws no lines");
+    let corner = AppPoint { x: corner.x as f64, y: corner.y as f64 };
+    let near = view.to_screen(corner) + egui::vec2(3.0, 2.0);
+
+    h.state_mut().submit("measure distance");
+    h.run_steps(1);
+    click(&mut h, near);
+    h.run_steps(1);
+    let taken = h.state().tab().tool.as_ref().expect("the tool was dropped").points[0];
+    let away = |a: AppPoint, b: AppPoint| (a.x - b.x).hypot(a.y - b.y);
+    assert!(
+        ends.iter().any(|p| away(taken, AppPoint { x: p.x as f64, y: p.y as f64 }) < 1e-6),
+        "{taken:?} is on no corner; the nearest was {corner:?}"
+    );
+
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.input_mut().events.push(egui::Event::PointerMoved(near + egui::vec2(1.0, 0.0)));
+    h.run_steps(2);
+    assert!(h.state().tab().selection.last_snap.is_none(), "Alt did not let go of the corner");
+}
+
 /// The first point of a `tool` at (40, 60), with Ortho on. Drawn with clicks
 /// for the reason `a_drawing_tool_still_snaps_to_what_is_there` gives.
 fn ortho_from_a_point(tool: &str) -> (Harness<'static, PagifyApp>, PageView) {

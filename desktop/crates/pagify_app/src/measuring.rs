@@ -91,6 +91,7 @@ impl PagifyApp {
                 _ => "measure: needs at least two points.".into(),
             });
         }
+        self.refresh_scales();
         let scale = self.scale_at(page, points.first().copied());
         let measured = reading(kind, &scale, &points);
         if !scale.is_calibrated() {
@@ -115,6 +116,11 @@ impl PagifyApp {
                 turns: 0,
             },
         }])?;
+        // A mark changes no scale, and reading them again reads the whole file.
+        let now = self.tab().doc.as_ref().map(|d| d.session.undo_generation());
+        if let (Some(now), Some((at, _))) = (now, self.tab_mut().scales.as_mut()) {
+            *at = now;
+        }
         self.tab_mut().last_measure = None;
         Ok(format!("{}, kept on the page as a comment. `undo` takes it back.", measured.render()))
     }

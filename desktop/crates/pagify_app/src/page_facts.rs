@@ -19,7 +19,7 @@
 use pagify_shell::page_space::AppPoint;
 use pagify_shell::reader::Characters;
 use pagify_shell::session::Session;
-use pdf_core::document::{Annotation, IndexedAnnotation, InternalLink, PageScale, Rect};
+use pdf_core::document::{Annotation, IndexedAnnotation, InternalLink, PageScale, Point, Rect};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -41,6 +41,9 @@ pub(crate) struct PageFacts {
     links: Vec<InternalLink>,
     /// The page's words, one box each.
     pub(crate) characters: Option<Characters>,
+    /// Where the page's lines end, from left to right. Read only while a tool
+    /// that measures is in hand: it is a second load of the page.
+    line_ends: Option<Vec<Point>>,
 }
 
 fn contains(r: &Rect, x: f32, y: f32) -> bool {
@@ -80,9 +83,15 @@ impl PageFacts {
     /// render waiting for the engine got in between them — but each read loads the
     /// page whole: five parses of a CAD page's 720,000 lines, where one does.
     /// **Slow on a heavy page; never call it on the UI thread.**
-    fn read(session: &Session, page: usize, epoch: u64, generation: u64) -> Self {
+    fn read(session: &Session, page: usize, epoch: u64, generation: u64, line_ends: bool) -> Self {
+        let line_ends = line_ends.then(|| {
+            let mut ends = session.line_ends(page).unwrap_or_default();
+            ends.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            ends.dedup();
+            ends
+        });
         let Ok(reads) = session.page_reads(page) else {
-            return PageFacts { epoch, generation, weight: None, foreign: Vec::new(), link_numbers: HashSet::new(), links: Vec::new(), characters: None };
+            return PageFacts { epoch, generation, weight: None, foreign: Vec::new(), link_numbers: HashSet::new(), links: Vec::new(), characters: None, line_ends };
         };
         let marks = reads.annotations.unwrap_or_default();
         let link_numbers = marks
@@ -100,6 +109,7 @@ impl PageFacts {
             link_numbers,
             links: reads.links.unwrap_or_default(),
             characters: reads.characters.ok().map(Characters::new),
+            line_ends,
         }
     }
 
@@ -111,6 +121,19 @@ impl PageFacts {
         let first = self.foreign.iter().find(|(_, rects)| rects.iter().any(|r| contains(r, x, y)));
         first.is_some_and(|(n, _)| self.link_numbers.contains(n))
             || self.links.iter().any(|l| contains(&l.rect, x, y))
+    }
+
+    /// The end of a line of the page's own nearest `at`, within `reach`.
+    pub(crate) fn line_end_near(&self, at: AppPoint, reach: f64) -> Option<AppPoint> {
+        let ends = self.line_ends.as_ref()?;
+        let from = ends.partition_point(|p| (p.x as f64) < at.x - reach);
+        ends[from..]
+            .iter()
+            .take_while(|p| p.x as f64 <= at.x + reach)
+            .map(|p| (AppPoint::new(p.x as f64, p.y as f64), (p.x as f64 - at.x).hypot(p.y as f64 - at.y)))
+            .filter(|(_, away)| *away <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, _)| p)
     }
 
     /// Whether a word is under `at`.
@@ -125,6 +148,7 @@ pub(crate) struct FactsJob {
     pub(crate) epoch: u64,
     pub(crate) generation: u64,
     pub(crate) page: usize,
+    pub(crate) line_ends: bool,
     pub(crate) session: Arc<Session>,
 }
 
@@ -165,7 +189,7 @@ impl FactsWorker {
                     let Some(job) = pending.pop() else { continue };
                     // The same page asked again for an older state: not worth reading.
                     pending.retain(|p| !(p.doc == job.doc && p.page == job.page));
-                    let facts = PageFacts::read(&job.session, job.page, job.epoch, job.generation);
+                    let facts = PageFacts::read(&job.session, job.page, job.epoch, job.generation, job.line_ends);
                     if reply.send(FactsDone { doc: job.doc, facts, page: job.page }).is_err() {
                         return;
                     }
@@ -201,14 +225,15 @@ impl crate::PagifyApp {
         if !self.render_state.async_render {
             return None;
         }
+        let line_ends = self.tab().tool.as_ref().is_some_and(|t| t.kind.measures_the_page());
         let doc = self.tab().doc.as_ref()?;
         let (epoch, generation) = (doc.render_epoch, doc.session.undo_generation());
         if let Some(held) = doc.caches.facts.get(&page) {
-            if held.epoch == epoch && held.generation == generation {
+            if held.epoch == epoch && held.generation == generation && (!line_ends || held.line_ends.is_some()) {
                 return Some(held.clone());
             }
         }
-        let job = FactsJob { doc: doc.id, epoch, generation, page, session: doc.session.clone() };
+        let job = FactsJob { doc: doc.id, epoch, generation, page, line_ends, session: doc.session.clone() };
         if self.render_state.facts.is_none() {
             self.render_state.facts = FactsWorker::start(ctx);
         }
@@ -219,6 +244,33 @@ impl crate::PagifyApp {
             self.render_state.async_render = false;
         }
         None
+    }
+
+    /// The corner of the page's own drawing a measuring tool should take, if one is
+    /// within `reach` of `at`.
+    pub(crate) fn line_end_near(
+        &mut self,
+        ctx: &egui::Context,
+        page: usize,
+        at: AppPoint,
+        reach: f64,
+    ) -> Option<AppPoint> {
+        if self.render_state.async_render {
+            return self.page_facts(ctx, page)?.line_end_near(at, reach);
+        }
+        // With no worker, read here, once for each state of the page.
+        let doc = self.tab_mut().doc.as_mut()?;
+        let (epoch, generation) = (doc.render_epoch, doc.session.undo_generation());
+        let held = doc.caches.facts.get(&page).filter(|f| f.epoch == epoch && f.generation == generation && f.line_ends.is_some());
+        let facts = match held {
+            Some(facts) => facts.clone(),
+            None => {
+                let facts = Arc::new(PageFacts::read(&doc.session, page, epoch, generation, true));
+                doc.caches.facts.insert(page, facts.clone());
+                facts
+            }
+        };
+        facts.line_end_near(at, reach)
     }
 
     /// The pages that have come back from the facts worker, filed — once a frame.

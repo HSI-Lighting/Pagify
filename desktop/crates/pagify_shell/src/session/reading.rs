@@ -222,6 +222,14 @@ impl Session {
         Ok(links)
     }
 
+    /// Where the lines a page draws begin and end, as shown — see
+    /// [`pdf_core::document::Document::line_ends`].
+    pub fn line_ends(&self, page: usize) -> Result<Vec<pdf_core::document::Point>> {
+        let ends = registry::with_session(self.handle, |s| s.document.line_ends(page))?;
+        let f = self.frame(page);
+        Ok(if f.is_identity() { ends } else { ends.into_iter().map(|p| f.point(p)).collect() })
+    }
+
     /// [`Self::page_scale`], [`Self::annotations`], [`Self::internal_links`]
     /// and the characters [`Self::characters`] builds on, from one load of
     /// the page — see [`pdf_core::document::Document::page_reads`]. Each part

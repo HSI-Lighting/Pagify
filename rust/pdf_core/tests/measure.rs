@@ -255,3 +255,31 @@ fn a_saved_measurement_can_be_erased_and_brought_back() {
     let back = saved(&mut again);
     assert_eq!(back.annotations(0).expect("read")[0].annotation, mark);
 }
+
+/// A line's ends, a rectangle's corners, a curve's ends but not its handles, and
+/// all of it where a form puts it.
+#[test]
+fn the_ends_of_the_lines_a_page_draws_are_found() {
+    let _g = serial();
+    skip_without_pdfium!();
+    let form = "0 0 m 10 0 l S";
+    let page = "10 20 m 110 20 l S 50 50 30 40 re S 10 100 m 20 199 90 199 100 100 c S q 2 0 0 2 120 60 cm /F Do Q";
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>endobj\n\
+         4 0 obj<</Length {}>>stream\n{page}\nendstream endobj\n\
+         5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 10 10]/Length {}>>stream\n{form}\nendstream endobj\n\
+         trailer<</Root 1 0 R/Size 6>>\n%%EOF",
+        page.len(),
+        form.len()
+    );
+    let doc = PdfiumDocument::open_bytes(pdf.into_bytes(), None).expect("open");
+    let mut ends: Vec<(i32, i32)> =
+        doc.line_ends(0).expect("read").iter().map(|p| (p.x.round() as i32, p.y.round() as i32)).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    assert_eq!(
+        ends,
+        [(10, 100), (10, 180), (50, 110), (50, 150), (80, 110), (80, 150), (100, 100), (110, 180), (120, 140), (140, 140)]
+    );
+}

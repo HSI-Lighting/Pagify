@@ -1893,6 +1893,16 @@ impl crate::PagifyApp {
                 self.tab_mut().selection.last_snap = Some(snapped);
             }
         }
+        // A real size is taken from the drawing's corners, not from near them. Reach
+        // is in pixels, so zooming in picks between corners close together; Alt lets go.
+        let measuring = self.tab().tool.as_ref().is_some_and(|p| p.kind.measures_the_page());
+        if measuring && self.tab().selection.last_snap.is_none() && !ui.input(|i| i.modifiers.alt) {
+            if let Some(end) = self.line_end_near(ui.ctx(), page, at, 10.0 / view.scale.max(0.01) as f64) {
+                at = end;
+                self.tab_mut().selection.last_snap =
+                    Some(tools::Snapped { kind: cad_kernel::SnapKind::End, at: end, object: None });
+            }
+        }
         // Not a rectangle's second click: that is the opposite corner, and
         // held level with the first it drew a rectangle with no height.
         // AutoCAD's rectangle ignores ortho there too.
