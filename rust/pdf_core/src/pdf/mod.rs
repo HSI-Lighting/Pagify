@@ -43,6 +43,7 @@ pub mod hidden;
 pub mod lift;
 pub(crate) mod comment;
 pub mod measure;
+pub(crate) mod resize;
 pub mod secure_plus;
 pub mod sign;
 pub mod sm;

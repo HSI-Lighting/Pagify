@@ -275,7 +275,7 @@ fn a_click_runs_fills_or_asks_for_a_file_by_what_the_bare_command_would_get() {
         assert_eq!(ribbon_click(command), RibbonClick::Run, "{command}");
     }
     // The table's own fill-and-wait buttons keep waiting, with no usage line added.
-    for command in ["swappages ", "croppages all ", "note "] {
+    for command in ["swappages ", "note "] {
         assert_eq!(ribbon_click(command), RibbonClick::Fill(None), "{command}");
     }
     // A bare command the parser refuses fills the box instead, usage line in hand.

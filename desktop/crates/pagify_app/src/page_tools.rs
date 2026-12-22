@@ -1,0 +1,417 @@
+//! The one window the page tools ask in: Crop, Resize, Replace, Split and the
+//! exports. Which pages, what that tool needs, and the button that does it.
+
+use std::path::{Path, PathBuf};
+
+use pagify_shell::page_space::AppPoint;
+use pagify_shell::organize::parse_range;
+use pagify_shell::verbs::{PageTool, PAGE_SIDE_PT, PAPERS};
+
+use crate::blank_paper::BlankPaper;
+use crate::page_export::Export;
+use crate::{compact_page_spec, theme, PagifyApp, Tool};
+
+const MM: f32 = 25.4 / 72.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SplitBy {
+    Every,
+    Ranges,
+    Bookmarks,
+}
+
+/// What the window has been told so far.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PageAsk {
+    pub tool: PageTool,
+    pub pages: String,
+    pub problem: Option<String>,
+    /// Crop: off the left, top, right and bottom, in millimetres.
+    pub margins_mm: [f32; 4],
+    pub paper: BlankPaper,
+    /// Replace: the other file and how many pages it has.
+    pub source: Option<(PathBuf, usize)>,
+    pub source_pages: String,
+    pub split_by: SplitBy,
+    pub every: usize,
+    pub ranges: String,
+    pub dpi: u32,
+    pub jpeg: bool,
+    pub smallest: u32,
+}
+
+impl PageAsk {
+    pub(crate) fn new(tool: PageTool, pages: String) -> Self {
+        PageAsk {
+            tool,
+            pages,
+            problem: None,
+            margins_mm: [0.0; 4],
+            paper: BlankPaper::default(),
+            source: None,
+            source_pages: "all".into(),
+            split_by: SplitBy::Every,
+            every: 1,
+            ranges: String::new(),
+            dpi: 150,
+            jpeg: false,
+            smallest: 32,
+        }
+    }
+
+    fn heading(&self) -> &'static str {
+        match self.tool {
+            PageTool::Crop => "Crop pages",
+            PageTool::Resize => "Resize pages",
+            PageTool::Replace => "Replace pages",
+            PageTool::Split => "Split document",
+            PageTool::ExportImages => "Export all images",
+            PageTool::ToImage => "Pages to pictures",
+            PageTool::ToHtml => "Pages to a web page",
+            PageTool::ToText => "Pages to plain text",
+        }
+    }
+
+    fn does(&self) -> &'static str {
+        match self.tool {
+            PageTool::Crop => "Crop",
+            PageTool::Resize => "Resize",
+            PageTool::Replace => "Replace",
+            PageTool::Split => "Split\u{2026}",
+            _ => "Export\u{2026}",
+        }
+    }
+}
+
+/// Where a split cuts, as the parts' names and pages.
+fn parts(ask: &PageAsk, count: usize, bookmarks: &[(String, usize)]) -> Result<Vec<(String, Vec<usize>)>, String> {
+    let named = |pages: Vec<usize>| {
+        let one = pages.len() == 1;
+        (format!("page{} {}", if one { "" } else { "s" }, compact_page_spec(&pages)), pages)
+    };
+    let all: Vec<usize> = (0..count).collect();
+    let parts: Vec<(String, Vec<usize>)> = match ask.split_by {
+        SplitBy::Every => all.chunks(ask.every.max(1)).map(|c| named(c.to_vec())).collect(),
+        SplitBy::Ranges => ask
+            .ranges
+            .split(';')
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| parse_range(r, count).map(named))
+            .collect::<Result<_, _>>()?,
+        SplitBy::Bookmarks => {
+            let mut starts: Vec<(usize, &str)> =
+                bookmarks.iter().filter(|(_, page)| *page < count).map(|(title, page)| (*page, title.as_str())).collect();
+            starts.sort_by_key(|(page, _)| *page);
+            starts.dedup_by_key(|(page, _)| *page);
+            // What comes before the first bookmark is a part too, or it would be lost.
+            if starts.first().is_some_and(|(page, _)| *page > 0) {
+                starts.insert(0, (0, "beginning"));
+            }
+            let ends = starts.iter().skip(1).map(|(page, _)| *page).chain([count]);
+            starts
+                .iter()
+                .zip(ends)
+                .enumerate()
+                .map(|(i, ((from, title), to))| (format!("{} {title}", i + 1), (*from..to).collect()))
+                .collect()
+        }
+    };
+    match (parts.len(), ask.split_by) {
+        (0, SplitBy::Bookmarks) => Err("this document has no bookmarks to split at.".into()),
+        (0, _) => Err("which pages go in each file? For example 1-3; 4-6".into()),
+        (1, SplitBy::Every | SplitBy::Bookmarks) => Err("that would be one file, the same as this one.".into()),
+        _ => Ok(parts),
+    }
+}
+
+impl PagifyApp {
+    pub(crate) fn open_page_tool(&mut self, tool: PageTool) {
+        if self.tab().doc.is_none() {
+            self.say_error("nothing open.");
+            return;
+        }
+        let selected = &self.tab().organize.organize_selected;
+        let pages = if !selected.is_empty() {
+            compact_page_spec(selected)
+        } else if matches!(tool, PageTool::Crop | PageTool::Replace) {
+            (self.tab().view_state.page + 1).to_string()
+        } else {
+            "all".into()
+        };
+        self.tab_mut().panels.page_ask = Some(PageAsk::new(tool, pages));
+    }
+
+    /// Why these pages cannot be cropped or resized: something on them is kept by
+    /// its place on the sheet, and would not go with what it covers.
+    pub(crate) fn fixed_on(&self, pages: &[usize]) -> Option<String> {
+        let session = &self.tab().doc.as_ref()?.session;
+        let locked: Vec<usize> = pages.iter().copied().filter(|p| !session.locked_items_on(*p).is_empty()).collect();
+        if locked.is_empty() {
+            return self.drawn_on(pages);
+        }
+        Some(format!("page {} has something locked on it. Unlock it first.", compact_page_spec(&locked)))
+    }
+
+    /// Why these pages have to stay as they are, when shapes drawn since the last
+    /// save are on them: those are kept by page number and place.
+    pub(crate) fn drawn_on(&self, pages: &[usize]) -> Option<String> {
+        let drawn: Vec<usize> = self.tab().markup.marked_pages().into_iter().filter(|p| pages.contains(p)).collect();
+        (!drawn.is_empty()).then(|| {
+            format!(
+                "page {} has shapes drawn on it that would not move with the page. Flatten makes them part of it first.",
+                compact_page_spec(&drawn)
+            )
+        })
+    }
+
+    /// The area dragged for a crop, back in the window as margins.
+    pub(crate) fn crop_area_drawn(&mut self, page: usize, a: AppPoint, b: AppPoint) -> Result<String, String> {
+        let area = crate::area_between(a, b).ok_or("crop: that area has no size.")?;
+        let (w, h) = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(page)).ok_or("nothing open.")?;
+        let mut ask = PageAsk::new(PageTool::Crop, (page + 1).to_string());
+        ask.margins_mm = [area.left, area.top, w - area.right, h - area.bottom].map(|n| n.max(0.0) * MM);
+        self.tab_mut().panels.page_ask = Some(ask);
+        Ok("crop: check the margins and the pages, then Crop.".into())
+    }
+
+    /// The file whose pages go in, once it is known to be one.
+    pub(crate) fn replace_with_file(&mut self, path: &Path) {
+        let count = pagify_shell::Session::open(path).and_then(|s| s.page_count());
+        let Some(ask) = &mut self.tab_mut().panels.page_ask else { return };
+        match count {
+            Ok(count) => (ask.source, ask.problem) = (Some((path.to_path_buf(), count)), None),
+            Err(e) => ask.problem = Some(format!("That file could not be opened: {e}")),
+        }
+    }
+
+    /// What the button does: the change itself, or the export still to be given a place.
+    pub(crate) fn run_page_tool(&mut self, ask: &PageAsk) -> Result<Option<Export>, String> {
+        let session = self.tab().doc.as_ref().map(|d| d.session.clone()).ok_or("nothing open.")?;
+        let count = self.tab().doc.as_ref().map_or(0, |d| d.page_count);
+        if ask.tool == PageTool::Split {
+            let bookmarks = session.bookmarks().unwrap_or_default();
+            return parts(ask, count, &bookmarks).map(|p| Some(Export::Split(p)));
+        }
+        let pages = parse_range(&ask.pages, count)?;
+        match ask.tool {
+            PageTool::Crop => {
+                if ask.margins_mm.iter().all(|m| *m <= 0.0) {
+                    return Err("How much comes off each side? Or drag an area.".into());
+                }
+                if let Some(why) = self.fixed_on(&pages) {
+                    return Err(why);
+                }
+                self.crop_pages(&ask.pages, ask.margins_mm.map(|m| m / MM));
+            }
+            PageTool::Resize => {
+                if let Some(why) = self.fixed_on(&pages) {
+                    return Err(why);
+                }
+                let (w, h) = ask.paper.size_pt();
+                self.resize_pages(&ask.pages, w, h);
+            }
+            PageTool::Replace => {
+                let (source, theirs) = ask.source.as_ref().ok_or("Choose the file the new pages come from.")?;
+                let with = parse_range(&ask.source_pages, *theirs).map_err(|e| format!("In the other file: {e}"))?;
+                // Drawn shapes are kept by page number: those on a page that goes, or
+                // on one that gets another number, would land on the wrong page.
+                let from = if with.len() == pages.len() { pages.clone() } else { (pages[0]..count).collect() };
+                if let Some(why) = self.drawn_on(&from) {
+                    return Err(why);
+                }
+                let total = session.replace_from(&pages, source, &with).map_err(|e| e.to_string())?;
+                self.after_page_change(format!(
+                    "page {} replaced with {} from {}; {total} in all.",
+                    compact_page_spec(&pages),
+                    with.len(),
+                    source.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            PageTool::ToImage => return Ok(Some(Export::ToImage { pages, dpi: ask.dpi, jpeg: ask.jpeg })),
+            PageTool::ExportImages => return Ok(Some(Export::Images { pages, smallest: ask.smallest })),
+            PageTool::ToHtml => return Ok(Some(Export::Html(pages))),
+            PageTool::ToText => return Ok(Some(Export::Text(pages))),
+            PageTool::Split => unreachable!("answered above"),
+        }
+        Ok(None)
+    }
+
+    /// Ask the system where an export goes.
+    fn pick_export_place(&self, what: &Export) -> Option<PathBuf> {
+        let current = self.tab().doc.as_ref()?.session.path();
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = current.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        if what.wants_folder() {
+            return dialog.set_title("Folder to write the files to").pick_folder();
+        }
+        let (kind, ext) = if matches!(what, Export::Html(_)) { ("Web page", "html") } else { ("Text", "txt") };
+        let stem = current.file_stem().map_or("document".into(), |s| s.to_string_lossy().into_owned());
+        let mut path = dialog.set_title("Export to").add_filter(kind, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file()?;
+        if path.extension().is_none() {
+            path.set_extension(ext);
+        }
+        Some(path)
+    }
+
+    pub(crate) fn draw_page_tool(&mut self, ctx: &egui::Context) {
+        let Some(mut ask) = self.tab().panels.page_ask.clone() else { return };
+        let Some(count) = self.tab().doc.as_ref().map(|d| d.page_count) else { return };
+        let (mut go, mut cancel, mut drag, mut choose) = (false, false, false, false);
+        let current = self.tab().view_state.page;
+        egui::Modal::new(self.panel_id("page-tool")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading(ask.heading());
+            ui.add_space(8.0);
+            if ask.tool != PageTool::Split {
+                ui.horizontal(|ui| {
+                    let label = ui.label("Pages:");
+                    ui.add(egui::TextEdit::singleline(&mut ask.pages).desired_width(150.0).hint_text("e.g. 1-3,7")).labelled_by(label.id);
+                    if ui.small_button("This page").clicked() {
+                        ask.pages = (current + 1).to_string();
+                    }
+                    if ui.small_button("All pages").clicked() {
+                        ask.pages = "all".into();
+                    }
+                    ui.weak(format!("of {count}"));
+                });
+                ui.add_space(8.0);
+            }
+            match ask.tool {
+                PageTool::Crop => {
+                    egui::Grid::new("crop-margins").num_columns(4).show(ui, |ui| {
+                        for (i, side) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
+                            ui.label(side);
+                            ui.add(egui::DragValue::new(&mut ask.margins_mm[i]).range(0.0..=5000.0).speed(0.5).max_decimals(1).suffix(" mm"));
+                            if i % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    drag = ui.button("Drag an area on the page").clicked();
+                    ui.weak("What is cropped off is hidden, not removed from the file.");
+                }
+                PageTool::Resize => {
+                    ui.horizontal(|ui| {
+                        let name = ask.paper.paper.map_or("Custom", |i| PAPERS[i].0);
+                        egui::ComboBox::from_id_salt("resize-paper").selected_text(name).show_ui(ui, |ui| {
+                            for (i, (name, ..)) in PAPERS.iter().enumerate() {
+                                ui.selectable_value(&mut ask.paper.paper, Some(i), *name);
+                            }
+                            ui.selectable_value(&mut ask.paper.paper, None, "Custom");
+                        });
+                        if ask.paper.paper.is_some() {
+                            ui.selectable_value(&mut ask.paper.landscape, false, "Portrait");
+                            ui.selectable_value(&mut ask.paper.landscape, true, "Landscape");
+                        } else {
+                            let sides = PAGE_SIDE_PT.start() * MM..=PAGE_SIDE_PT.end() * MM;
+                            ui.add(egui::DragValue::new(&mut ask.paper.custom_mm.0).range(sides.clone()).suffix(" mm"));
+                            ui.label("×");
+                            ui.add(egui::DragValue::new(&mut ask.paper.custom_mm.1).range(sides).suffix(" mm"));
+                        }
+                    });
+                    ui.weak("The content is scaled to fit and centred. A measuring scale is kept right.");
+                }
+                PageTool::Replace => {
+                    ui.horizontal(|ui| {
+                        choose = ui.button("Choose file\u{2026}").clicked();
+                        if let Some((path, theirs)) = &ask.source {
+                            ui.label(format!("{} ({theirs} pages)", path.file_name().unwrap_or_default().to_string_lossy()));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let label = ui.label("Its pages:");
+                        ui.add(egui::TextEdit::singleline(&mut ask.source_pages).desired_width(150.0)).labelled_by(label.id);
+                    });
+                }
+                PageTool::Split => {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut ask.split_by, SplitBy::Every, "Every");
+                        ui.add(egui::DragValue::new(&mut ask.every).range(1..=count.max(1)));
+                        ui.label(if ask.every == 1 { "page" } else { "pages" });
+                    });
+                    ui.radio_value(&mut ask.split_by, SplitBy::Bookmarks, "At each top-level bookmark");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut ask.split_by, SplitBy::Ranges, "These pages:");
+                        let field = ui.add(egui::TextEdit::singleline(&mut ask.ranges).desired_width(200.0).hint_text("1-3; 4-6; 7,9"));
+                        if field.has_focus() {
+                            ask.split_by = SplitBy::Ranges;
+                        }
+                    });
+                    ui.weak("Each part becomes a file of its own. This document does not change.");
+                }
+                PageTool::ToImage => {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ask.jpeg, false, "PNG");
+                        ui.selectable_value(&mut ask.jpeg, true, "JPEG");
+                        ui.separator();
+                        for dpi in [72, 150, 300, 600] {
+                            ui.selectable_value(&mut ask.dpi, dpi, dpi.to_string());
+                        }
+                        ui.label("dpi");
+                    });
+                }
+                PageTool::ExportImages => {
+                    ui.horizontal(|ui| {
+                        ui.label("Leave out pictures smaller than");
+                        ui.add(egui::DragValue::new(&mut ask.smallest).range(1..=10_000).suffix(" px"));
+                    });
+                }
+                PageTool::ToHtml => {
+                    ui.weak("One file that looks like the pages. Its words can be selected and searched.");
+                }
+                PageTool::ToText => {
+                    ui.weak("The words only, in one .txt file.");
+                }
+            }
+            if let Some(problem) = &ask.problem {
+                ui.add_space(6.0);
+                ui.colored_label(theme::danger(), problem);
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                go = ui.button(ask.does()).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.tab_mut().panels.page_ask = None;
+            return;
+        }
+        if drag {
+            self.tab_mut().panels.page_ask = None;
+            self.arm_tool(Tool::CropArea, current);
+            return;
+        }
+        self.tab_mut().panels.page_ask = Some(ask.clone());
+        if choose {
+            if let Some(path) = rfd::FileDialog::new().set_title("Replace with pages from").add_filter("PDF", &["pdf"]).pick_file() {
+                self.replace_with_file(&path);
+            }
+        }
+        if go {
+            let done = self.run_page_tool(&ask).and_then(|export| match export {
+                None => Ok(true),
+                // Closed without a place: the window stays, so nothing typed is lost.
+                Some(what) => match self.pick_export_place(&what) {
+                    None => Ok(false),
+                    Some(dest) => self.start_export(what, dest).map(|()| true),
+                },
+            });
+            match done {
+                Ok(true) => self.tab_mut().panels.page_ask = None,
+                Ok(false) => {}
+                Err(why) => {
+                    if let Some(ask) = &mut self.tab_mut().panels.page_ask {
+                        ask.problem = Some(why);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "page_tools_tests.rs"]
+mod tests;

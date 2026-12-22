@@ -112,6 +112,7 @@ impl Command {
             | Command::SetPageRotation { .. }
             | Command::SetPageCrop { .. }
             | Command::SetPageSize { .. }
+            | Command::ResizePages { .. }
             | Command::ImportPages { .. }
             | Command::ReplacePage { .. } => true,
             Command::Batch { commands } => commands.iter().any(Command::changes_frames),

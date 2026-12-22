@@ -32,7 +32,7 @@ pub struct Viewport {
 /// A page's `/VP` as it was: `None` when it had none. What an undo puts back.
 pub type StoredViewports = Option<Vec<u8>>;
 
-fn number(value: f64) -> Object {
+pub(super) fn number(value: f64) -> Object {
     // Rust prints an `f64` in full and never with an exponent, as PDF needs.
     Object::Number(format!("{value}").into_bytes())
 }
@@ -114,18 +114,18 @@ fn trimmed(value: f64) -> String {
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').into() } else { text }
 }
 
-fn as_dict(file: &File<'_>, object: Option<&Object>) -> Option<Dict> {
+pub(super) fn as_dict(file: &File<'_>, object: Option<&Object>) -> Option<Dict> {
     file.resolve(object?).ok()?.as_dict().cloned()
 }
 
-fn as_array(file: &File<'_>, object: Option<&Object>) -> Option<Vec<Object>> {
+pub(super) fn as_array(file: &File<'_>, object: Option<&Object>) -> Option<Vec<Object>> {
     match file.resolve(object?).ok()? {
         Object::Array(items) => Some(items),
         _ => None,
     }
 }
 
-fn four(file: &File<'_>, object: Option<&Object>) -> Option<[f64; 4]> {
+pub(super) fn four(file: &File<'_>, object: Option<&Object>) -> Option<[f64; 4]> {
     let v: Option<Vec<f64>> =
         as_array(file, object)?.iter().map(|n| file.resolve(n).ok()?.as_f64().filter(|n| n.is_finite())).collect();
     let v: [f64; 4] = v?.try_into().ok()?;
@@ -166,11 +166,11 @@ fn viewport(file: &File<'_>, object: &Object) -> Option<Viewport> {
 }
 
 /// `/RL`, which is also what a `/Measure` without a subtype is.
-fn is_rectilinear(measure: &Dict) -> bool {
+pub(super) fn is_rectilinear(measure: &Dict) -> bool {
     measure.get(b"Subtype").or(measure.get(b"SubType")).is_none_or(|s| s.as_name() == Some(b"RL"))
 }
 
-fn pages_of(file: &File<'_>) -> Result<Vec<super::flatten::PageAt>> {
+pub(super) fn pages_of(file: &File<'_>) -> Result<Vec<super::flatten::PageAt>> {
     let root = as_dict(file, file.trailer().get(b"Root"))
         .ok_or_else(|| PdfError::InvalidArgument("the file has no catalogue".into()))?;
     let mut pages = Vec::new();
@@ -194,15 +194,41 @@ pub fn read_viewports(file: &File<'_>) -> Result<Vec<Vec<Viewport>>> {
         .collect())
 }
 
-fn media_box(file: &File<'_>, page: &Dict) -> Option<[f64; 4]> {
+/// What a page says under `key`, or the page tree above it does.
+pub(super) fn inherited(file: &File<'_>, page: &Dict, key: &[u8]) -> Option<Object> {
     let mut node = page.clone();
     for _ in 0..64 {
-        if let Some(found) = four(file, node.get(b"MediaBox")) {
+        if let Some(found) = node.get(key).and_then(|v| file.resolve(v).ok()).filter(|v| *v != Object::Null) {
             return Some(found);
         }
         node = as_dict(file, node.get(b"Parent"))?;
     }
     None
+}
+
+fn media_box(file: &File<'_>, page: &Dict) -> Option<[f64; 4]> {
+    four(file, Some(&inherited(file, page, b"MediaBox")?))
+}
+
+/// A drawing scale for a page made `s` times the size, so that everything still
+/// measures what it did. `None` for a map's, or for no scale at all.
+pub(super) fn scaled_measure(file: &File<'_>, measure: Option<&Object>, s: f64) -> Option<Object> {
+    let mut measure = as_dict(file, measure).filter(is_rectilinear)?;
+    let mut across = None;
+    for key in [&b"X"[..], b"Y"] {
+        let Some((factor, unit)) = first_format(file, &measure, key) else { continue };
+        let factor = factor / s;
+        let mut formats = as_array(file, measure.get(key))?;
+        let mut first = as_dict(file, formats.first())?;
+        first.set(b"C", number(factor));
+        first.set(EXACT, text(&format!("{factor}")));
+        formats[0] = Object::Dict(first);
+        measure.set(key, Object::Array(formats));
+        across = across.or(Some((factor, unit)));
+    }
+    let (factor, unit) = across?;
+    measure.set(b"R", text(&format!("1 in = {} {unit}", trimmed(factor * 72.0))));
+    Some(Object::Dict(measure))
 }
 
 /// `object` with nothing left to look up, so it can outlive this file.

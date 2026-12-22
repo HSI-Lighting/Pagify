@@ -42,6 +42,17 @@ impl Session {
         Ok(Session { handle, path: std::sync::Mutex::new(path), generation, frames: Default::default() })
     }
 
+    /// The document as it is now, opened again on its own, in memory: for work
+    /// that must not hold up or change the one on screen.
+    pub fn copy(&self) -> Result<Self> {
+        let bytes = self.current_bytes()?;
+        let handle = registry::insert_with(move || {
+            Ok(Box::new(PdfiumDocument::open_bytes(bytes, None)?) as Box<dyn Document>)
+        })?;
+        let generation = registry::with_session(handle, |s| Ok(s.history.generation_counter()))?;
+        Ok(Session { handle, path: std::sync::Mutex::new(self.path()), generation, frames: Default::default() })
+    }
+
     pub fn path(&self) -> PathBuf {
         self.path.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

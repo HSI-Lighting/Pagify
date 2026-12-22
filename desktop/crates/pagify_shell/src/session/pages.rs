@@ -50,8 +50,34 @@ impl Session {
 
     /// Bring pages in from another file.
     pub fn import_from(&self, source: &Path, pages: &[usize], at: usize) -> Result<usize> {
+        self.execute(Self::import_command(source, pages, at)?).map(|state| state.page_count)
+    }
+
+    /// Put `with` of another file where `pages` are, which need not be as many.
+    /// They go in where the first of `pages` was; one undo puts it all back.
+    pub fn replace_from(&self, pages: &[usize], source: &Path, with: &[usize]) -> Result<usize> {
+        let mut pages = pages.to_vec();
+        pages.sort_unstable();
+        pages.dedup();
+        let (Some(&at), false) = (pages.first(), with.is_empty()) else {
+            return Err(pdf_core::PdfError::InvalidArgument("no pages to replace".into()));
+        };
+        // In first, so the document is never without a page. Out from the back.
+        let mut commands = vec![Self::import_command(source, with, at)?];
+        commands.extend(
+            pages.iter().rev().map(|p| pdf_core::command::Command::DeletePage { index: p + with.len() }),
+        );
+        self.execute(pdf_core::command::Command::Batch { commands }).map(|state| state.page_count)
+    }
+
+    /// See [`pdf_core::document::Document::pictures_on`].
+    pub fn pictures_on(&self, page: usize, smallest: u32) -> Result<Vec<pdf_core::document::Picture>> {
+        registry::with_session(self.handle, |s| s.document.pictures_on(page, smallest))
+    }
+
+    fn import_command(source: &Path, pages: &[usize], at: usize) -> Result<pdf_core::command::Command> {
         let source = Session::open(source)?;
-        let command = registry::with_session(source.handle, |src| {
+        registry::with_session(source.handle, |src| {
             let mut slice = src
                 .document
                 .as_document_mut()
@@ -63,8 +89,6 @@ impl Session {
                 .ok_or(pdf_core::PdfError::Unsupported("reading those pages"))
                 .and_then(|d| d.save_full_copy(&mut bytes).map(|_| ()))?;
             Ok(pdf_core::command::Command::ImportPages { at, pdf: bytes })
-        })?;
-
-        self.execute(command).map(|state| state.page_count)
+        })
     }
 }

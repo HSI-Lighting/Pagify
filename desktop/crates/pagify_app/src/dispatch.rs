@@ -478,6 +478,7 @@ impl crate::PagifyApp {
             Effect::SaveAsDialog => self.save_as_dialog(),
             Effect::NewBlank { size, path } => self.new_blank(&path, size),
             Effect::NewBlankDialog(size) => self.new_blank_dialog(size),
+            Effect::PageToolWindow(tool) => self.open_page_tool(tool),
             Effect::BlankPaperWindow => self.ui_state.blank_paper = Some(Default::default()),
             Effect::RunExtract { pages, dest } => self.extract(&pages, &dest),
             Effect::RunImport { source, pages } => self.import(&source, &pages),
@@ -558,7 +559,7 @@ impl crate::PagifyApp {
             Effect::ToggleOrganizeGrid => self.toggle_organize_grid(),
             Effect::ToggleAppearance => self.toggle_appearance(),
             Effect::RunDuplicatePages(spec) => self.duplicate_pages(&spec),
-            Effect::RunCropPages { pages, margin } => self.crop_pages(&pages, margin),
+            Effect::RunCropPages { pages, margin } => self.crop_pages(&pages, [margin; 4]),
             Effect::RunResizePages { pages, width_pt, height_pt } => {
                 self.resize_pages(&pages, width_pt, height_pt)
             }

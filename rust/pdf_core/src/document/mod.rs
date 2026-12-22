@@ -710,6 +710,12 @@ pub trait Document: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The pictures drawn on a page themselves, for saving as files: those inside
+    /// a group too, and none smaller than `smallest` pixels on either side.
+    fn pictures_on(&self, _page_index: usize, _smallest: u32) -> Result<Vec<Picture>> {
+        Err(PdfError::Unsupported("taking pictures out of this document"))
+    }
+
     /// The bytes of the font one text run is drawn in, if it can be had.
     ///
     /// **What Obfuscate needs and [`crate::crypto::tweak::coverage`] cannot
@@ -1706,15 +1712,12 @@ pub trait DocumentMut {
         false
     }
 
-    /// Transform everything on a page by `[a, b, c, d, e, f]`.
-    ///
-    /// PDF's own matrix order. Used to scale content when a page changes size —
-    /// without it, resizing a sheet only reveals or hides margin, which is not
-    /// what anybody means by *resize*.
-    fn transform_page(&mut self, index: usize, matrix: [f32; 6]) -> Result<()>;
-
-    /// Set the sheet size, in points. Sets the crop box to match.
-    fn set_page_media(&mut self, index: usize, width_pt: f32, height_pt: f32) -> Result<()>;
+    /// Put these pages on a sheet of this size, as each is seen: scaled by one
+    /// factor and centred, with its marks and its measuring scale. Returns the
+    /// document as it was, for [`Self::restore_document`].
+    fn resize_pages(&mut self, _pages: &[usize], _width_pt: f32, _height_pt: f32) -> Result<Vec<u8>> {
+        Err(PdfError::Unsupported("resizing a page of this document"))
+    }
 
     // ------------------------------------------------------------ annotation --
 
@@ -2947,6 +2950,15 @@ pub struct LockedItem {
     /// the chequerboard the badge draws, over a picture that was never
     /// removed. See [`DocumentMut::repair_locks`].
     pub stale: bool,
+}
+
+/// A picture taken out of a page — see [`Document::pictures_on`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picture {
+    /// The file's own JPEG, byte for byte.
+    Jpeg(Vec<u8>),
+    /// Straight RGBA.
+    Pixels { rgba: Vec<u8>, width: u32, height: u32 },
 }
 
 /// An image on a page, as the file stores it.

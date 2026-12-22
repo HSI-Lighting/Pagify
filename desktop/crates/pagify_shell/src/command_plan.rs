@@ -179,6 +179,8 @@ pub enum Effect {
     NewBlankDialog((f32, f32)),
     /// Ask what paper.
     BlankPaperWindow,
+    /// Ask what a page tool needs.
+    PageToolWindow(crate::verbs::PageTool),
     /// Extract pages to a file.
     RunExtract { pages: String, dest: std::path::PathBuf },
     /// Import pages from a file.
@@ -380,6 +382,7 @@ pub fn plan(verb: &Verb, env: &CommandEnv) -> Option<Vec<Effect>> {
         Verb::BlankDoc { size, path } => vec![Effect::NewBlank { size: *size, path: path.clone() }],
         Verb::BlankDocDialog(size) => vec![Effect::NewBlankDialog(*size)],
         Verb::BlankDocWindow => vec![Effect::BlankPaperWindow],
+        Verb::PageToolWindow(tool) => vec![Effect::PageToolWindow(*tool)],
         Verb::Extract { pages, dest } => {
             vec![Effect::RunExtract { pages: pages.clone(), dest: dest.clone() }]
         }
@@ -634,6 +637,10 @@ mod tests {
             ),
             (Verb::BlankDocDialog((612.0, 792.0)), vec![Effect::NewBlankDialog((612.0, 792.0))]),
             (Verb::BlankDocWindow, vec![Effect::BlankPaperWindow]),
+            (
+                Verb::PageToolWindow(crate::verbs::PageTool::Split),
+                vec![Effect::PageToolWindow(crate::verbs::PageTool::Split)],
+            ),
             (
                 Verb::Extract { pages: "1-2".into(), dest: "o.pdf".into() },
                 vec![Effect::RunExtract { pages: "1-2".into(), dest: "o.pdf".into() }],
