@@ -476,6 +476,19 @@ impl PdfiumDocument {
         Ok(EditBase { bytes: self.readable_bytes()?, exact: false })
     }
 
+    /// [`Self::edit_base`], with marks placed since the signed bytes were kept.
+    ///
+    /// Those bytes do not hold them, and reopening from an edit of the bytes
+    /// alone took every such mark off the page. PDFium's incremental save is the
+    /// same bytes with the marks appended, so the signature stays good.
+    fn edit_base_with_marks(&self) -> Result<EditBase> {
+        let base = self.edit_base()?;
+        if !base.exact || !self.dirty {
+            return Ok(base);
+        }
+        Ok(EditBase { bytes: close_trailing_xref_object(self.save_with_flags(FPDF_INCREMENTAL)?), exact: true })
+    }
+
     /// The document's file byte for byte, when it is signed and nothing is
     /// pending inside PDFium that those bytes would not carry.
     ///
@@ -966,6 +979,35 @@ impl Document for PdfiumDocument {
     /// through Pagify's own writer starts from too ([`Self::readable_bytes`]).
     fn current_bytes(&self) -> Result<Vec<u8>> {
         self.readable_bytes()
+    }
+
+    fn page_scales(&self) -> Result<Vec<Vec<crate::document::DrawingScale>>> {
+        let base = self.edit_base()?;
+        let file = crate::pdf::File::parse(&base.bytes)?;
+        let mut out = Vec::new();
+        for (index, found) in crate::pdf::measure::read_viewports(&file)?.into_iter().enumerate() {
+            if found.is_empty() {
+                out.push(Vec::new());
+                continue;
+            }
+            let space = RawPage::open(self.document.handle(), index as i32)?.space()?;
+            out.push(
+                found
+                    .into_iter()
+                    .map(|v| {
+                        let [left, bottom, right, top] = v.bbox.map(|n| n as f32);
+                        let (l, t) = space.to_top_left(left, top);
+                        let (r, b) = space.to_top_left(right, bottom);
+                        crate::document::DrawingScale {
+                            area: Rect { left: l, top: t, right: r, bottom: b },
+                            units_per_point: v.units_per_point,
+                            unit: v.unit,
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        Ok(out)
     }
 
     fn page_count(&self) -> usize {
@@ -6931,6 +6973,30 @@ impl DocumentMut for PdfiumDocument {
             self.adopt_edit(&base, flat.bytes, was_secured, plus, permissions)?;
         }
         Ok(before)
+    }
+
+    fn set_page_scale(
+        &mut self,
+        pages: &[usize],
+        units_per_point: f64,
+        unit: &str,
+    ) -> Result<Vec<(usize, crate::pdf::measure::StoredViewports)>> {
+        let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
+        let base = self.edit_base_with_marks()?;
+        let file = crate::pdf::File::parse(&base.bytes)?;
+        let (replacements, before) = crate::pdf::measure::set_scale(&file, pages, units_per_point, unit)?;
+        let rewritten = Self::write_edit(&base, &file, &replacements, &[])?;
+        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)?;
+        Ok(before)
+    }
+
+    fn restore_page_scales(&mut self, before: &[(usize, crate::pdf::measure::StoredViewports)]) -> Result<()> {
+        let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
+        let base = self.edit_base_with_marks()?;
+        let file = crate::pdf::File::parse(&base.bytes)?;
+        let replacements = crate::pdf::measure::restore(&file, before)?;
+        let rewritten = Self::write_edit(&base, &file, &replacements, &[])?;
+        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)
     }
 
     fn restore_document(&mut self, bytes: Vec<u8>) -> Result<()> {

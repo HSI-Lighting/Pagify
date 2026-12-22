@@ -835,6 +835,13 @@ pub trait Document: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Every page's drawing scales, in drawing order: where two overlap, the
+    /// later one wins. Read from the whole file, so asked for when measuring
+    /// starts rather than while drawing.
+    fn page_scales(&self) -> Result<Vec<Vec<DrawingScale>>> {
+        Ok(Vec::new())
+    }
+
     /// Whether any page could hold a text mark ([`Self::text_marks`]).
     /// `false` is a promise that none does; `true` is only a maybe. Asking
     /// every page loads every page, which on a CAD set is most of the time
@@ -1211,6 +1218,15 @@ impl RemovedPage {
 pub struct SaveFixups<'a> {
     /// The font program for a PostScript name, when the app has it.
     pub find_face: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+}
+
+/// The scale one area of a page is drawn at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingScale {
+    /// Where it holds, top-left origin.
+    pub area: Rect,
+    pub units_per_point: f64,
+    pub unit: String,
 }
 
 /// What a fixed-up full copy did.
@@ -1869,6 +1885,22 @@ pub trait DocumentMut {
     /// file is saved.
     fn flatten_marks(&mut self) -> Result<Vec<u8>> {
         Err(PdfError::Unsupported("flattening this document"))
+    }
+
+    /// Say what scale these pages are drawn at, in the pages themselves, so it
+    /// goes with them when they move and other programs read it. Returns what
+    /// [`Self::restore_page_scales`] needs to undo it.
+    fn set_page_scale(
+        &mut self,
+        _pages: &[usize],
+        _units_per_point: f64,
+        _unit: &str,
+    ) -> Result<Vec<(usize, crate::pdf::measure::StoredViewports)>> {
+        Err(PdfError::Unsupported("setting a scale on this document"))
+    }
+
+    fn restore_page_scales(&mut self, _before: &[(usize, crate::pdf::measure::StoredViewports)]) -> Result<()> {
+        Err(PdfError::Unsupported("setting a scale on this document"))
     }
 
     /// Put the document back as `bytes` from [`Self::flatten_marks`] had it.

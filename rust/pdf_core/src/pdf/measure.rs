@@ -1,0 +1,282 @@
+//! The scale a page is drawn at, kept where every PDF program looks for it: the
+//! page's `/VP` viewports, each with a rectilinear `/Measure` (ISO 32000-1 12.9).
+//!
+//! **Exact, which the number alone cannot be.** PDFium holds every number as a
+//! 32-bit float and writes it back that way, so a factor set as `5 / 141.732…`
+//! came back seven digits long after one save. The full value is therefore also
+//! written as text, which PDFium copies through untouched, and is believed only
+//! while it still agrees with the number — another program that changes the scale
+//! changes `/C` and knows nothing of ours.
+
+use super::flatten::collect_pages;
+use super::object::Lexer;
+use super::{write_object, Dict, File, Object};
+use crate::error::{PdfError, Result};
+use std::collections::BTreeSet;
+
+/// The exact factor, as text, beside the `/X` format it belongs to.
+const EXACT: &[u8] = b"PagifyFactor";
+
+/// Real units per point, over one part of a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Viewport {
+    /// `[left, bottom, right, top]` in the page's own space.
+    pub bbox: [f64; 4],
+    pub units_per_point: f64,
+    pub unit: String,
+}
+
+/// A page's `/VP` as it was: `None` when it had none. What an undo puts back.
+pub type StoredViewports = Option<Vec<u8>>;
+
+fn number(value: f64) -> Object {
+    // Rust prints an `f64` in full and never with an exponent, as PDF needs.
+    Object::Number(format!("{value}").into_bytes())
+}
+
+fn name(text: &str) -> Object {
+    Object::Name(text.as_bytes().to_vec())
+}
+
+fn text(value: &str) -> Object {
+    let mut hex = String::new();
+    if value.is_ascii() {
+        value.bytes().for_each(|b| hex.push_str(&format!("{b:02X}")));
+    } else {
+        hex.push_str("FEFF");
+        value.encode_utf16().for_each(|u| hex.push_str(&format!("{u:04X}")));
+    }
+    Object::HexString(hex.into_bytes())
+}
+
+fn read_text(object: &Object) -> Option<String> {
+    let bytes = match object {
+        Object::LiteralString(raw) => super::encrypt::unescape(raw),
+        Object::HexString(raw) => {
+            let mut digits: Vec<u8> =
+                raw.iter().filter_map(|b| (*b as char).to_digit(16)).map(|d| d as u8).collect();
+            if digits.len() % 2 == 1 {
+                digits.push(0);
+            }
+            digits.chunks_exact(2).map(|p| p[0] << 4 | p[1]).collect()
+        }
+        _ => return None,
+    };
+    Some(match bytes.strip_prefix(&[0xFE, 0xFF]) {
+        Some(wide) => {
+            let units: Vec<u16> = wide.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+            String::from_utf16_lossy(&units)
+        }
+        None => bytes.iter().map(|b| *b as char).collect(),
+    })
+}
+
+fn dict(entries: Vec<(&[u8], Object)>) -> Object {
+    Object::Dict(Dict(entries.into_iter().map(|(k, v)| (k.to_vec(), v)).collect()))
+}
+
+/// The rectilinear `/Measure` for a scale. Also what a measurement carries.
+pub(crate) fn measure_dictionary(units_per_point: f64, unit: &str) -> Object {
+    let format = |unit: &str, factor: f64, exact: bool| {
+        let mut entries = vec![
+            (&b"Type"[..], name("NumberFormat")),
+            (b"U", text(unit)),
+            (b"C", number(factor)),
+            (b"D", number(1000.0)),
+        ];
+        if exact {
+            entries.push((EXACT, text(&format!("{factor}"))));
+        }
+        Object::Array(vec![dict(entries)])
+    };
+    dict(vec![
+        (b"Type", name("Measure")),
+        (b"Subtype", name("RL")),
+        (b"R", text(&format!("1 in = {} {unit}", trimmed(units_per_point * 72.0)))),
+        (b"X", format(unit, units_per_point, true)),
+        (b"D", format(unit, 1.0, false)),
+        (b"A", format(&format!("sq {unit}"), 1.0, false)),
+    ])
+}
+
+/// Six significant digits: for the sentence a person reads, never for a sum.
+fn trimmed(value: f64) -> String {
+    let digits = (5 - value.abs().max(1e-12).log10().floor() as i32).clamp(0, 17) as usize;
+    let text = format!("{value:.digits$}");
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').into() } else { text }
+}
+
+fn as_dict(file: &File<'_>, object: Option<&Object>) -> Option<Dict> {
+    file.resolve(object?).ok()?.as_dict().cloned()
+}
+
+fn as_array(file: &File<'_>, object: Option<&Object>) -> Option<Vec<Object>> {
+    match file.resolve(object?).ok()? {
+        Object::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+fn four(file: &File<'_>, object: Option<&Object>) -> Option<[f64; 4]> {
+    let v: Option<Vec<f64>> =
+        as_array(file, object)?.iter().map(|n| file.resolve(n).ok()?.as_f64().filter(|n| n.is_finite())).collect();
+    let v: [f64; 4] = v?.try_into().ok()?;
+    Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+}
+
+/// The first — largest — format of a `/X`, `/Y` or `/D` list: its factor and unit.
+fn first_format(file: &File<'_>, measure: &Dict, key: &[u8]) -> Option<(f64, String)> {
+    let first = as_dict(file, as_array(file, measure.get(key))?.first())?;
+    let number = file.resolve(first.get(b"C")?).ok()?.as_f64()?;
+    let exact = first
+        .get(EXACT)
+        .and_then(read_text)
+        .and_then(|t| t.parse::<f64>().ok())
+        .filter(|exact| (exact - number).abs() <= number.abs() * 1e-5);
+    let unit = read_text(&file.resolve(first.get(b"U")?).ok()?)?;
+    Some((exact.unwrap_or(number), unit))
+}
+
+fn viewport(file: &File<'_>, object: &Object) -> Option<Viewport> {
+    let viewport = as_dict(file, Some(object))?;
+    let bbox = four(file, viewport.get(b"BBox"))?;
+    let measure = as_dict(file, viewport.get(b"Measure"))?;
+    if !is_rectilinear(&measure) {
+        return None;
+    }
+    let (across, _) = first_format(file, &measure, b"X")?;
+    // A page stretched differently each way has no one scale to measure with.
+    if let Some((up, _)) = first_format(file, &measure, b"Y") {
+        if (up - across).abs() > across.abs() * 1e-5 {
+            return None;
+        }
+    }
+    let (distance, unit) = first_format(file, &measure, b"D")?;
+    let units_per_point = across * distance;
+    (units_per_point.is_finite() && units_per_point > 0.0 && !unit.trim().is_empty())
+        .then_some(Viewport { bbox, units_per_point, unit })
+}
+
+/// `/RL`, which is also what a `/Measure` without a subtype is.
+fn is_rectilinear(measure: &Dict) -> bool {
+    measure.get(b"Subtype").or(measure.get(b"SubType")).is_none_or(|s| s.as_name() == Some(b"RL"))
+}
+
+fn pages_of(file: &File<'_>) -> Result<Vec<super::flatten::PageAt>> {
+    let root = as_dict(file, file.trailer().get(b"Root"))
+        .ok_or_else(|| PdfError::InvalidArgument("the file has no catalogue".into()))?;
+    let mut pages = Vec::new();
+    if let Some(tree) = root.get(b"Pages") {
+        collect_pages(file, tree, None, 0, &mut BTreeSet::new(), &mut pages)?;
+    }
+    Ok(pages)
+}
+
+/// Every page's scales, in drawing order: where two overlap, the later one wins.
+pub fn read_viewports(file: &File<'_>) -> Result<Vec<Vec<Viewport>>> {
+    Ok(pages_of(file)?
+        .iter()
+        .map(|page| {
+            as_array(file, page.dict.get(b"VP"))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|v| viewport(file, v))
+                .collect()
+        })
+        .collect())
+}
+
+fn media_box(file: &File<'_>, page: &Dict) -> Option<[f64; 4]> {
+    let mut node = page.clone();
+    for _ in 0..64 {
+        if let Some(found) = four(file, node.get(b"MediaBox")) {
+            return Some(found);
+        }
+        node = as_dict(file, node.get(b"Parent"))?;
+    }
+    None
+}
+
+/// `object` with nothing left to look up, so it can outlive this file.
+fn direct(file: &File<'_>, object: &Object, depth: usize) -> Result<Object> {
+    if depth > 16 {
+        return Err(PdfError::InvalidArgument("the page's measuring scale nests too deeply".into()));
+    }
+    Ok(match file.resolve(object)? {
+        Object::Array(items) => {
+            Object::Array(items.iter().map(|i| direct(file, i, depth + 1)).collect::<Result<_>>()?)
+        }
+        Object::Dict(d) => Object::Dict(Dict(
+            d.0.iter()
+                .map(|(k, v)| Ok((k.clone(), direct(file, v, depth + 1)?)))
+                .collect::<Result<_>>()?,
+        )),
+        other => other,
+    })
+}
+
+/// The page objects to replace, and what each page's `/VP` was before.
+type Edited = (Vec<(u32, Vec<u8>)>, Vec<(usize, StoredViewports)>);
+
+fn edit(
+    file: &File<'_>,
+    wanted: &[usize],
+    change: impl Fn(usize, &Dict) -> Result<Option<Object>>,
+) -> Result<Edited> {
+    let pages = pages_of(file)?;
+    let (mut replacements, mut before) = (Vec::new(), Vec::new());
+    for &index in wanted {
+        let page = pages
+            .get(index)
+            .ok_or(PdfError::PageOutOfRange { index, count: pages.len() })?;
+        let old = page.dict.get(b"VP").map(|vp| direct(file, vp, 0)).transpose()?;
+        before.push((index, old.map(|o| {
+            let mut out = Vec::new();
+            write_object(&mut out, &o);
+            out
+        })));
+        let mut dict = page.dict.clone();
+        match change(index, &page.dict)? {
+            Some(vp) => dict.set(b"VP", vp),
+            None => dict.remove(b"VP"),
+        }
+        let mut body = Vec::new();
+        write_object(&mut body, &Object::Dict(dict));
+        replacements.push((page.number, body));
+    }
+    Ok((replacements, before))
+}
+
+/// One scale over the whole of each page in `wanted`. A viewport that is not a
+/// plain drawing scale — a map's — is kept.
+pub(crate) fn set_scale(file: &File<'_>, wanted: &[usize], units_per_point: f64, unit: &str) -> Result<Edited> {
+    if !(units_per_point.is_finite() && units_per_point > 0.0) || unit.trim().is_empty() {
+        return Err(PdfError::InvalidArgument("a scale needs a positive factor and a unit".into()));
+    }
+    edit(file, wanted, |_, page| {
+        let mut kept: Vec<Object> = as_array(file, page.get(b"VP")).unwrap_or_default();
+        kept.retain(|v| {
+            as_dict(file, Some(v))
+                .and_then(|v| as_dict(file, v.get(b"Measure")))
+                .is_some_and(|m| !is_rectilinear(&m))
+        });
+        let bbox = media_box(file, page)
+            .ok_or_else(|| PdfError::InvalidArgument("that page does not say how big it is".into()))?;
+        kept.push(dict(vec![
+            (b"Type", name("Viewport")),
+            (b"BBox", Object::Array(bbox.iter().map(|n| number(*n)).collect())),
+            (b"Measure", measure_dictionary(units_per_point, unit.trim())),
+        ]));
+        Ok(Some(Object::Array(kept)))
+    })
+}
+
+/// Put back what [`set_scale`] reported.
+pub(crate) fn restore(file: &File<'_>, before: &[(usize, StoredViewports)]) -> Result<Vec<(u32, Vec<u8>)>> {
+    let wanted: Vec<usize> = before.iter().map(|(index, _)| *index).collect();
+    edit(file, &wanted, |index, _| {
+        let stored = before.iter().find(|(i, _)| *i == index).and_then(|(_, vp)| vp.as_ref());
+        stored.map(|bytes| Lexer::new(bytes, 0).object()).transpose()
+    })
+    .map(|(replacements, _)| replacements)
+}
