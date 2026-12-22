@@ -537,6 +537,38 @@ mod tests {
         Preview::new(pdf_with(catalog, page, objects)).expect("hayro reads it").differs_because(0)
     }
 
+    /// A picture cut into strips, each clipped to its own box, joins without a
+    /// line of the page showing through — DIALux writes its renders so, and the
+    /// joins hardly ever fall on whole pixels (reported from use, 2026-12-22).
+    #[test]
+    fn a_picture_in_clipped_strips_shows_no_lines_where_they_join() {
+        let strips: String = (0..6)
+            .map(|i| {
+                let y = 60.0 + 31.56 * i as f64;
+                format!("q 20.3 {y} 150.5 31.56 re W* n q 150.5 0 0 31.56 20.3 {y} cm /Im0 Do Q Q\n")
+            })
+            .collect();
+        let bytes = pdf_with(
+            "",
+            "/Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >>",
+            &[
+                &format!("<< /Length {} >>\nstream\n{strips}\nendstream", strips.len()),
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\0\nendstream",
+            ],
+        );
+        let preview = Preview::new(bytes).expect("hayro reads it");
+        for step in 0..60 {
+            let scale = 0.4 + step as f32 * 0.093;
+            let drawn = preview.render_scaled(0, scale).expect("hayro draws it");
+            // Down the middle of the picture, clear of its top and bottom edges.
+            let (x, top, bottom) = ((95.0 * scale) as u32, (52.0 * scale) as u32 + 1, (238.0 * scale) as u32);
+            for y in top..bottom {
+                let light = drawn.pixels[((y * drawn.width + x) * 4) as usize];
+                assert_eq!(light, 0, "a line across the picture at {scale} pixels a point, row {y}");
+            }
+        }
+    }
+
     /// A font that is not in the file is drawn by each renderer from fonts of
     /// its own — alike for the standard fonts, which both carry, but not for
     /// anything else (Calibri), wherever on the page it is used.

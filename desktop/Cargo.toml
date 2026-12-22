@@ -21,6 +21,8 @@ members  = ["crates/pagify_shell", "crates/pagify_app", "crates/pagify_issue"]
 # ---------------------------------------------------------------------------
 [patch.crates-io]
 pdfium-render = { path = "../rust/vendor/pdfium-render" }
+# One change, to how it clips pictures: see ../rust/vendor/hayro/PAGIFY.md.
+hayro = { path = "../rust/vendor/hayro" }
 
 [workspace.package]
 edition = "2021"
