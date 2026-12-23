@@ -65,6 +65,8 @@ pub(crate) struct CommentsPanel {
     /// Picked since the list was last drawn, so it is brought into view.
     show: bool,
     pub(crate) typing: Option<Typing>,
+    /// The comment to answer, once the list is read.
+    reply_to: Option<(usize, usize)>,
 }
 
 impl CommentsPanel {
@@ -222,6 +224,13 @@ impl PagifyApp {
         self.act_on_comment(panel, act)
     }
 
+    /// The Review tab, with the answer to this comment open to be typed.
+    pub(crate) fn reply_to(&mut self, comment: (usize, usize)) {
+        let tab = self.tab_mut();
+        tab.ribbon = crate::Tab::Review;
+        tab.panels.comments.get_or_insert_default().reply_to = Some(comment);
+    }
+
     /// Whether the comment picked is what this button of the Review tab makes it.
     pub(crate) fn comment_is(&self, command: &str) -> bool {
         let Some(what) = command.strip_prefix("comments ") else { return false };
@@ -276,6 +285,14 @@ impl PagifyApp {
             }
         }
         if panel.read_at == Some(now) {
+            if let Some((page, index)) = panel.reply_to.take() {
+                if panel.at((page, index)).is_some() {
+                    (panel.picked, panel.show) = (Some((page, index)), true);
+                    panel.type_for(page, index, false, "");
+                } else {
+                    self.say_error("that comment is not in the list, so it cannot be answered.");
+                }
+            }
             return;
         }
         let Some(doc) = &self.tab().doc else { return };

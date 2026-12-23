@@ -22,6 +22,20 @@ impl Session {
         registry::with_session(self.handle, |s| s.document.plain_bytes())
     }
 
+    /// Whether the document has a form in it.
+    pub fn has_form(&self) -> bool {
+        registry::with_session(self.handle, |s| Ok(s.document.has_form())).unwrap_or(false)
+    }
+
+    /// Fields read from [`Self::plain_bytes`], put where the pages show them.
+    pub fn place_fields(&self, fields: &mut [pdf_core::pdf::form::Field]) {
+        for w in fields.iter_mut().flat_map(|f| &mut f.widgets) {
+            let [left, top, right, bottom] = w.rect;
+            let r = self.frame(w.page).rect(pdf_core::document::Rect { left, top, right, bottom });
+            w.rect = [r.left, r.top, r.right, r.bottom];
+        }
+    }
+
     /// The name and the bytes of an attached file.
     pub fn attached_file(&self, page: usize, index: usize) -> Result<(String, Vec<u8>)> {
         registry::with_session(self.handle, |s| s.document.attached_file(page, index))

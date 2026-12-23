@@ -485,6 +485,21 @@ impl PagifyApp {
         })
     }
 
+    /// The place in the page's list of the topmost comment under `at`, marked words and
+    /// pencil lines too.
+    pub(crate) fn comment_under(&self, page: usize, at: AppPoint) -> Option<usize> {
+        let marks = self.tab().doc.as_ref()?.session.annotations(page).ok()?;
+        let n = marks.iter().rposition(|m| {
+            let reach = match &m.annotation {
+                Annotation::Highlight { rects, .. } | Annotation::Underline { rects, .. } | Annotation::StrikeOut { rects, .. } | Annotation::Squiggly { rects, .. } => rects.clone(),
+                Annotation::Ink { strokes, .. } => strokes.iter().flat_map(|s| crate::measuring::along(s)).collect(),
+                other => grips(other),
+            };
+            reach.iter().any(|r| within(r, at, 2.0))
+        })?;
+        with_partner(&marks, n).first().copied()
+    }
+
     pub(crate) fn undo_generation(&self) -> u64 {
         self.tab().doc.as_ref().map_or(0, |d| d.session.undo_generation())
     }

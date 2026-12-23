@@ -126,6 +126,7 @@ impl PagifyApp {
             SmallTool::FromClipboard => return self.from_clipboard(),
             SmallTool::Combine => return self.open_combine(),
             SmallTool::PageMarks(on) => return self.open_page_marks(on),
+            SmallTool::Form(tool) => return self.form_tool(tool),
             _ => {}
         }
         if self.tab().doc.is_none() {

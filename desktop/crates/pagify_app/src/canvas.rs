@@ -962,6 +962,7 @@ impl crate::PagifyApp {
 
     pub(crate) fn draw_pages(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, command_id: egui::Id) {
         self.turn_with_the_wheel(ui);
+        self.refresh_form(ctx);
         // Whatever changed the page being read, its row is the one to show.
         let reading = self.tab().view_state.page;
         if self.tab_mut().doc.as_mut().is_some_and(|d| d.strip.show(reading)) {
@@ -1255,6 +1256,7 @@ impl crate::PagifyApp {
                         // that spot, and the page covers every badge on it — so
                         // declaring the badges first meant the page swallowed
                         // every click and a padlock could never be pressed.
+                        self.draw_form_fields(ui.painter(), page, view);
                         self.draw_lock_badges(ui, page, view);
                         self.draw_picked_layer(ui, page, view);
                         self.draw_object_selection(ui, page, view);
@@ -1287,6 +1289,7 @@ impl crate::PagifyApp {
                         // clicking. Drawn last, it is simply clickable.
                         self.draw_run_editor(ui, page, view, textless.as_ref());
                         self.draw_new_text_box(ui, page, view);
+                        self.draw_field_entry(ui, page, view);
                     }
                 }
 
@@ -1990,6 +1993,12 @@ impl crate::PagifyApp {
             overlay::draw_snap(ui.painter(), view.to_screen(snapped.at), snapped.kind, theme::snap());
         }
 
+        // A field of a form, before anything that could be over it.
+        let pressed = Self::pressed_at(ui, view, at);
+        if self.interact_form(ui, &response, page, at, pressed) {
+            return;
+        }
+
         // A placed-but-unapplied signature, picked with **no tool pending** —
         // before the object tool's own check. Unlike the object tool, this
         // only takes the gesture when it actually found something to do with
@@ -2015,7 +2024,6 @@ impl crate::PagifyApp {
         // A placed comment: only with nothing in hand, Edit Object included, since
         // that is where somebody goes to move things.
         if self.tab().tool.is_none() {
-            let pressed = Self::pressed_at(ui, view, at);
             if self.interact_comments(ui, &response, page, at, pressed) {
                 return;
             }
@@ -2459,6 +2467,8 @@ impl crate::PagifyApp {
                 // Where the pointer was, kept for the menu built on a later
                 // frame — the same reason `selected_image` is kept.
                 self.tab_mut().selection.right_clicked_at = Some((page, at));
+                let comment = self.comment_under(page, at);
+                self.tab_mut().selection.right_clicked_comment = comment.map(|index| (page, index));
                 // See `right_click_text_actions`'s own doc: computed once,
                 // here, rather than by the menu on every frame it is open.
                 self.tab_mut().selection.right_click_text_actions = Some(self.compute_right_click_text_actions(page, at));
@@ -2497,6 +2507,14 @@ impl crate::PagifyApp {
                 // "wherever the pointer is" (see below) already means a link
                 // is reached the same way any other page content is.
                 self.context_menu_link(ui, page);
+                let comment = self.tab().selection.right_clicked_comment.filter(|(p, _)| *p == page);
+                if let Some(comment) = comment {
+                    if ui.button("Reply").clicked() {
+                        self.reply_to(comment);
+                        ui.close();
+                    }
+                    ui.separator();
+                }
                 self.context_menu_text(ui, page, over_text);
                 self.context_menu_protect(ui, over_text, over_image);
                 self.context_menu_layers(ui, page);

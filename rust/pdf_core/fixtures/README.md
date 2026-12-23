@@ -435,3 +435,11 @@ openssl pkcs12 -export -inkey leaf.key -in leaf.crt -passout pass:pagify \
 The private keys are not committed; the roots cannot issue anything more.
 That is the point of a fixture root — and the reason HSI's real root will be
 minted by the issuing tool on an offline machine, not by these commands.
+
+## Forms
+
+`form-full.pdf` has one field of every kind on two pages, with number, date and total
+formats, a turned field, a field shown twice, a locked one and two buttons. Made for these
+tests with PyMuPDF. `foxit-form.pdf` was made in Foxit PDF Editor, `foxit-form-filled.pdf`
+is the same form filled in there, and `foxit-answers.fdf`, `.xfdf` and `.csv` are its
+answers as Foxit exports them. All the answers are made up.

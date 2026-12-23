@@ -3246,6 +3246,7 @@ dependencies = [
  "oslog",
  "p12",
  "pdfium-render",
+ "quick-xml",
  "rand_core 0.6.4",
  "rten",
  "rten-imageproc",

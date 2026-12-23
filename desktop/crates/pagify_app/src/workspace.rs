@@ -25,6 +25,9 @@ impl crate::PagifyApp {
     /// window — which, if it is the last window, quits the app, matching what
     /// closing today's one and only window does.
     pub(crate) fn close_tab(&mut self, index: usize) {
+        if index == self.active_tab && !self.finish_field() {
+            return;
+        }
         if self.would_lose_work_in_tab(index) {
             self.active_tab = index;
             self.tab_mut().closing = Some(Closing::Tab(index));

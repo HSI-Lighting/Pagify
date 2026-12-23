@@ -572,6 +572,11 @@ pub trait Document: Send + Sync {
         Ok(self.bookmarks()?.into_iter().map(|(title, page)| (0, title, page)).collect())
     }
 
+    /// Whether the document has a form in it.
+    fn has_form(&self) -> bool {
+        false
+    }
+
     /// What the file calls a page — "iv", "A-3" — where that is not its number.
     fn page_label(&self, _index: usize) -> Option<String> {
         None

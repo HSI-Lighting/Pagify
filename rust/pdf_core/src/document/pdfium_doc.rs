@@ -1917,6 +1917,11 @@ impl Document for PdfiumDocument {
         Ok(out)
     }
 
+    fn has_form(&self) -> bool {
+        // Safety: the document is live for the call.
+        pdfium().is_ok_and(|p| unsafe { p.bindings().FPDF_GetFormType(self.document.handle()) } != 0)
+    }
+
     fn page_label(&self, index: usize) -> Option<String> {
         let index = c_int::try_from(index).ok()?;
         let bindings = pdfium().ok()?.bindings();

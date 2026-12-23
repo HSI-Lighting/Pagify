@@ -36,6 +36,7 @@ mod previews;
 mod edit;
 mod attached;
 mod commenting;
+mod forms;
 mod comments_panel;
 mod drawing;
 mod measuring;
@@ -628,6 +629,7 @@ struct PanelsState {
     bookmark_panel: Option<BookmarkPanel>,
     /// The Review tab's list, from when that tab was first shown.
     comments: Option<comments_panel::CommentsPanel>,
+    form: forms::FormState,
     attached: Option<attached::AttachedAsk>,
     find_needle: String,
     find_hits: Vec<(usize, std::ops::Range<usize>)>,
@@ -748,6 +750,8 @@ struct SelectionState {
     aim: Option<(usize, AppPoint)>,
     /// Where the last right-click landed, kept for the menu built after it.
     right_clicked_at: Option<(usize, AppPoint)>,
+    /// The comment there: its page, and its place in that page's list.
+    right_clicked_comment: Option<(usize, usize)>,
     /// What the right-click menu's Join/Match-font/Split actions found,
     /// computed once at the moment of the click.
     ///
@@ -1088,7 +1092,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, wheel: 0.0, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, form: Default::default(), attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -1096,7 +1100,7 @@ impl DocTab {
             secure_state: SecureState { asking_to_secure: None, secure_in_place_confirmed: false, asking_to_redact: None, awaiting_password: None, held_passcode: None, password_typed: zeroize::Zeroizing::new(String::new()), password_field_focused: false, password_problem: None, password_plus: false, sign_reason: Default::default(), },
             tool_state: ToolState { object_tool: None, hand_shown_before_any_tool_is_picked: false },
             undo_state: UndoState { prefer_layer_undo: false, last_layer_edits: 0, last_doc_generation: 0 },
-            selection: SelectionState { selected: None, group: Vec::new(), grab: None, marquee: None, rotate_snap: false, group_grab: None, text_selection: None, text_drag: None, drag_from: None, markup_grab: None, last_snap: None, aim: None, right_clicked_at: None, right_click_text_actions: None, opacity_draft: None, selected_image: None, picked_layer: None, signature_selected: None, signature_grab: None, placed_image_selected: None, placed_image_grab: None, comment_selected: None, nudge_at: None, },
+            selection: SelectionState { selected: None, group: Vec::new(), grab: None, marquee: None, rotate_snap: false, group_grab: None, text_selection: None, text_drag: None, drag_from: None, markup_grab: None, last_snap: None, aim: None, right_clicked_at: None, right_clicked_comment: None, right_click_text_actions: None, opacity_draft: None, selected_image: None, picked_layer: None, signature_selected: None, signature_grab: None, placed_image_selected: None, placed_image_grab: None, comment_selected: None, nudge_at: None, },
             ribbon: Tab::Home,
             closing: None,
             reading: None,
@@ -1354,6 +1358,9 @@ struct UiState {
     shapes: bool,
     /// What those two write while their window waits.
     aside: Option<combine::Aside>,
+    /// Asking whether to clear the whole form.
+    form_reset: bool,
+    form_sheet: Option<forms::SheetAsk>,
 }
 
 /// The session log.
@@ -3621,6 +3628,7 @@ impl PagifyApp {
         self.draw_interleave(&ctx);
         self.draw_combine(&ctx);
         self.draw_page_marks(&ctx);
+        self.draw_form_windows(&ctx);
         self.draw_aside(&ctx);
         self.keep_tool_in_hand();
         self.draw_exporting(&ctx);
@@ -3717,6 +3725,7 @@ impl PagifyApp {
         let entering_text = tab.tool.as_ref().is_some_and(|t| t.kind.enters_text())
             || tab.edit.editing_run.is_some()
             || tab.edit.new_text_box.is_some()
+            || tab.panels.form.entry.is_some()
             || tab.panels.pending_comment.is_some()
             || tab.panels.pending_link.is_some()
             || tab.panels.pending_scale.is_some();
@@ -5285,7 +5294,7 @@ impl PagifyApp {
             }, },
             prefs_state: PrefsState { ortho: false, keep_tool: false, comments: drawing::CommentPrefs::load(), defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, page_marks: None, shapes: false, aside: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, page_marks: None, shapes: false, aside: None, form_reset: false, form_sheet: None, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
@@ -12393,6 +12402,10 @@ impl PagifyApp {
             self.say_error("nothing open.");
             return SaveOutcome::Failed;
         };
+        // What is being typed in a field of the form goes with it.
+        if !self.finish_field() {
+            return SaveOutcome::Failed;
+        }
         let over_the_original = dest.is_none();
         let path = dest.unwrap_or_else(|| session.path().to_path_buf());
 
@@ -19305,6 +19318,8 @@ mod commenting_tests;
 
 #[cfg(test)]
 mod comments_panel_tests;
+#[cfg(test)]
+mod forms_tests;
 #[cfg(test)]
 mod text_style_tests;
 

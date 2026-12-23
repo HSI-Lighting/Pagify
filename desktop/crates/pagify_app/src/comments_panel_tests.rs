@@ -323,3 +323,34 @@ fn shapes_and_files_land_where_they_are_put_on_a_turned_page() {
     let listed = list(&h)[0].rect;
     assert!((listed[0] - 40.0).abs() < 8.0 && (listed[3] - 100.0).abs() < 8.0, "{listed:?}");
 }
+
+/// From the page itself, from another tab of the ribbon, with the list not read yet.
+#[test]
+fn a_comment_is_answered_from_its_right_click_menu() {
+    let mut h = harness("single-page.pdf");
+    two_notes(&mut h);
+    let Some(Annotation::Note { rect, .. }) = marks(&h).into_iter().find(|m| crate::commenting::says(m) == Some("Lamp is missing")) else {
+        panic!("{}", said(&h));
+    };
+    let mut right_click = |h: &mut H, x: f64, y: f64| {
+        let pos = on_screen(h, x, y);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_steps(3);
+    };
+    right_click(&mut h, (rect.left + rect.right) as f64 / 2.0, (rect.top + rect.bottom) as f64 / 2.0);
+    press(&mut h, "Reply");
+    assert!(h.state().tab().ribbon == crate::Tab::Review);
+    h.input_mut().events.push(egui::Event::Text("Ordered".into()));
+    press_enter(&mut h, egui::Modifiers::NONE);
+    h.run_steps(4);
+    let answered = list(&h).into_iter().find(|c| c.text == "Lamp is missing").unwrap();
+    assert_eq!(answered.replies.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Ordered"], "{}", said(&h));
+
+    // Nothing to answer on bare paper.
+    h.state_mut().tab_mut().ribbon = crate::Tab::Home;
+    h.run_steps(3);
+    right_click(&mut h, 5.0, 5.0);
+    assert!(h.query_by_label("Reply").is_none());
+}

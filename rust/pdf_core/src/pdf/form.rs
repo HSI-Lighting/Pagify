@@ -477,6 +477,36 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
     let mut making = Making { next: file.next_object_number()?, added: Vec::new() };
     let mut replaced: BTreeMap<u32, Dict> = BTreeMap::new();
     let mut pen = Pen { reader: &reader, faces, plain: None };
+    // Such a form has whoever opens it draw every field, which not everybody does, and which
+    // would undo the drawing done here: all is drawn now, and nobody is asked to.
+    let ask = reader.held(&reader.form, b"NeedAppearances") == Some(Object::Bool(true));
+    for f in found.iter().enumerate().filter(|(n, _)| ask && !changed.contains(n)).map(|(_, f)| f) {
+        for w in &f.widgets {
+            let mut d = replaced.remove(&w.number).unwrap_or_else(|| w.dict.clone());
+            let drawn = as_dict(file, d.get(b"AP")).is_some_and(|ap| ap.get(b"N").is_some());
+            match f.field.kind {
+                FieldKind::Check | FieldKind::Radio if !drawn => {
+                    let on = w.on.clone().unwrap_or_default();
+                    d.set(b"AP", pen.tick(&mut making, &w.dict, &on, f.field.kind)?);
+                    let ticked = f.field.value.first().is_some_and(|v| *v == spelled(&on));
+                    d.set(b"AS", Object::Name(if ticked { on } else { OFF.into() }));
+                }
+                FieldKind::Text | FieldKind::Combo | FieldKind::List => {
+                    // One with letters nothing here has keeps what it had.
+                    if let Ok(drawing) = pen.draw(&mut making, f, &w.dict) {
+                        d.set(b"AP", dict(vec![(b"N", drawing)]));
+                    }
+                }
+                FieldKind::Button if !drawn => {
+                    if let Ok(drawing) = pen.draw(&mut making, f, &w.dict) {
+                        d.set(b"AP", dict(vec![(b"N", drawing)]));
+                    }
+                }
+                _ => {}
+            }
+            replaced.insert(w.number, d);
+        }
+    }
     for n in changed {
         let f = &found[n];
         let mut d = as_dict(file, Some(&Object::Reference(f.number, 0))).unwrap_or_default();
@@ -526,10 +556,11 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
         }
     }
     // The other description of the form, which Adobe's programs would show in place of this one.
-    if reader.form.get(b"XFA").is_some() {
+    if ask || reader.form.get(b"XFA").is_some() {
         let root = file.trailer().get(b"Root").cloned();
         let mut kept = reader.form.clone();
         kept.remove(b"XFA");
+        kept.remove(b"NeedAppearances");
         let mut catalogue = as_dict(file, root.as_ref()).unwrap_or_default();
         match (catalogue.get(b"AcroForm").and_then(Object::as_reference), root.as_ref().and_then(Object::as_reference)) {
             (Some((n, _)), _) => drop(replaced.insert(n, kept)),
@@ -717,7 +748,8 @@ impl Pen<'_, '_, '_> {
             }
             _ => return None,
         };
-        if !all && !words.chars().all(|c| matches!(c, ' '..='~') && !matches!(c, '\'' | '`')) {
+        let plain = |c: char| matches!(c, ' '..='~') && !matches!(c, '\'' | '`');
+        if super::embed::win_ansi(words).is_none() || !(all || words.chars().all(plain)) {
             return None;
         }
         let widths = match as_array(file, font.get(b"Widths")) {
@@ -764,7 +796,7 @@ impl Pen<'_, '_, '_> {
     }
 
     /// The box itself: its size, the way it is turned, and its paper and edge.
-    fn frame(&self, widget: &Dict) -> (f64, f64, [f64; 6], f64, String) {
+    fn frame(&self, widget: &Dict, cells: Option<usize>) -> (f64, f64, [f64; 6], f64, String) {
         let file = self.reader.file;
         let [l, b, r, t] = four(file, widget.get(b"Rect")).unwrap_or_default();
         let looks = as_dict(file, widget.get(b"MK")).unwrap_or_default();
@@ -804,6 +836,11 @@ impl Pen<'_, '_, '_> {
                 b"U" => write!(out, "q {edge}{} w 0 {half} m {} {half} l S Q\n", short(line), short(w)),
                 _ => write!(out, "q {edge}{} w {dash}{} {} {} {} re S Q\n", short(line), short(half), short(half), short(w - line), short(h - line)),
             };
+            let cells = cells.unwrap_or(1).min(1000);
+            for n in 1..cells {
+                let x = short(w * n as f64 / cells as f64);
+                let _ = write!(out, "q {edge}{} w {x} 0 m {x} {} l S Q\n", short(line), short(h));
+            }
         }
         let raised = matches!(kind.as_slice(), b"B" | b"I");
         let inside = if drawn { line * if raised { 2.0 } else { 1.0 } } else { line.min(1.0) };
@@ -819,11 +856,14 @@ impl Pen<'_, '_, '_> {
     }
 
     fn draw(&mut self, making: &mut Making, f: &Found, widget: &Dict) -> Result<Object> {
-        let (w, h, turned, edge, mut out) = self.frame(widget);
+        let (w, h, turned, edge, mut out) = self.frame(widget, f.field.longest.filter(|_| f.comb));
         let looks = Looks::of(&f.looks);
         let field = &f.field;
         let is_list = field.kind == FieldKind::List;
-        let held = field.value.first().map(|v| field.shown(v)).unwrap_or_default();
+        let held = match field.kind {
+            FieldKind::Button => as_dict(self.reader.file, widget.get(b"MK")).and_then(|mk| self.reader.words(&mk, b"CA")).unwrap_or_default(),
+            _ => field.value.first().map(|v| field.shown(v)).unwrap_or_default(),
+        };
         let held = if field.password { "*".repeat(held.chars().count()) } else { held.replace('\t', "    ") };
         let mut lines: Vec<String> = if is_list {
             field.choices.iter().map(|(_, shown)| shown.clone()).collect()
@@ -908,6 +948,7 @@ impl Pen<'_, '_, '_> {
             let spare = w - self.width(&ink, &lines, n) * size;
             let x = match f.align {
                 _ if is_list => side,
+                _ if field.kind == FieldKind::Button => spare / 2.0,
                 1 => spare / 2.0,
                 2 => spare - side,
                 _ => side,
@@ -973,7 +1014,7 @@ impl Pen<'_, '_, '_> {
 
     /// The two drawings of a box or circle that came with none.
     fn tick(&self, making: &mut Making, widget: &Dict, on: &[u8], kind: FieldKind) -> Result<Object> {
-        let (w, h, turned, edge, out) = self.frame(widget);
+        let (w, h, turned, edge, out) = self.frame(widget, None);
         let looks = as_dict(self.reader.file, widget.get(b"MK")).unwrap_or_default();
         let sign = self.reader.words(&looks, b"CA").and_then(|c| c.chars().next()).filter(char::is_ascii_graphic);
         let sign = sign.unwrap_or(if kind == FieldKind::Radio { 'l' } else { '4' });

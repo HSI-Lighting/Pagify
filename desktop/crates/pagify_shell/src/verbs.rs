@@ -643,6 +643,17 @@ pub enum SmallTool {
     WordCount,
     Combine,
     PageMarks(PageMarks),
+    Form(FormTool),
+}
+
+/// What is done with the answers of a form as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormTool {
+    Reset,
+    Import,
+    Export,
+    /// Several forms to one sheet.
+    ToSheet,
 }
 
 /// What the Page Marks window opens on.
@@ -905,16 +916,12 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("fieldsignature", "the forms phase", "the Signature Field tool"),
     ("fieldtext", "the forms phase", "the Text Field tool"),
     ("formdesigner", "the forms phase", "the Designer Assistant tool"),
-    ("formexport", "the forms phase", "the Export tool"),
-    ("formimport", "the forms phase", "the Import tool"),
     ("formrecognise", "the forms phase", "the Run Form Field Recognition tool"),
-    ("formtosheet", "the forms phase", "the Form to sheet tool"),
     ("fromfiles", "the conversion phase", "the From Files tool"),
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
     ("readaloud", "the viewing phase", "the Read tool"),
-    ("resetform", "the forms phase", "the Reset Form tool"),
     ("ruler", "the viewing phase", "the Toggle Ruler tool"),
     ("tooffice", "the conversion phase", "the To MS Office tool"),
     ("toolsettings", "the forms phase", "the Tool Settings tool"),
@@ -1105,7 +1112,7 @@ pub fn claimed_tokens() -> Vec<&'static str> {
         "open", "close", "save", "saveas", "blankdoc", "page", "p", "next", "zoom", "z", "fit",
         "rotate", "undo", "redo", "pdfium", "version", "checkupdate", "quit", "exit", "help", "manual", "shortcuts", "about",
         "keeptool", "searchhighlight", "interleave", "fromclipboard", "wordcount", "combine", "pagemarks", "headerfooter", "watermark", "background",
-        "batesnumbers", "pagelabels", "viewcontinuous", "viewcontinuousfacing",
+        "batesnumbers", "pagelabels", "resetform", "formimport", "formexport", "formtosheet", "viewcontinuous", "viewcontinuousfacing",
         "close!", "quit!", "exit!",
         // Several page operations are spelt out rather than taking the short
         // word: `delete`, `insert`, `scale`, `mp` and `dist` are all live
@@ -1741,6 +1748,10 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "background" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Background))),
         "batesnumbers" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Bates))),
         "pagelabels" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Labels))),
+        "resetform" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Reset))),
+        "formimport" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Import))),
+        "formexport" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Export))),
+        "formtosheet" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::ToSheet))),
         "checkupdate" => Ok(Verb::CheckUpdate),
         "textlayer" | "whytext" => Ok(Verb::TextLayer),
         "quit" | "exit" => Ok(Verb::Quit { force: false }),
