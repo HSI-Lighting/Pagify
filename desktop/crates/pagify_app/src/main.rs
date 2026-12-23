@@ -53,7 +53,9 @@ mod print_window;
 #[cfg(target_os = "windows")]
 mod print_windows;
 mod blank_paper;
+mod combine;
 mod page_export;
+mod page_marks;
 mod page_tools;
 mod reflow;
 mod sign_window;
@@ -498,7 +500,7 @@ fn compact_page_spec(pages: &[usize]) -> String {
 /// no payoff.
 #[derive(Debug, Default, Clone)]
 struct BookmarkPanel {
-    entries: Vec<(String, usize)>,
+    entries: Vec<(usize, String, usize)>,
 }
 
 /// What a press in the Manage Signatures panel asked for.
@@ -533,6 +535,8 @@ struct Doc {
     caches_at: u64,
     strip: Strip,
     page_count: usize,
+    /// What the file calls each page, where that is not its number.
+    labels: Vec<Option<String>>,
     /// Everything about this document's pages that is cheaper to keep than
     /// to ask the engine for again — see [`caches::DocCaches`].
     caches: caches::DocCaches,
@@ -1337,6 +1341,10 @@ struct UiState {
     /// The Help window, and which part of it, while it is open.
     help: Option<pagify_shell::verbs::HelpPage>,
     interleave: Option<small_tools::Interleave>,
+    combine: Option<combine::Combine>,
+    page_marks: Option<page_marks::Ask>,
+    /// What those two write while their window waits.
+    aside: Option<combine::Aside>,
 }
 
 /// The session log.
@@ -3601,6 +3609,9 @@ impl PagifyApp {
         self.draw_word_count(&ctx);
         self.draw_highlight_search(&ctx);
         self.draw_interleave(&ctx);
+        self.draw_combine(&ctx);
+        self.draw_page_marks(&ctx);
+        self.draw_aside(&ctx);
         self.keep_tool_in_hand();
         self.draw_exporting(&ctx);
         #[cfg(target_os = "windows")]
@@ -4020,8 +4031,8 @@ impl PagifyApp {
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()
         });
-        if let Some(path) = dropped.first() {
-            self.open(&path.to_string_lossy());
+        if !dropped.is_empty() && !self.take_dropped(&dropped) {
+            self.open(&dropped[0].to_string_lossy());
         }
 
         // And a document Finder handed over, which arrives by Apple Event
@@ -5260,7 +5271,7 @@ impl PagifyApp {
             }, },
             prefs_state: PrefsState { ortho: false, keep_tool: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, page_marks: None, aside: None, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
@@ -9114,9 +9125,12 @@ impl PagifyApp {
     /// opening a document, none of which should pop a panel open that
     /// nobody asked to see. `add_bookmark_here` opens it explicitly, using
     /// the same entries this returns.
-    fn sync_bookmarks(&mut self) -> Vec<(String, usize)> {
-        let entries = self.tab_mut().doc.as_ref().and_then(|d| d.session.bookmarks().ok()).unwrap_or_default();
-        self.tab_mut().bookmarked_pages = entries.iter().map(|(_, page)| *page).collect();
+    fn sync_bookmarks(&mut self) -> Vec<(usize, String, usize)> {
+        if let Some(doc) = &mut self.tab_mut().doc {
+            doc.labels = doc.session.page_labels(doc.page_count);
+        }
+        let entries = self.tab_mut().doc.as_ref().and_then(|d| d.session.outline().ok()).unwrap_or_default();
+        self.tab_mut().bookmarked_pages = entries.iter().filter(|(depth, ..)| *depth == 0).map(|(.., page)| *page).collect();
         if self.tab_mut().panels.bookmark_panel.is_some() {
             self.tab_mut().panels.bookmark_panel = Some(BookmarkPanel { entries: entries.clone() });
         }
@@ -12616,6 +12630,7 @@ impl PagifyApp {
         doc.caches.held_thumbs.clear();
         if let (Ok(count), Ok(sizes)) = (doc.session.page_count(), doc.session.page_sizes()) {
             doc.page_count = count;
+            doc.labels = doc.session.page_labels(count);
             // Rebuilt in the layout the reader chose. `Strip::new` is
             // single-page, and using it here would quietly put a spread back to
             // one-up every time a page was added or removed — and the turn the

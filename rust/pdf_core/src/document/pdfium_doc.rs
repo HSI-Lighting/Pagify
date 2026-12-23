@@ -1896,6 +1896,49 @@ impl Document for PdfiumDocument {
         Self::internal_links_on(&raw, &page)
     }
 
+    fn outline(&self) -> Result<Vec<(usize, String, usize)>> {
+        // Not `iter_all_descendants`, which does not say how deep each one is.
+        // Counted, so that a list that runs in a ring ends.
+        let mut out = Vec::new();
+        let mut left = 20_000;
+        let mut waiting: Vec<_> = self.document.bookmarks().root().map(|b| (0, b)).into_iter().collect();
+        while let Some((depth, at)) = waiting.pop() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            let page = at.destination().and_then(|d| d.page_index().ok());
+            if let (Some(title), Some(page)) = (at.title(), page) {
+                out.push((depth, title, page as usize));
+            }
+            waiting.extend(at.next_sibling().map(|next| (depth, next)));
+            waiting.extend(at.first_child().filter(|_| depth < 32).map(|child| (depth + 1, child)));
+        }
+        Ok(out)
+    }
+
+    fn page_label(&self, index: usize) -> Option<String> {
+        let index = c_int::try_from(index).ok()?;
+        let bindings = pdfium().ok()?.bindings();
+        // Safety: the document is live for both calls, and the second is given as
+        // many bytes as it says it has.
+        let label = unsafe {
+            let size = bindings.FPDF_GetPageLabel(self.document.handle(), index, std::ptr::null_mut(), 0);
+            if !(3..=4096).contains(&size) {
+                return None;
+            }
+            let mut held = vec![0u8; size as usize];
+            bindings.FPDF_GetPageLabel(self.document.handle(), index, held.as_mut_ptr().cast(), size);
+            let units: Vec<u16> = held.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+            String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned()
+        };
+        (label != (index + 1).to_string()).then_some(label)
+    }
+
+    fn plain_bytes(&self) -> Result<Vec<u8>> {
+        self.readable_bytes()
+    }
+
     fn bookmarks(&self) -> Result<Vec<(String, usize)>> {
         let mut out = Vec::new();
         // `root()` is not a synthetic container — PDFium's own
@@ -7186,6 +7229,34 @@ impl DocumentMut for PdfiumDocument {
         let replacements = crate::pdf::measure::restore(&file, before)?;
         let rewritten = Self::write_edit(&base, &file, &replacements, &[])?;
         self.adopt_edit(&base, rewritten, was_secured, plus, permissions)
+    }
+
+    fn edit_file(
+        &mut self,
+        pages: &[usize],
+        edit: &dyn Fn(&crate::pdf::File<'_>) -> Result<crate::pdf::page_marks::Edited>,
+    ) -> Result<Vec<u8>> {
+        // A rewrite breaks every signature over the file.
+        if PdfiumDocument::signature_count(self) > 0 {
+            return Err(PdfError::InvalidArgument(
+                "this document is signed — changing it like this would break the signature".into(),
+            ));
+        }
+        // Unlocking brings back the page as it was when it was locked.
+        for &index in pages {
+            if !self.locked_items_on(index)?.is_empty() {
+                return Err(PdfError::InvalidArgument(format!("page {} has something locked on it — unlock it first", index + 1)));
+            }
+        }
+        let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
+        let before = self.readable_bytes()?;
+        let file = crate::pdf::File::parse(&before)?;
+        let edited = edit(&file)?;
+        let rewritten =
+            file.rewrite_dropping(&edited.replaced, &edited.added, &crate::pdf::Dict(Vec::new()), &edited.dropped)?;
+        let base = EditBase { bytes: Vec::new(), exact: false };
+        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)?;
+        Ok(before)
     }
 
     fn restore_document(&mut self, bytes: Vec<u8>) -> Result<()> {

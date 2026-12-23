@@ -210,6 +210,7 @@ impl crate::PagifyApp {
                     caches_at,
                     strip: Strip::new(&sizes, PAGE_GAP_PT),
                     page_count,
+                    labels: Vec::new(),
                     caches: Default::default(),
                 });
                 self.tab_mut().view_state.page = 0;

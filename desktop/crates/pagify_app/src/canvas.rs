@@ -806,6 +806,9 @@ impl crate::PagifyApp {
         // see `draw_organize_grid`.
         ui.horizontal(|ui| {
             ui.small(format!("{}", page + 1));
+            if let Some(label) = self.tab().doc.as_ref().and_then(|d| d.labels.get(page).cloned().flatten()) {
+                ui.add(egui::Label::new(egui::RichText::new(label).small()).truncate());
+            }
             if let Some(label) = size_label {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(egui::RichText::new(label).size(9.0).weak()).truncate());

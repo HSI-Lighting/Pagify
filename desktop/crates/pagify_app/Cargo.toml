@@ -68,6 +68,8 @@ windows = { version = "0.62", features = [
     "Win32_Storage_Xps",
     "Win32_System_Memory",
     "Win32_System_Com",
+    # `GetLocalTime`, for the date in a header or footer.
+    "Win32_System_SystemInformation",
 ] }
 # To read the `HWND` out of `eframe::Frame::window_handle()`'s own
 # `raw_window_handle::RawWindowHandle` — matching the exact version `eframe`

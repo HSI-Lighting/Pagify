@@ -566,6 +566,23 @@ pub trait Document: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Every bookmark that goes to a page, those inside others too: how deep it
+    /// is, its title and its page.
+    fn outline(&self) -> Result<Vec<(usize, String, usize)>> {
+        Ok(self.bookmarks()?.into_iter().map(|(title, page)| (0, title, page)).collect())
+    }
+
+    /// What the file calls a page — "iv", "A-3" — where that is not its number.
+    fn page_label(&self, _index: usize) -> Option<String> {
+        None
+    }
+
+    /// The document as it is now, as a file [`crate::pdf::File`] can read: with no
+    /// password, whatever it was opened with.
+    fn plain_bytes(&self) -> Result<Vec<u8>> {
+        Err(PdfError::Unsupported("reading this document's file"))
+    }
+
     /// Every run of text on a page, in the order the file stores them.
     ///
     /// A read, so it lives on `Document` rather than beside the write: showing
@@ -1916,6 +1933,17 @@ pub trait DocumentMut {
 
     fn restore_page_scales(&mut self, _before: &[(usize, crate::pdf::measure::StoredViewports)]) -> Result<()> {
         Err(PdfError::Unsupported("setting a scale on this document"))
+    }
+
+    /// Change the file itself, as `edit` says to. Refused on a signed document, and
+    /// where a page of `pages` has something locked on it. Returns the document's
+    /// bytes from before, for [`Self::restore_document`].
+    fn edit_file(
+        &mut self,
+        _pages: &[usize],
+        _edit: &dyn Fn(&crate::pdf::File<'_>) -> Result<crate::pdf::page_marks::Edited>,
+    ) -> Result<Vec<u8>> {
+        Err(PdfError::Unsupported("rewriting this document"))
     }
 
     /// Put the document back as `bytes` from [`Self::flatten_marks`] had it.

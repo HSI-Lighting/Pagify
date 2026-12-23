@@ -15,6 +15,8 @@ const MANUAL: &[(&str, &str)] = &[
     ("Articles", "Add Article Box, on the Edit tab, marks where a story runs. Drag a box round each part and give the parts the same title: PDF readers that follow articles then go from one to the next, in page order."),
     ("Measure", "On the Draw tab, press Calibrate, click both ends of a length you know and type how long it is. Distance, Perimeter and Area then read in real units."),
     ("Pages", "The Organize tab inserts, deletes, moves, swaps, replaces, crops, resizes and splits pages. Select pages in the page list first and the window opens with them filled in."),
+    ("Combine files", "Combine Files, on the Convert tab, joins several PDFs, or some of their pages, into one new file with a bookmark for each. Drag files onto its window to add them, and drag a row to change the order."),
+    ("Page marks", "Page Marks, on the Organize tab, puts headers and footers, page numbers, watermarks, backgrounds and Bates numbers on many pages at once, and changes or removes them later. Page Labels sets what each page is called in the page list."),
     ("Turn pages into other files", "The Convert tab writes pages as pictures, a web page or plain text, and saves the pictures inside a document."),
     ("Protect", "Redact removes words for good. Lock hides them behind a passcode, and Unlock brings them back. Secure Document puts a password on the whole file."),
     ("Sign", "PagiSign places your signature as a picture. Sign & Certify, on the Protect tab, signs the file itself with an SM2 certificate, so that later changes can be noticed."),

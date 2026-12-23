@@ -450,6 +450,22 @@ pub enum Command {
     /// whole document back as it was.
     FlattenMarks,
 
+    /// Take the headers, watermarks, backgrounds or Bates numbers off every page if
+    /// `clear`, then put `job`'s on — see [`crate::pdf::page_marks`]. `pages` are
+    /// the ones it may change.
+    SetPageMark {
+        kind: crate::pdf::page_marks::MarkKind,
+        clear: bool,
+        job: Option<Box<crate::pdf::page_marks::Job>>,
+        pages: Vec<usize>,
+    },
+
+    /// What each page is called, by the page each way of counting starts at — see
+    /// [`crate::pdf::labels`].
+    SetPageLabels {
+        labels: std::collections::BTreeMap<usize, crate::pdf::labels::Label>,
+    },
+
     // ------------------------------------------------------------- measure --
     /// Say what scale these pages are drawn at — see
     /// [`crate::document::DocumentMut::set_page_scale`].
@@ -1002,6 +1018,12 @@ impl Command {
                 Ok(UndoRecord::RemoveBookmark { added })
             }
             Command::FlattenMarks => Ok(UndoRecord::RestoreDocument { bytes: doc.flatten_marks()? }),
+            Command::SetPageMark { kind, clear, job, pages } => Ok(UndoRecord::RestoreDocument {
+                bytes: doc.edit_file(pages, &|file| crate::pdf::page_marks::apply(file, *kind, *clear, job.as_deref()))?,
+            }),
+            Command::SetPageLabels { labels } => Ok(UndoRecord::RestoreDocument {
+                bytes: doc.edit_file(&[], &|file| crate::pdf::labels::write(file, labels))?,
+            }),
             Command::SetPageScale { pages, units_per_point, unit } => {
                 let before = doc.set_page_scale(pages, *units_per_point, unit)?;
                 Ok(UndoRecord::RestorePageScales { before })
@@ -1120,6 +1142,17 @@ impl Command {
             Command::ReplacePage { index, .. } => format!("Restore page {}", index + 1),
             Command::AddBookmark { title, .. } => format!("Bookmark \"{title}\""),
             Command::FlattenMarks => "Flatten".into(),
+            Command::SetPageMark { kind, job, .. } => {
+                use crate::pdf::page_marks::MarkKind;
+                let what = match kind {
+                    MarkKind::HeaderFooter => "header and footer",
+                    MarkKind::Watermark => "watermark",
+                    MarkKind::Background => "background",
+                    MarkKind::Bates => "Bates numbers",
+                };
+                format!("{} {what}", if job.is_some() { "Put on" } else { "Take off" })
+            }
+            Command::SetPageLabels { .. } => "Name the pages".into(),
             Command::SetPageScale { .. } => "Set the scale".into(),
             Command::Batch { commands } => match commands.len() {
                 0 => "Nothing to do".into(),
@@ -1187,6 +1220,9 @@ impl Command {
             Command::AddBookmark { page_index, .. } => vec![*page_index],
             // Every page with a mark on it changes; empty means "every page".
             Command::FlattenMarks => Vec::new(),
+            Command::SetPageMark { pages, .. } => pages.clone(),
+            // Nothing drawn changes; one page is named because none means all.
+            Command::SetPageLabels { .. } => vec![0],
             // Nothing drawn changes, but the document is reopened: the pages
             // named are enough, and never none, which would mean every page.
             Command::SetPageScale { pages, .. } => pages.clone(),

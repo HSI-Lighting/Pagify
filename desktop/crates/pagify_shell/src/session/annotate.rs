@@ -86,9 +86,12 @@ impl Session {
         })
     }
 
-    /// Every bookmark in the document's own outline, title and the page it
-    /// goes to, top level only — see [`pdf_core::document::Document::
-    /// bookmarks`]'s own doc for why nesting is not modelled.
+    /// Every bookmark: how deep it is, its title and the page it goes to.
+    pub fn outline(&self) -> Result<Vec<(usize, String, usize)>> {
+        registry::with_session(self.handle, |s| s.document.outline())
+    }
+
+    /// The top level only, as [`pdf_core::document::Document::bookmarks`] has it.
     pub fn bookmarks(&self) -> Result<Vec<(String, usize)>> {
         registry::with_session(self.handle, |s| s.document.bookmarks())
     }

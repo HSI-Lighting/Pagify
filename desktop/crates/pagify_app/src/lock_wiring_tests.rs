@@ -2557,7 +2557,7 @@ fn bookmarking_the_page_opens_the_panel_with_a_default_title() {
     app.submit("bookmark");
 
     let panel = app.tab_mut().panels.bookmark_panel.as_ref().expect("the panel did not open");
-    assert_eq!(panel.entries, vec![("Page 1".to_string(), 0)]);
+    assert_eq!(panel.entries, vec![(0, "Page 1".to_string(), 0)]);
 }
 
 /// **"there is no indication that it is bookmarked"** — `bookmarked_pages`
@@ -2592,8 +2592,8 @@ fn bookmarking_with_a_selection_uses_it_as_the_title() {
 
     let panel = app.tab_mut().panels.bookmark_panel.as_ref().expect("the panel did not open");
     assert_eq!(panel.entries.len(), 1);
-    assert_eq!(panel.entries[0].0.to_lowercase(), "the");
-    assert_eq!(panel.entries[0].1, 0);
+    assert_eq!(panel.entries[0].1.to_lowercase(), "the");
+    assert_eq!(panel.entries[0].2, 0);
 }
 
 #[test]

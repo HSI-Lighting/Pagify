@@ -60,8 +60,8 @@ fn cards() -> [Card; 3] {
         Card {
             icon: Icon::Merge,
             title: "Merge",
-            blurb: "Bring pages in from another document and put them where you want them.",
-            command: "import",
+            blurb: "Join several PDFs, or some of their pages, into one new file.",
+            command: "combine",
             top: theme::violet(),
             bottom: Color32::from_rgb(0x4C, 0x35, 0xA8),
         },

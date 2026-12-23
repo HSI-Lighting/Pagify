@@ -124,6 +124,8 @@ impl PagifyApp {
         match tool {
             SmallTool::Interleave => return self.ui_state.interleave = Some(Interleave::default()),
             SmallTool::FromClipboard => return self.from_clipboard(),
+            SmallTool::Combine => return self.open_combine(),
+            SmallTool::PageMarks(on) => return self.open_page_marks(on),
             _ => {}
         }
         if self.tab().doc.is_none() {
@@ -431,7 +433,7 @@ impl PagifyApp {
     }
 
     /// Where a new PDF goes.
-    fn ask_new_pdf(&self, title: &str, name: &str) -> Option<PathBuf> {
+    pub(crate) fn ask_new_pdf(&self, title: &str, name: &str) -> Option<PathBuf> {
         let mut dialog = rfd::FileDialog::new().set_title(title).add_filter("PDF", &["pdf"]);
         if let Some(dir) = self.tab().doc.as_ref().and_then(|d| d.session.path().parent().map(Path::to_path_buf)) {
             dialog = dialog.set_directory(dir);

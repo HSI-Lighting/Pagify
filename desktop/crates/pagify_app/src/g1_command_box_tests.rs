@@ -193,7 +193,7 @@ fn the_page_buttons_ask_in_a_window_and_leave_the_box_alone() {
     }
 }
 
-/// The start screen's Tool Wizard cards send `extract` and `import` bare
+/// The start screen's Tool Wizard cards send `extract` and `combine` bare
 /// through the same handler — the first Extract a tester meets.
 #[test]
 fn the_extract_card_with_nothing_open_says_to_open_a_pdf_first() {
@@ -202,18 +202,19 @@ fn the_extract_card_with_nothing_open_says_to_open_a_pdf_first() {
     let mut h = harness_from(app);
     assert!(h.state().tab().doc.is_none());
 
-    // Merge is the card that would otherwise open a native picker, which
-    // nothing in this suite may do: with nothing open it must not.
-    for blurb in ["Pull a range of pages", "Bring pages in from another document"] {
-        h.get_by_label_contains(blurb).click();
-        h.run_steps(3);
+    h.get_by_label_contains("Pull a range of pages").click();
+    h.run_steps(3);
+    assert!(errors(&h).is_empty(), "raised an error: {:?}", errors(&h));
+    assert!(echoes(&h).is_empty(), "ran a command: {:?}", echoes(&h));
+    let last = h.state().cmd.history().last().expect("a message");
+    assert_eq!(last.kind, pagify_shell::command::Kind::Info);
+    assert!(last.text.contains("open a PDF first"), "{:?}", last.text);
 
-        assert!(errors(&h).is_empty(), "{blurb}: raised an error: {:?}", errors(&h));
-        assert!(echoes(&h).is_empty(), "{blurb}: ran a command: {:?}", echoes(&h));
-        let last = h.state().cmd.history().last().expect("a message");
-        assert_eq!(last.kind, pagify_shell::command::Kind::Info);
-        assert!(last.text.contains("open a PDF first"), "{blurb}: {:?}", last.text);
-    }
+    // Merge joins files, so it needs nothing open.
+    h.get_by_label_contains("Join several PDFs").click();
+    h.run_steps(3);
+    assert!(errors(&h).is_empty(), "Merge raised an error: {:?}", errors(&h));
+    assert!(h.state().ui_state.combine.is_some(), "Merge did not open Combine Files");
 }
 
 /// The decision itself, with no window — and the one branch the UI tests

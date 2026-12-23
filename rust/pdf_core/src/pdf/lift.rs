@@ -239,7 +239,11 @@ pub fn one_page_file(from: &File<'_>, entries: Dict, inherited: Dict, content: &
         write_stream(&Dict(vec![(b"Filter".to_vec(), name(b"FlateDecode"))]), &content::encode(content)?),
     ];
     objects.extend(copies.into_iter().map(|(_, body)| body));
+    Ok(whole_file(&objects))
+}
 
+/// A file holding `objects`, numbered from 1, the first of them its catalogue.
+pub(super) fn whole_file(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::with_capacity(objects.len());
     for (index, body) in objects.iter().enumerate() {
@@ -256,7 +260,7 @@ pub fn one_page_file(from: &File<'_>, entries: Dict, inherited: Dict, content: &
     out.extend_from_slice(
         format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n", objects.len() + 1).as_bytes(),
     );
-    Ok(out)
+    out
 }
 
 /// Copy everything `root` reaches in `from` into fresh object numbers.

@@ -59,6 +59,18 @@ impl Export {
     }
 }
 
+/// A copy of a tab's document, with the shapes drawn since the last save, which
+/// are not in the document yet.
+pub(crate) fn copy_as_drawn(tab: &crate::DocTab) -> Result<Session, String> {
+    let copy = tab.doc.as_ref().ok_or("nothing open.")?.session.copy().map_err(|e| e.to_string())?;
+    for page in tab.markup.marked_pages() {
+        if let Some(layer) = tab.markup.existing(page) {
+            copy.commit_markup(page, layer, crate::MARKUP_INK, 1.5).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(copy)
+}
+
 impl PagifyApp {
     /// Write `what` to `dest` — a folder or a file, see [`Export::wants_folder`].
     pub(crate) fn start_export(&mut self, what: Export, dest: PathBuf) -> Result<(), String> {
@@ -71,13 +83,7 @@ impl PagifyApp {
         let session = self.tab().doc.as_ref().map(|d| d.session.clone()).ok_or("nothing open.")?;
         // The person should not think a password went along with the pages.
         let bare = if session.permissions().is_some() { " What was written has no password on it." } else { "" };
-        let copy = session.copy().map_err(|e| e.to_string())?;
-        // Shapes drawn since the last save are not in the document yet.
-        for page in self.tab().markup.marked_pages() {
-            if let Some(layer) = self.tab().markup.existing(page) {
-                copy.commit_markup(page, layer, crate::MARKUP_INK, 1.5).map_err(|e| e.to_string())?;
-            }
-        }
+        let copy = copy_as_drawn(self.tab())?;
         let (tx, done) = mpsc::channel();
         let progress = Arc::new(Progress::default());
         let total = what.steps();

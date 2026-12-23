@@ -627,11 +627,13 @@ impl crate::PagifyApp {
                     return;
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (title, page) in &panel.entries {
-                        if ui.selectable_label(false, format!("{title}   —   p.{}", page + 1)).clicked()
-                        {
-                            go_to_page = Some(*page);
-                        }
+                    for (depth, title, page) in &panel.entries {
+                        ui.horizontal(|ui| {
+                            ui.add_space(*depth as f32 * 14.0);
+                            if ui.selectable_label(false, format!("{title}   —   p.{}", page + 1)).clicked() {
+                                go_to_page = Some(*page);
+                            }
+                        });
                     }
                 });
             });

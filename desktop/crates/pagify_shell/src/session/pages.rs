@@ -17,6 +17,24 @@ impl Session {
         Ok(self.frame(index).rect(crop))
     }
 
+    /// The document as it is now, as a file with no password.
+    pub fn plain_bytes(&self) -> Result<Vec<u8>> {
+        registry::with_session(self.handle, |s| s.document.plain_bytes())
+    }
+
+    /// One page as a file of its own, with no password.
+    pub fn page_alone(&self, page: usize) -> Result<Vec<u8>> {
+        registry::with_session(self.handle, |s| {
+            let doc = s.document.as_document_mut().ok_or(pdf_core::PdfError::Unsupported("reading those pages"))?;
+            doc.extract_pages(&[page])?.plain_bytes()
+        })
+    }
+
+    /// What the file calls each page, where that is not its number.
+    pub fn page_labels(&self, count: usize) -> Vec<Option<String>> {
+        registry::with_session(self.handle, |s| Ok((0..count).map(|page| s.document.page_label(page)).collect())).unwrap_or_default()
+    }
+
     /// Copy pages within this document, inserting the copies at `at`.
     ///
     /// The same machinery as importing from another file, aimed at itself: the

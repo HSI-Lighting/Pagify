@@ -34,17 +34,20 @@
 //! fails rather than a document being quietly corrupted.
 
 pub mod cmap;
+pub mod combine;
 pub mod content;
 pub mod embed;
 pub mod encrypt;
 pub mod flatten;
 pub mod fonts;
 pub mod hidden;
+pub mod labels;
 pub mod lift;
 pub(crate) mod article;
 pub(crate) mod comment;
 pub mod measure;
 pub(crate) mod resize;
+pub mod page_marks;
 pub mod secure_plus;
 pub mod sign;
 pub mod sm;

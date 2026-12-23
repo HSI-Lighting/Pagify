@@ -641,6 +641,18 @@ pub enum SmallTool {
     Interleave,
     FromClipboard,
     WordCount,
+    Combine,
+    PageMarks(PageMarks),
+}
+
+/// What the Page Marks window opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageMarks {
+    HeaderFooter,
+    Watermark,
+    Background,
+    Bates,
+    Labels,
 }
 
 /// The parts of the Help window.
@@ -851,7 +863,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("calcorder", "the forms phase", "the Calculation Order tool"),
     ("changecolor", "the viewing phase", "the Change Color tool"),
     ("clipboard", "the capture phase", "the Clipboard tool"),
-    ("combine", "the conversion phase", "the Combine Files tool"),
     ("compare", "the viewing phase", "the Compare tool"),
     ("drawing", "the annotation phase", "the Drawing tool"),
     ("fieldbutton", "the forms phase", "the Push Button tool"),
@@ -873,7 +884,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("managecomments", "the annotation phase", "the Manage Comments tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
-    ("pagemarks", "the page phase", "the Page Marks tool"),
     ("readaloud", "the viewing phase", "the Read tool"),
     ("resetform", "the forms phase", "the Reset Form tool"),
     ("ruler", "the viewing phase", "the Toggle Ruler tool"),
@@ -915,6 +925,8 @@ pub const SHORT_NAMES: &[(&str, &str)] = &[
     ("sp", "split"),
     ("sw", "swappages"),
     ("il", "interleave"),
+    ("cf", "combine"),
+    ("pm", "pagemarks"),
     ("rp", "rotatepages"),
     ("cr", "croppages"),
     ("rs", "resizepages"),
@@ -1063,7 +1075,8 @@ pub fn claimed_tokens() -> Vec<&'static str> {
     let mut tokens = vec![
         "open", "close", "save", "saveas", "blankdoc", "page", "p", "next", "zoom", "z", "fit",
         "rotate", "undo", "redo", "pdfium", "version", "checkupdate", "quit", "exit", "help", "manual", "shortcuts", "about",
-        "keeptool", "searchhighlight", "interleave", "fromclipboard", "wordcount", "viewcontinuous", "viewcontinuousfacing",
+        "keeptool", "searchhighlight", "interleave", "fromclipboard", "wordcount", "combine", "pagemarks", "headerfooter", "watermark", "background",
+        "batesnumbers", "pagelabels", "viewcontinuous", "viewcontinuousfacing",
         "close!", "quit!", "exit!",
         // Several page operations are spelt out rather than taking the short
         // word: `delete`, `insert`, `scale`, `mp` and `dist` are all live
@@ -1667,6 +1680,12 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "interleave" => Ok(Verb::SmallTool(SmallTool::Interleave)),
         "fromclipboard" => Ok(Verb::SmallTool(SmallTool::FromClipboard)),
         "wordcount" => Ok(Verb::SmallTool(SmallTool::WordCount)),
+        "combine" => Ok(Verb::SmallTool(SmallTool::Combine)),
+        "pagemarks" | "headerfooter" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::HeaderFooter))),
+        "watermark" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Watermark))),
+        "background" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Background))),
+        "batesnumbers" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Bates))),
+        "pagelabels" => Ok(Verb::SmallTool(SmallTool::PageMarks(PageMarks::Labels))),
         "checkupdate" => Ok(Verb::CheckUpdate),
         "textlayer" | "whytext" => Ok(Verb::TextLayer),
         "quit" | "exit" => Ok(Verb::Quit { force: false }),
