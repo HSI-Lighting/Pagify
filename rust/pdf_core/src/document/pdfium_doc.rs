@@ -1715,6 +1715,10 @@ impl Document for PdfiumDocument {
     }
 
     fn line_ends(&self, page_index: usize) -> Result<Vec<Point>> {
+        Ok(self.page_shapes(page_index)?.into_iter().flat_map(|s| s.contours).flatten().collect())
+    }
+
+    fn page_shapes(&self, page_index: usize) -> Result<Vec<crate::document::PageShape>> {
         self.validate_page_index(page_index)?;
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
@@ -1725,6 +1729,7 @@ impl Document for PdfiumDocument {
         /// As deep into forms as [`Self::drawn_walk`] goes.
         const DEEPEST: usize = 4;
         const BEZIER_TO: i32 = 1;
+        const MOVE_TO: i32 = 2;
 
         let mut out = Vec::new();
         let mut stack: Vec<(FPDF_PAGEOBJECT, usize, [f32; 6])> = (0..unsafe { bindings.FPDFPage_CountObjects(raw.handle) })
@@ -1747,6 +1752,23 @@ impl Document for PdfiumDocument {
                 }
                 continue;
             }
+            let (mut fill, mut stroke) = (0, 0);
+            unsafe { bindings.FPDFPath_GetDrawMode(handle, &mut fill, &mut stroke) };
+            let colour = |of_line: bool| {
+                let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
+                let read = if of_line {
+                    unsafe { bindings.FPDFPageObj_GetStrokeColor(handle, &mut r, &mut g, &mut b, &mut a) }
+                } else {
+                    unsafe { bindings.FPDFPageObj_GetFillColor(handle, &mut r, &mut g, &mut b, &mut a) }
+                };
+                (read != 0 && a > 0).then_some(crate::document::Color { r: r as u8, g: g as u8, b: b as u8, a: a as u8 })
+            };
+            let mut shape = crate::document::PageShape {
+                contours: Vec::new(),
+                curved: false,
+                fill: (fill != 0).then(|| colour(false)).flatten(),
+                stroke: (stroke != 0).then(|| colour(true)).flatten(),
+            };
             // A curve is three points, and only the third is on the page.
             let mut of_curve = 0;
             for i in 0..unsafe { bindings.FPDFPath_CountSegments(handle) } {
@@ -1754,7 +1776,9 @@ impl Document for PdfiumDocument {
                 if segment.is_null() {
                     continue;
                 }
-                if unsafe { bindings.FPDFPathSegment_GetType(segment) } == BEZIER_TO {
+                let kind = unsafe { bindings.FPDFPathSegment_GetType(segment) };
+                if kind == BEZIER_TO {
+                    shape.curved = true;
                     of_curve = (of_curve + 1) % 3;
                     if of_curve != 0 {
                         continue;
@@ -1767,10 +1791,20 @@ impl Document for PdfiumDocument {
                     continue;
                 }
                 let (x, y) = space.to_top_left(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-                if x.is_finite() && y.is_finite() {
-                    out.push(Point { x, y });
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                if kind == MOVE_TO || shape.contours.is_empty() {
+                    shape.contours.push(Vec::new());
+                }
+                let contour = shape.contours.last_mut().expect("just made");
+                contour.push(Point { x, y });
+                if unsafe { bindings.FPDFPathSegment_GetClose(segment) } != 0 {
+                    let first = contour[0];
+                    contour.push(first);
                 }
             }
+            out.push(shape);
         }
         Ok(out)
     }

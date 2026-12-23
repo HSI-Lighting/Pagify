@@ -1,5 +1,5 @@
 //! Pages written out as files: split into PDFs, as pictures, as a web page, as
-//! plain text.
+//! plain text, as a Word, Excel or PowerPoint file.
 //!
 //! Every one of them works on a copy of the document in memory, on a thread of its
 //! own, so a long one neither holds the window up nor meets an edit half way.
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 
+use pagify_shell::office::{self, For};
 use pagify_shell::Session;
 use pdf_core::document::Picture;
 
@@ -43,18 +44,20 @@ pub(crate) enum Export {
     Images { pages: Vec<usize>, smallest: u32 },
     Html(Vec<usize>),
     Text(Vec<usize>),
+    /// `read` is whether the words of a scan are read off its picture.
+    Office { pages: Vec<usize>, to: For, read: bool },
 }
 
 impl Export {
     /// Whether it writes many files into a folder rather than one file.
     pub(crate) fn wants_folder(&self) -> bool {
-        !matches!(self, Export::Html(_) | Export::Text(_))
+        !matches!(self, Export::Html(_) | Export::Text(_) | Export::Office { .. })
     }
 
     fn steps(&self) -> usize {
         match self {
             Export::Split(parts) => parts.len(),
-            Export::ToImage { pages, .. } | Export::Images { pages, .. } | Export::Html(pages) | Export::Text(pages) => pages.len(),
+            Export::ToImage { pages, .. } | Export::Images { pages, .. } | Export::Office { pages, .. } | Export::Html(pages) | Export::Text(pages) => pages.len(),
         }
     }
 }
@@ -226,6 +229,38 @@ fn write(session: &Session, what: &Export, dest: &Path, progress: &Progress) -> 
             let text = out.join("\n\n").replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
             std::fs::write(dest, text).map_err(say)?;
             Ok(format!("the text of {} written to {}.", count(pages.len(), "page"), dest.display()))
+        }
+        Export::Office { pages, to, read } => {
+            let mut unread = None;
+            let mut reader = None;
+            let mut scanned = |page: usize| {
+                if !read || matches!(to, For::Slides | For::WordAsPage) || !session.raw_characters(page).ok()?.text.trim().is_empty() {
+                    return None;
+                }
+                let words = reader.get_or_insert_with(PagifyApp::load_recogniser).as_deref().map_err(Clone::clone).and_then(|r| {
+                    session
+                        .recognise_page_until(page, r, &pdf_core::ocr::pipeline::Options::default(), &|| progress.stop.load(Ordering::Relaxed))
+                        .map_err(|e| e.to_string())
+                });
+                match words {
+                    // A few words are the lettering in a picture, which is worth more as it is.
+                    Ok(reading) => (reading.words.len() > 5).then_some(reading.words),
+                    Err(why) => {
+                        unread.get_or_insert((page + 1, why));
+                        None
+                    }
+                }
+            };
+            let bytes = office::write(session, pages, *to, &mut scanned, &mut || progress.step())?;
+            if progress.stop.load(Ordering::Relaxed) {
+                return Err("stopped. Nothing was written.".into());
+            }
+            std::fs::write(dest, bytes).map_err(|e| match e.raw_os_error() {
+                Some(32) => "that file is open in another program. Close it there, or choose another name.".to_string(),
+                _ => e.to_string(),
+            })?;
+            let left = unread.map_or(String::new(), |(page, why)| format!(" The words in the scan on page {page} could not be read: {why}"));
+            Ok(format!("{} written to {}.{left}", count(pages.len(), "page"), dest.display()))
         }
     }
 }

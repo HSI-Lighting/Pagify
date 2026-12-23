@@ -163,6 +163,35 @@ fn the_words_reach_the_text_file_and_the_web_page() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What a file inside an Office file says; they are written packed.
+fn inside(file: &Path, part: &str) -> String {
+    use std::io::Read;
+    let bytes = std::fs::read(file).expect("written");
+    let at = bytes.windows(part.len()).position(|w| w == part.as_bytes()).expect(part) + part.len();
+    let mut out = String::new();
+    flate2::read::DeflateDecoder::new(&bytes[at..]).read_to_string(&mut out).expect("unpacks");
+    out
+}
+
+#[test]
+fn the_words_reach_word_excel_and_powerpoint() {
+    let dir = folder("office");
+    let mut app = PagifyApp::new(Some(&fixture("text-lines.pdf")));
+    let run = app.tab().doc.as_ref().unwrap().session.text_runs(0).unwrap().into_iter().find(|r| r.text.trim().len() > 3).unwrap();
+    let word = run.text.split_whitespace().next().unwrap();
+    for (office, part) in [
+        (For::Word, "word/document.xml"),
+        (For::WordAsPage, "word/document.xml"),
+        (For::Excel, "xl/worksheets/sheet1.xml"),
+        (For::Slides, "ppt/slides/slide1.xml"),
+    ] {
+        let file = dir.join(format!("{office:?}.{}", office.extension()));
+        export(&mut app, &PageAsk { office, ..ask(PageTool::ToOffice, "1") }, &file);
+        assert!(inside(&file, part).contains(word), "{office:?}: {word}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn every_page_tool_opens_its_window_and_draws() {
     for (command, tool) in [
@@ -174,6 +203,7 @@ fn every_page_tool_opens_its_window_and_draws() {
         ("toimage", PageTool::ToImage),
         ("tohtml", PageTool::ToHtml),
         ("toother", PageTool::ToText),
+        ("tooffice", PageTool::ToOffice),
         ("deletepage", PageTool::Delete),
         ("movepage", PageTool::Move),
         ("swappages", PageTool::Swap),
@@ -239,6 +269,7 @@ fn the_exports_over_real_files() {
             (PageTool::ExportImages, dir.clone()),
             (PageTool::ToHtml, dir.join("out.html")),
             (PageTool::ToText, dir.join("out.txt")),
+            (PageTool::ToOffice, dir.join("out.docx")),
         ] {
             let started = std::time::Instant::now();
             let ask = PageAsk { every: 2, ..ask(tool, "all") };
