@@ -20,6 +20,11 @@ use crate::error::Result;
 /// keeps a page's bytes, and those are rare next to moves.
 pub const DEFAULT_UNDO_DEPTH: usize = 200;
 
+/// How many bytes of whole documents the undo steps may hold together. A step that
+/// changes the file itself keeps all of it, and 200 of a large one is more than a
+/// computer has.
+const MOST_KEPT: usize = 600 << 20;
+
 pub struct CommandHistory {
     /// Applied changes, each with what it takes to reverse them.
     undo_stack: Vec<(Command, UndoRecord)>,
@@ -87,6 +92,10 @@ impl CommandHistory {
 
         if self.undo_stack.len() > self.depth {
             self.undo_stack.remove(0);
+        }
+        let mut kept: usize = self.undo_stack.iter().map(|(_, undo)| undo.weight()).sum();
+        while kept > MOST_KEPT && self.undo_stack.len() > 1 {
+            kept -= self.undo_stack.remove(0).1.weight();
         }
         self.generation.fetch_add(1, Ordering::Relaxed);
         Ok(affected)

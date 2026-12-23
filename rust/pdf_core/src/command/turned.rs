@@ -10,7 +10,7 @@
 
 use super::Command;
 use crate::document::frame::{turn_pixels, Frame};
-use crate::document::{Annotation, Glyph, Point, TextLineEdit, TextStyle};
+use crate::document::{Annotation, Glyph, Point, Rect, TextLineEdit, TextStyle};
 
 impl Command {
     /// This command, as the engine must run it, given the frame of each page.
@@ -18,6 +18,14 @@ impl Command {
         match self {
             Command::SetPageCrop { index, crop } => {
                 Command::SetPageCrop { index, crop: frame_of(index).rect_back(crop) }
+            }
+            Command::EditForm { mut edit, faces } => {
+                for (page, r) in edit.rects() {
+                    let [left, top, right, bottom] = *r;
+                    let back = frame_of(page).rect_back(Rect { left, top, right, bottom });
+                    *r = [back.left, back.top, back.right, back.bottom];
+                }
+                Command::EditForm { edit, faces }
             }
             Command::SetTextRun { page_index, object, text, mut style } => {
                 unturn_style(&mut style, frame_of(page_index));

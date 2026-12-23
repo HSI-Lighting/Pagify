@@ -592,13 +592,22 @@ impl PdfiumDocument {
         found.unreachable = found.unreachable.max(as_written.unreachable);
     }
 
-    /// How many signatures a reader finds in this document.
+    /// How many signatures a reader finds in this document. A place to sign that
+    /// nobody has signed yet is not one.
     ///
     /// PDFium's own count, asked so a test can check that what was written is
     /// what somebody else's code sees — rather than only what ours does.
     pub fn signature_count(&self) -> i32 {
         let Ok(pdfium) = pdfium() else { return -1 };
-        unsafe { pdfium.bindings().FPDF_GetSignatureCount(self.document.handle()) }
+        let (b, doc) = (pdfium.bindings(), self.document.handle());
+        // Safety: the document is live for the calls, and nothing is written.
+        unsafe {
+            let signed = |n: &c_int| {
+                let one = b.FPDF_GetSignatureObject(doc, *n);
+                !one.is_null() && b.FPDFSignatureObj_GetContents(one, std::ptr::null_mut(), 0) > 0
+            };
+            (0..b.FPDF_GetSignatureCount(doc)).filter(signed).count() as i32
+        }
     }
 
     pub fn open_path(path: &str, password: Option<&str>) -> Result<Self> {

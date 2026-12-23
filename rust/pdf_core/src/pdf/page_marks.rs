@@ -527,7 +527,7 @@ fn words_art(mark: &PageMark, words: &str, making: &mut Making) -> Result<Placed
     Ok((making.add(write_stream(&d, &encode(drawn.as_bytes())?)), width, height))
 }
 
-fn picture_art(width: u32, height: u32, rgba: &[u8], making: &mut Making) -> Result<Placed> {
+pub(super) fn picture_art(width: u32, height: u32, rgba: &[u8], making: &mut Making) -> Result<Placed> {
     if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
         return Err(PdfError::InvalidArgument("that picture has no size".into()));
     }

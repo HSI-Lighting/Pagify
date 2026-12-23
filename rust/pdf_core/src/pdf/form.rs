@@ -6,17 +6,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
+
 use super::base_widths::WIDTHS;
 use super::content::encode;
 use super::form_data::Answers;
 use super::form_script::{out_of_range, plain, Format, Total};
 use super::measure::{as_array, as_dict, dict, four, inherited, name, number, pages_of, read_text, text};
-use super::page_marks::{body, form, list, shaped, short, Edited, Face, Making};
+use super::page_marks::{body, colour, form, list, shaped, short, Edited, Face, Making};
 use super::{write_stream, Dict, File, Object};
 use crate::error::{PdfError, Result};
 use crate::text::ShapedText;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+mod build;
+pub(crate) use build::sign_in;
+pub use build::{edit, setups, FormEdit, Setup, Spot};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FieldKind {
     Text,
     Check,
@@ -40,11 +46,15 @@ pub struct Widget {
 }
 
 /// What pressing a button does.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Press {
     /// Clear these fields, or all but these; with none named, every one.
     Reset { names: Vec<String>, all_but: bool },
     Link(String),
+    /// Go to this page, counted from 0.
+    Page(usize),
+    /// Ask for a picture, and show it on the button.
+    Picture,
     /// Something Pagify does not do.
     Other,
 }
@@ -163,6 +173,12 @@ pub(super) fn spelled(raw: &[u8]) -> String {
     String::from_utf8(out).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect())
 }
 
+/// The part of a page that is seen.
+fn sheet_of(file: &File<'_>, page: &Dict) -> [f64; 4] {
+    let crop = inherited(file, page, b"CropBox").or_else(|| inherited(file, page, b"MediaBox"));
+    four(file, crop.as_ref()).unwrap_or([0.0, 0.0, 612.0, 792.0])
+}
+
 /// Where a field is in the file, beside what it is.
 struct Found {
     field: Field,
@@ -175,6 +191,7 @@ struct Found {
 }
 
 struct Drawn {
+    at: Spot,
     number: u32,
     dict: Dict,
     on: Option<Vec<u8>>,
@@ -232,8 +249,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let mut found: Vec<Found> = Vec::new();
         let mut by_number: BTreeMap<u32, usize> = BTreeMap::new();
         for (page, at) in pages_of(self.file)?.iter().enumerate() {
-            let crop = inherited(self.file, &at.dict, b"CropBox").or_else(|| inherited(self.file, &at.dict, b"MediaBox"));
-            let crop = four(self.file, crop.as_ref()).unwrap_or([0.0, 0.0, 612.0, 792.0]);
+            let crop = sheet_of(self.file, &at.dict);
             for (order, item) in as_array(self.file, at.dict.get(b"Annots")).unwrap_or_default().iter().enumerate() {
                 let Some((own, _)) = item.as_reference() else { continue };
                 let Some(d) = as_dict(self.file, Some(item)) else { continue };
@@ -279,7 +295,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                         order,
                     });
                 }
-                to.widgets.push(Drawn { number: own, dict: d, on });
+                to.widgets.push(Drawn { at: (page, order), number: own, dict: d, on });
             }
         }
         Ok(found)
@@ -337,7 +353,11 @@ impl<'f, 'a> Reader<'f, 'a> {
             field: Field {
                 hint: from(b"TU").as_ref().and_then(read_text).unwrap_or_default(),
                 kind,
-                value: self.values(from(b"V")),
+                value: match (kind, from(b"V")) {
+                    // Who signed there.
+                    (FieldKind::Signature, Some(Object::Dict(by))) => vec![self.words(&by, b"Name").filter(|n| !n.is_empty()).unwrap_or_else(|| "somebody".into())],
+                    (_, value) => self.values(value),
+                },
                 default: self.values(from(b"DV")),
                 choices,
                 longest: whole(b"MaxLen").and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0),
@@ -375,6 +395,12 @@ impl<'f, 'a> Reader<'f, 'a> {
                 Press::Reset { names: names.collect(), all_but: flags & 1 != 0 }
             }
             b"URI" => Press::Link(self.words(&action, b"URI")?),
+            b"GoTo" => {
+                let to = as_array(self.file, action.get(b"D")).and_then(|d| d.first()?.as_reference());
+                let page = to.and_then(|(n, _)| pages_of(self.file).ok()?.iter().position(|p| p.number == n));
+                page.map_or(Press::Other, Press::Page)
+            }
+            b"JavaScript" if self.script(action.get(b"JS")?).contains("buttonImportIcon") => Press::Picture,
             _ => Press::Other,
         })
     }
@@ -476,7 +502,7 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
     let before = changed.iter().map(|&n| (found[n].field.name.clone(), was[n].clone())).collect();
     let mut making = Making { next: file.next_object_number()?, added: Vec::new() };
     let mut replaced: BTreeMap<u32, Dict> = BTreeMap::new();
-    let mut pen = Pen { reader: &reader, faces, plain: None };
+    let mut pen = Pen { reader: &reader, faces, plain: None, art: None };
     // Such a form has whoever opens it draw every field, which not everybody does, and which
     // would undo the drawing done here: all is drawn now, and nobody is asked to.
     let ask = reader.held(&reader.form, b"NeedAppearances") == Some(Object::Bool(true));
@@ -487,7 +513,7 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
             match f.field.kind {
                 FieldKind::Check | FieldKind::Radio if !drawn => {
                     let on = w.on.clone().unwrap_or_default();
-                    d.set(b"AP", pen.tick(&mut making, &w.dict, &on, f.field.kind)?);
+                    d.set(b"AP", pen.tick(&mut making, &w.dict, &on, f.field.kind, &Looks::of(&f.looks).colour)?);
                     let ticked = f.field.value.first().is_some_and(|v| *v == spelled(&on));
                     d.set(b"AS", Object::Name(if ticked { on } else { OFF.into() }));
                 }
@@ -544,7 +570,7 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
                 let ticked = value.as_ref().and_then(Object::as_name) == Some(&on);
                 let drawn = as_dict(file, d.get(b"AP")).is_some_and(|ap| matches!(reader.held(&ap, b"N"), Some(Object::Dict(_))));
                 if !drawn {
-                    d.set(b"AP", pen.tick(&mut making, &w.dict, &on, f.field.kind)?);
+                    d.set(b"AP", pen.tick(&mut making, &w.dict, &on, f.field.kind, &Looks::of(&f.looks).colour)?);
                 }
                 d.set(b"AS", Object::Name(if ticked { on } else { OFF.into() }));
             } else {
@@ -557,22 +583,27 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
     }
     // The other description of the form, which Adobe's programs would show in place of this one.
     if ask || reader.form.get(b"XFA").is_some() {
-        let root = file.trailer().get(b"Root").cloned();
         let mut kept = reader.form.clone();
-        kept.remove(b"XFA");
         kept.remove(b"NeedAppearances");
-        let mut catalogue = as_dict(file, root.as_ref()).unwrap_or_default();
-        match (catalogue.get(b"AcroForm").and_then(Object::as_reference), root.as_ref().and_then(Object::as_reference)) {
-            (Some((n, _)), _) => drop(replaced.insert(n, kept)),
-            (None, Some((n, _))) => {
-                catalogue.set(b"AcroForm", Object::Dict(kept));
-                replaced.insert(n, catalogue);
-            }
-            _ => {}
-        }
+        keep_form(file, kept, &mut replaced);
     }
     let replaced = replaced.into_iter().map(|(n, d)| (n, body(&Object::Dict(d)))).collect();
     Ok((Edited { replaced, added: making.added, dropped: Vec::new() }, before))
+}
+
+/// Say in the file what its form is, without the other description Adobe's programs had of it.
+fn keep_form(file: &File<'_>, mut form: Dict, replaced: &mut BTreeMap<u32, Dict>) {
+    form.remove(b"XFA");
+    let root = file.trailer().get(b"Root").cloned();
+    let mut catalogue = as_dict(file, root.as_ref()).unwrap_or_default();
+    match (catalogue.get(b"AcroForm").and_then(Object::as_reference), root.as_ref().and_then(Object::as_reference)) {
+        (Some((n, _)), _) => drop(replaced.insert(n, form)),
+        (None, Some((n, _))) => {
+            catalogue.set(b"AcroForm", Object::Dict(form));
+            replaced.insert(n, catalogue);
+        }
+        _ => {}
+    }
 }
 
 /// Whether who signed the document said that nothing in it may change, answers included.
@@ -714,6 +745,8 @@ struct Pen<'r, 'f, 'a> {
     faces: &'r [String],
     /// Helvetica, once it is wanted.
     plain: Option<Object>,
+    /// How large the picture of a button is, when it is not in the file yet.
+    art: Option<(f64, f64)>,
 }
 
 impl Pen<'_, '_, '_> {
@@ -796,7 +829,7 @@ impl Pen<'_, '_, '_> {
     }
 
     /// The box itself: its size, the way it is turned, and its paper and edge.
-    fn frame(&self, widget: &Dict, cells: Option<usize>) -> (f64, f64, [f64; 6], f64, String) {
+    fn frame(&self, widget: &Dict, cells: Option<usize>, round: bool) -> (f64, f64, [f64; 6], f64, String) {
         let file = self.reader.file;
         let [l, b, r, t] = four(file, widget.get(b"Rect")).unwrap_or_default();
         let looks = as_dict(file, widget.get(b"MK")).unwrap_or_default();
@@ -824,7 +857,10 @@ impl Pen<'_, '_, '_> {
         let kind = style.get(b"S").and_then(Object::as_name).unwrap_or(b"S").to_vec();
         let mut out = String::new();
         if let Some(paper) = paint(b"BG", ["g", "rg", "k"]) {
-            let _ = write!(out, "q {paper}0 0 {} {} re f Q\n", short(w), short(h));
+            let _ = match round {
+                true => write!(out, "q {paper}{}f Q\n", circle(w, h, w.min(h) / 2.0)),
+                false => write!(out, "q {paper}0 0 {} {} re f Q\n", short(w), short(h)),
+            };
         }
         let edge = paint(b"BC", ["G", "RG", "K"]).filter(|_| line > 0.0);
         let drawn = edge.is_some();
@@ -833,6 +869,7 @@ impl Pen<'_, '_, '_> {
             let dash = if kind == b"D" { format!("[{}] 0 d ", short(dash.max(0.1))) } else { String::new() };
             let half = line / 2.0;
             let _ = match kind.as_slice() {
+                _ if round => write!(out, "q {edge}{} w {dash}{}s Q\n", short(line), circle(w, h, (w.min(h) - line) / 2.0)),
                 b"U" => write!(out, "q {edge}{} w 0 {half} m {} {half} l S Q\n", short(line), short(w)),
                 _ => write!(out, "q {edge}{} w {dash}{} {} {} {} re S Q\n", short(line), short(half), short(half), short(w - line), short(h - line)),
             };
@@ -847,8 +884,8 @@ impl Pen<'_, '_, '_> {
         (w, h, turned, inside, out)
     }
 
-    fn finish(making: &mut Making, w: f64, h: f64, turned: [f64; 6], fonts: Vec<(&[u8], Object)>, out: &str) -> Result<Object> {
-        let resources = if fonts.is_empty() { vec![] } else { vec![(&b"Font"[..], dict(fonts))] };
+    fn finish(making: &mut Making, w: f64, h: f64, turned: [f64; 6], uses: Option<(&[u8], Object)>, out: &str) -> Result<Object> {
+        let resources = uses.map(|(what, one)| (what, dict(vec![(b"F", one)]))).into_iter().collect();
         let mut d = form([0.0, 0.0, w, h], resources);
         d.remove(b"Group");
         d.set(b"Matrix", list(&turned));
@@ -856,10 +893,17 @@ impl Pen<'_, '_, '_> {
     }
 
     fn draw(&mut self, making: &mut Making, f: &Found, widget: &Dict) -> Result<Object> {
-        let (w, h, turned, edge, mut out) = self.frame(widget, f.field.longest.filter(|_| f.comb));
+        let (w, h, turned, edge, mut out) = self.frame(widget, f.field.longest.filter(|_| f.comb), false);
         let looks = Looks::of(&f.looks);
         let field = &f.field;
         let is_list = field.kind == FieldKind::List;
+        if let Some((art, x, y, wide, tall)) = self.art_of(field.kind, widget) {
+            // As large as it goes, in the middle.
+            let by = ((w - 2.0 * edge) / wide).min((h - 2.0 * edge) / tall).max(0.0);
+            let at = [by, 0.0, 0.0, by, (w - wide * by) / 2.0 - x * by, (h - tall * by) / 2.0 - y * by];
+            let _ = write!(out, "q {} cm /F Do Q\n", at.map(short).join(" "));
+            return Self::finish(making, w, h, turned, Some((b"XObject", art)), &out);
+        }
         let held = match field.kind {
             FieldKind::Button => as_dict(self.reader.file, widget.get(b"MK")).and_then(|mk| self.reader.words(&mk, b"CA")).unwrap_or_default(),
             _ => field.value.first().map(|v| field.shown(v)).unwrap_or_default(),
@@ -873,7 +917,7 @@ impl Pen<'_, '_, '_> {
             vec![held]
         };
         if lines.iter().all(String::is_empty) {
-            return Self::finish(making, w, h, turned, vec![], &out);
+            return Self::finish(making, w, h, turned, None, &out);
         }
         let side = edge + 2.0;
         let (room, tall) = ((w - 2.0 * side).max(1.0), (h - 2.0 * edge).max(1.0));
@@ -956,7 +1000,19 @@ impl Pen<'_, '_, '_> {
             self.show(&ink, &mut out, &lines, n, &looks.colour, size, x, foot);
         }
         out.push_str("Q\nEMC\n");
-        Self::finish(making, w, h, turned, vec![(b"F", ink.font().clone())], &out)
+        Self::finish(making, w, h, turned, Some((b"Font", ink.font().clone())), &out)
+    }
+
+    /// The picture of a button that shows one: where it starts, and its size.
+    fn art_of(&self, kind: FieldKind, widget: &Dict) -> Option<(Object, f64, f64, f64, f64)> {
+        let looks = as_dict(self.reader.file, widget.get(b"MK")).filter(|_| kind == FieldKind::Button)?;
+        let shown = self.reader.held(&looks, b"TP").and_then(|t| t.as_i64()).unwrap_or(0) != 0;
+        let art = looks.get(b"I").filter(|_| shown)?;
+        let [l, b, r, t] = match self.art {
+            Some((w, h)) => [0.0, 0.0, w, h],
+            None => four(self.reader.file, as_dict(self.reader.file, Some(art))?.get(b"BBox"))?,
+        };
+        (r > l && t > b).then(|| (art.clone(), l, b, r - l, t - b))
     }
 
     fn width(&self, ink: &Ink, lines: &[String], n: usize) -> f64 {
@@ -1013,21 +1069,34 @@ impl Pen<'_, '_, '_> {
     }
 
     /// The two drawings of a box or circle that came with none.
-    fn tick(&self, making: &mut Making, widget: &Dict, on: &[u8], kind: FieldKind) -> Result<Object> {
-        let (w, h, turned, edge, out) = self.frame(widget, None);
+    fn tick(&self, making: &mut Making, widget: &Dict, on: &[u8], kind: FieldKind, colour: &str) -> Result<Object> {
         let looks = as_dict(self.reader.file, widget.get(b"MK")).unwrap_or_default();
         let sign = self.reader.words(&looks, b"CA").and_then(|c| c.chars().next()).filter(char::is_ascii_graphic);
         let sign = sign.unwrap_or(if kind == FieldKind::Radio { 'l' } else { '4' });
+        // A circle is in a circle, as every program draws it.
+        let round = kind == FieldKind::Radio && sign == 'l';
+        let (w, h, turned, edge, out) = self.frame(widget, None, round);
         let font = making.add(body(&dict(vec![(b"Type", name("Font")), (b"Subtype", name("Type1")), (b"BaseFont", name("ZapfDingbats"))])));
-        let size = (w.min(h) - 2.0 * edge).max(2.0) * 0.8;
-        let ticked = format!("{out}q 0 g BT /F {} Tf {} {} Td <{:02X}> Tj ET Q\n", short(size), short((w - 0.8 * size) / 2.0), short((h - 0.7 * size) / 2.0), sign as u32);
-        let ticked = Self::finish(making, w, h, turned, vec![(b"F", font)], &ticked)?;
-        let empty = Self::finish(making, w, h, turned, vec![], &out)?;
+        let size = (w.min(h) - 2.0 * edge).max(2.0) * if round { 0.65 } else { 0.8 };
+        let ticked = format!("{out}q {colour}BT /F {} Tf {} {} Td <{:02X}> Tj ET Q\n", short(size), short((w - 0.8 * size) / 2.0), short((h - 0.7 * size) / 2.0), sign as u32);
+        let ticked = Self::finish(making, w, h, turned, Some((b"Font", font)), &ticked)?;
+        let empty = Self::finish(making, w, h, turned, None, &out)?;
         let mut states = Dict::default();
         states.set(on, ticked);
         states.set(OFF.as_bytes(), empty);
         Ok(dict(vec![(b"N", Object::Dict(states))]))
     }
+}
+
+/// A circle in the middle of a box.
+fn circle(w: f64, h: f64, r: f64) -> String {
+    let (x, y, k) = (w / 2.0, h / 2.0, r * 0.5523);
+    let curve = |p: [f64; 6]| p.map(short).join(" ") + " c ";
+    format!("{} {} m ", short(x + r), short(y))
+        + &curve([x + r, y + k, x + k, y + r, x, y + r])
+        + &curve([x - k, y + r, x - r, y + k, x - r, y])
+        + &curve([x - r, y - k, x - k, y - r, x, y - r])
+        + &curve([x + k, y - r, x + r, y - k, x + r, y])
 }
 
 /// The widths of a font every reader has, by whatever it is called here.

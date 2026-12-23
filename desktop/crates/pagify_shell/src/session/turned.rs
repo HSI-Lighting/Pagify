@@ -115,6 +115,7 @@ fn collect_pages(command: &pdf_core::command::Command, out: &mut Vec<usize>) {
         | C::AddAnnotation { page_index, .. }
         | C::AddTextLayer { page_index, .. }
         | C::Redact { page_index, .. } => out.push(*page_index),
+        C::EditForm { edit, .. } => out.extend(edit.pages()),
         C::Batch { commands } => commands.iter().for_each(|c| collect_pages(c, out)),
         _ => {}
     }

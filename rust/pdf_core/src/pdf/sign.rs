@@ -671,6 +671,10 @@ pub struct Reason {
     pub name: String,
     pub reason: String,
     pub location: String,
+    /// The place made for it in the document's form. With none, it is not seen on a page.
+    pub field: String,
+    /// Fonts to look in for the letters of who signed.
+    pub faces: Vec<String>,
 }
 
 /// Sign a document.
@@ -782,6 +786,15 @@ fn prepare(
     };
     // A form that is already there keeps its fields, and anything else it says.
     let mut acroform = super::measure::as_dict(file, root.get(b"AcroForm")).unwrap_or_default();
+    let mut added = vec![(signature_number, signature_body)];
+    if !about.field.is_empty() {
+        let when = now();
+        let part = |at: std::ops::Range<usize>| when.get(at).unwrap_or_default().to_owned();
+        let said = format!("Signed by {name}\n{}-{}-{} {}:{}", part(2..6), part(6..8), part(8..10), part(10..12), part(12..14));
+        let (changed, more) = super::form::sign_in(file, &about.field, signature_number, field_number, &said, &about.faces)?;
+        replacements.extend(changed);
+        added.extend(more);
+    }
     let mut fields = super::measure::as_array(file, acroform.get(b"Fields")).unwrap_or_default();
     let names: Vec<String> = fields
         .iter()
@@ -792,8 +805,10 @@ fn prepare(
     field.set(b"T", Object::LiteralString(field_name.into_bytes()));
     let mut field_body = Vec::new();
     write_object(&mut field_body, &Object::Dict(field));
-    fields.push(Object::Reference(field_number, 0));
-    acroform.set(b"Fields", Object::Array(fields));
+    if about.field.is_empty() {
+        fields.push(Object::Reference(field_number, 0));
+        acroform.set(b"Fields", Object::Array(fields));
+    }
     // Says the file's appearance may not be regenerated — which is what stops a
     // reader rewriting the page and breaking the very signature it is checking.
     acroform.set(b"SigFlags", Object::Number(b"3".to_vec()));
@@ -803,22 +818,25 @@ fn prepare(
     replacements.push((*root_number, root_body));
 
     // And the page has to carry the widget.
-    let Ok(Object::Dict(mut page)) = file.object(first_page) else {
-        return Err(PdfError::InvalidArgument("that page cannot be read".into()));
-    };
-    let mut annots = match page.get(b"Annots").and_then(|a| file.resolve(a).ok()) {
-        Some(Object::Array(items)) => items,
-        _ => Vec::new(),
-    };
-    annots.push(Object::Reference(field_number, 0));
-    page.set(b"Annots", Object::Array(annots));
-    let mut page_body = Vec::new();
-    write_object(&mut page_body, &Object::Dict(page));
-    replacements.push((first_page, page_body));
+    if about.field.is_empty() {
+        let Ok(Object::Dict(mut page)) = file.object(first_page) else {
+            return Err(PdfError::InvalidArgument("that page cannot be read".into()));
+        };
+        let mut annots = match page.get(b"Annots").and_then(|a| file.resolve(a).ok()) {
+            Some(Object::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        annots.push(Object::Reference(field_number, 0));
+        page.set(b"Annots", Object::Array(annots));
+        let mut page_body = Vec::new();
+        write_object(&mut page_body, &Object::Dict(page));
+        replacements.push((first_page, page_body));
+        added.push((field_number, field_body));
+    }
 
     let (prepared, written) = file.rewrite_dropping_with_offsets(
         &replacements,
-        &[(signature_number, signature_body), (field_number, field_body)],
+        &added,
         &Dict(Vec::new()),
         &[],
     )?;

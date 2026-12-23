@@ -3,8 +3,10 @@
 //! Such a rule is one call of a function every PDF program knows by name, `AFNumber_Format`
 //! and its kin. Those are read and done here. Anything else is a program, which Pagify does not run.
 
+use serde::{Deserialize, Serialize};
+
 /// How a field shows what it holds, and what may be typed in it.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum Format {
     #[default]
     Plain,
@@ -16,7 +18,7 @@ pub enum Format {
     Special(u8),
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Number {
     pub decimals: usize,
     /// 0: 1,234.56  1: 1234.56  2: 1.234,56  3: 1234,56  4: 1'234.56
@@ -29,14 +31,14 @@ pub struct Number {
 }
 
 /// How a field is worked out from others.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Total {
     Of(Sum, Vec<String>),
     /// By a program of the form's own.
     Program,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Sum {
     Sum,
     Product,
@@ -363,12 +365,30 @@ impl Sum {
     }
 }
 
+/// The least and the most that `AFRange_Validate` allows.
+pub(super) fn bounds(script: &str) -> (Option<f64>, Option<f64>) {
+    let Some(a) = call(script, "AFRange_Validate") else { return (None, None) };
+    let bound = |on: usize| (a.get(on)? == "true").then(|| a.get(on + 1)?.parse::<f64>().ok()).flatten();
+    (bound(0), bound(2))
+}
+
+/// Words as an argument of a script, which [`call`] reads back.
+pub(super) fn call_of(words: &str) -> String {
+    let mut out = String::from("\"");
+    for c in words.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            ' '..='~' => out.push(c),
+            c => c.encode_utf16(&mut [0; 2]).iter().for_each(|u| out += &format!("\\u{u:04X}")),
+        }
+    }
+    out + "\""
+}
+
 /// `AFRange_Validate`: what is wrong with a number out of bounds.
 pub fn out_of_range(script: &str, held: &str) -> Option<String> {
-    let a = call(script, "AFRange_Validate")?;
+    let (low, high) = bounds(script);
     let value: f64 = held.trim().parse().ok()?;
-    let bound = |on: usize| (a.get(on)? == "true").then(|| a.get(on + 1)?.parse::<f64>().ok()).flatten();
-    let (low, high) = (bound(0), bound(2));
     let bad = low.is_some_and(|l| value < l) || high.is_some_and(|h| value > h);
     bad.then(|| match (low, high) {
         (Some(l), Some(h)) => format!("this field takes a number from {} to {}.", plain(l), plain(h)),

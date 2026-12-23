@@ -508,6 +508,13 @@ pub enum Command {
         /// in what goes in and in what was there.
         faces: Vec<String>,
     },
+    /// Build the form: put a field on, change one, move it or take it off — see
+    /// [`crate::pdf::form::edit`].
+    EditForm {
+        edit: Box<crate::pdf::form::FormEdit>,
+        /// As in `FillForm`.
+        faces: Vec<String>,
+    },
 
     // -------------------------------------------------------------- batch --
     /// Several commands, undone together by one `undo`.
@@ -733,6 +740,17 @@ pub enum UndoRecord {
     /// Reverses a [`Command::Batch`] — every inner record, in the reverse of
     /// the order the commands that produced them ran in.
     Batch(Vec<UndoRecord>),
+}
+
+impl UndoRecord {
+    /// How many bytes of whole documents this holds.
+    fn weight(&self) -> usize {
+        match self {
+            UndoRecord::RestoreDocument { bytes } => bytes.len(),
+            UndoRecord::Batch(all) => all.iter().map(UndoRecord::weight).sum(),
+            _ => 0,
+        }
+    }
 }
 
 impl Command {
@@ -1106,6 +1124,9 @@ impl Command {
             Command::FillForm { values, faces } => {
                 Ok(UndoRecord::RefillForm { before: doc.fill_form(values, faces, true)?, faces: faces.clone() })
             }
+            Command::EditForm { edit, faces } => Ok(UndoRecord::RestoreDocument {
+                bytes: doc.edit_file(&edit.pages(), &|file| crate::pdf::form::edit(file, edit, faces))?,
+            }),
             Command::Batch { commands } => {
                 let mut records: Vec<UndoRecord> = Vec::with_capacity(commands.len());
                 for command in commands {
@@ -1246,6 +1267,19 @@ impl Command {
             Command::SetPageLabels { .. } => "Name the pages".into(),
             Command::SetPageScale { .. } => "Set the scale".into(),
             Command::FillForm { .. } => "Fill in the form".into(),
+            Command::EditForm { edit, .. } => {
+                use crate::pdf::form::FormEdit as E;
+                match **edit {
+                    E::Add { .. } => "Add a field",
+                    E::Set { .. } => "Change a field",
+                    E::Place { .. } => "Move a field",
+                    E::Remove { .. } => "Take off a field",
+                    E::Hints { .. } => "Add tooltips",
+                    E::InOrder { .. } => "Put the fields in order",
+                    E::Picture { .. } => "Change a picture",
+                }
+                .into()
+            }
             Command::Batch { commands } => match commands.len() {
                 0 => "Nothing to do".into(),
                 1 => commands[0].description(),
@@ -1324,6 +1358,7 @@ impl Command {
             Command::SetPageScale { pages, .. } => pages.clone(),
             // A field may be on any page, and so may a total of it.
             Command::FillForm { .. } => Vec::new(),
+            Command::EditForm { edit, .. } => edit.pages(),
             // Empty means "everything" (see this method's own doc) — if any
             // inner command invalidates everything, so does the batch; that
             // has to short-circuit rather than fall out of a plain
