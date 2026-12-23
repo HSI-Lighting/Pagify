@@ -256,3 +256,79 @@ fn files_are_combined_with_their_forms_and_open_as_one() {
         assert!(seen(&doc, page, "combined").0 == seen(&open(name), theirs, "own").0, "{name} page {theirs} does not look the same");
     }
 }
+
+/// A page as Foxit PDF Editor 2025 writes one: each mark is a form of its own, on a
+/// layer, drawn from inside the page's one stream and labelled with Acrobat's words.
+fn marked_by_foxit() -> Vec<u8> {
+    let kinds = [("Background", "Background", "BG"), ("Header", "Headers/Footers", "HF"), ("Header", "Headers/Footers", "HF"), ("BatesN", "Headers/Footers", "HF"), ("Watermark", "Watermark", "FG")];
+    let says = ["backdrop", "at the head", "at the foot", "HSI000001", "DRAFT"];
+    let drawn = |n: usize| {
+        format!("/Artifact <</Type/Pagination/Subtype/{}/Contents(x)>> BDC\nq 1 0 0 1 72 {} cm /FXX{} Do Q\nEMC\n", kinds[n].0, 100 * (n + 1), n + 1)
+    };
+    let own = "BT /F1 12 Tf 72 650 Td (the page itself) Tj ET\n";
+    // The background comes before what the page has, the rest after it.
+    let page = format!("{}q\n{own}Q\n{}", drawn(0), (1..5).map(drawn).collect::<String>());
+    let stream = |entries: &str, body: &str| format!("<<{entries}/Length {}>>\nstream\n{body}\nendstream", body.len());
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[7 0 R 11 0 R 15 0 R 19 0 R 23 0 R]/D<</Order[]>>>>>>".to_owned(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>\
+         /XObject<</FXX1 6 0 R/FXX2 10 0 R/FXX3 14 0 R/FXX4 18 0 R/FXX5 22 0 R>>>>>>"
+            .into(),
+        stream("", &page),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+    ];
+    for (n, (kind, layer, element)) in kinds.into_iter().enumerate() {
+        let at = 6 + 4 * n;
+        let entries = format!(
+            "/Type/XObject/Subtype/Form/BBox[0 0 300 20]/Resources<</Font<</F1 5 0 R>>>>/OC {} 0 R\
+             /PieceInfo<</ADBE_CompoundType<</Private/{kind}/DocSettings {} 0 R>>>>",
+            at + 2,
+            at + 3
+        );
+        objects.push(stream(&entries, &format!("BT /F1 12 Tf 0 4 Td ({}) Tj ET", says[n])));
+        objects.push(format!("<</Type/OCG/Name({layer})/Usage<</PageElement<</Subtype/{element}>>>>>>"));
+        objects.push(format!("<</Type/OCMD/OCGs {} 0 R>>", at + 1));
+        objects.push(stream("", "<?xml version=\"1.0\"?><Settings version=\"8.0\"/>"));
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (n, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", out.len());
+        out.extend(format!("{} 0 obj\n{object}\nendobj\n", n + 1).bytes());
+    }
+    let at = out.len();
+    out.extend(format!("{table}trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n", objects.len() + 1).bytes());
+    out
+}
+
+#[test]
+fn marks_foxit_made_are_found_and_come_off_one_kind_at_a_time() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let bytes = marked_by_foxit();
+    check_with_qpdf(&bytes, "foxit-marks");
+    let mut doc = PdfiumDocument::open_bytes(bytes, None).expect("open");
+    let others = |doc: &PdfiumDocument, kind| read(&File::parse(&doc.plain_bytes().unwrap()).unwrap(), kind).unwrap().1;
+    let all = [
+        (MarkKind::HeaderFooter, 2, &["at the head", "at the foot"][..]),
+        (MarkKind::Bates, 1, &["HSI000001"]),
+        (MarkKind::Watermark, 1, &["DRAFT"]),
+        (MarkKind::Background, 1, &["backdrop"]),
+    ];
+    let mut history = CommandHistory::default();
+    for (n, (kind, count, says)) in all.iter().enumerate() {
+        let before = words(&doc, 0);
+        assert!(says.iter().all(|s| before.contains(s)), "{kind:?}: {before}");
+        assert_eq!(others(&doc, *kind), *count, "{kind:?}");
+        history.execute(Command::SetPageMark { kind: *kind, clear: true, job: None, pages: vec![0] }, &mut doc).expect("off");
+        let after = words(&doc, 0);
+        assert!(!says.iter().any(|s| after.contains(s)), "{kind:?}: {after}");
+        assert!(after.contains("the page itself"), "{kind:?}: {after}");
+        assert!(all[n + 1..].iter().all(|(.., s)| s.iter().all(|s| after.contains(s))), "{kind:?} took another's: {after}");
+        assert_eq!(others(&doc, *kind), 0);
+    }
+    assert_eq!(words(&saved(&mut doc, "foxit-marks-off"), 0), "the page itself");
+    history.undo(&mut doc).expect("undo");
+    assert!(words(&doc, 0).contains("backdrop"));
+}

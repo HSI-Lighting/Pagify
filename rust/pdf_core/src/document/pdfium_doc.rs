@@ -1939,6 +1939,26 @@ impl Document for PdfiumDocument {
         self.readable_bytes()
     }
 
+    fn attached_file(&self, page_index: usize, index: usize) -> Result<(String, Vec<u8>)> {
+        self.with_annotation(page_index, index, |_, annot| {
+            let bindings = pdfium()?.bindings();
+            let missing = || PdfError::Pdfium("the attached file could not be read".into());
+            let file = unsafe { bindings.FPDFAnnot_GetFileAttachment(annot) };
+            if file.is_null() {
+                return Err(missing());
+            }
+            let mut length: c_ulong = 0;
+            if unsafe { bindings.FPDFAttachment_GetFile(file, std::ptr::null_mut(), 0, &mut length) } == 0 {
+                return Err(missing());
+            }
+            let mut data = vec![0u8; length as usize];
+            if length > 0 && unsafe { bindings.FPDFAttachment_GetFile(file, data.as_mut_ptr().cast(), length, &mut length) } == 0 {
+                return Err(missing());
+            }
+            Ok((attachment_name(bindings, file), data))
+        })
+    }
+
     fn bookmarks(&self) -> Result<Vec<(String, usize)>> {
         let mut out = Vec::new();
         // `root()` is not a synthetic container — PDFium's own
@@ -5894,7 +5914,13 @@ impl DocumentMut for PdfiumDocument {
             .and_then(|kept| serde_json::from_str::<crate::pdf::comment::Kept>(&kept).ok());
         let was = match kept.map(|k| k.mark) {
             Some(Annotation::Comment { words, text, .. }) if words.is_empty() => Some(text),
-            None if unsafe { bindings.FPDFAnnot_GetSubtype(annot) } == ANNOT_TEXT => Some(String::new()),
+            // Everything a file calls markup but a text box, and a measurement's words
+            // are what it measured.
+            None if matches!(unsafe { bindings.FPDFAnnot_GetSubtype(annot) }, ANNOT_TEXT | 4..=15 | ANNOT_FILE)
+                && read_annotation_string(annot, crate::pdf::measure::MEASURE_KEY).is_none() =>
+            {
+                Some(String::new())
+            }
             _ => None,
         };
         let was = was.map(|made| read_annotation_string(annot, "Contents").unwrap_or(made));
@@ -5905,12 +5931,208 @@ impl DocumentMut for PdfiumDocument {
             let rich = format!("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>{plain}</p></body>");
             set = set_annotation_string(annot, "RC", &rich);
         }
+        if set {
+            set_annotation_string(annot, "M", &crate::pdf::sign::now());
+        }
         unsafe { bindings.FPDFPage_CloseAnnot(annot) };
         let Some(was) = was.filter(|_| set) else {
             return Err(PdfError::Pdfium("that comment could not be reworded".into()));
         };
         self.touch_annotation();
         Ok(was)
+    }
+
+    fn answer_comment(&mut self, page_index: usize, index: usize, answer: &crate::pdf::review::Answer) -> Result<usize> {
+        use crate::pdf::review::Answer;
+        let by = crate::pdf::review::author();
+        let by_whom = if by.is_empty() { String::new() } else { format!(" by {by}") };
+        let (says, state) = match answer {
+            Answer::Words(words) => (words.clone(), None),
+            Answer::Status(status) => (format!("{} set{by_whom}", status.name()), Some(("Review", status.name()))),
+            Answer::Checked(on) => {
+                let state = if *on { "Marked" } else { "Unmarked" };
+                (format!("{state} set{by_whom}"), Some(("Marked", state)))
+            }
+        };
+        self.with_annotation(page_index, index, |page, annot| {
+            let bindings = pdfium()?.bindings();
+            let to = named(annot).ok_or_else(|| PdfError::Pdfium("that comment could not be named".into()))?;
+            let mut rect = FS_RECTF { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 };
+            unsafe { bindings.FPDFAnnot_GetRect(annot, &mut rect) };
+            let made = unsafe { bindings.FPDFPage_CreateAnnot(page.handle, ANNOT_TEXT) };
+            if made.is_null() {
+                return Err(PdfError::Pdfium("could not create the answer".into()));
+            }
+            sign_annotation(made);
+            // Hidden: readers list these under the comment, and draw nothing.
+            let mut kept = unsafe {
+                bindings.FPDFAnnot_SetRect(made, &rect) != 0
+                    && bindings.FPDFAnnot_SetFlags(made, if state.is_some() { 30 } else { 3 }) != 0
+            } && set_annotation_string(made, crate::pdf::review::REPLY_KEY, &to)
+                && set_annotation_string(made, "Contents", &says);
+            if let Some((model, state)) = state {
+                kept = kept && set_annotation_string(made, "StateModel", model) && set_annotation_string(made, "State", state);
+            }
+            unsafe { bindings.FPDFPage_CloseAnnot(made) };
+            let at = unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) } - 1;
+            if !kept {
+                unsafe { bindings.FPDFPage_RemoveAnnot(page.handle, at) };
+                return Err(PdfError::Pdfium("the answer could not be kept".into()));
+            }
+            Ok(at.max(0) as usize)
+        })
+        .inspect(|_| self.touch_annotation())
+    }
+
+    fn redraw_comment(&mut self, page_index: usize, index: usize, mark: &Annotation) -> Result<(usize, Annotation)> {
+        let shape = |mark: &Annotation| matches!(mark, Annotation::Comment { what, .. } if what.is_shape());
+        let said = self.mark_signature(page_index, index);
+        let was = self
+            .annotations(page_index)?
+            .into_iter()
+            .find(|m| m.index == index)
+            .ok_or(PdfError::Unsupported("changing a comment of a kind this engine does not model"))?
+            .annotation;
+        if shape(&was) && shape(mark) {
+            let bounds = bounding_box(mark).ok_or_else(|| PdfError::InvalidArgument("annotation has no geometry".into()))?;
+            self.refuse_over_a_lock(page_index, &bounds)?;
+            self.with_annotation(page_index, index, |page, annot| {
+                self.fill_annotation(annot, mark, &page.space()?)?;
+                set_annotation_string(annot, "M", &crate::pdf::sign::now());
+                Ok(())
+            })?;
+            self.touch_annotation();
+            return Ok((index, was));
+        }
+        // Everything else is drawn by PDFium, which cannot take back what it drew. Its
+        // answers know it by name, so the new one takes the old one's.
+        let at = self.add_annotation(page_index, mark)?;
+        let answers = self.with_annotation(page_index, index, |page, annot| {
+            let bindings = pdfium()?.bindings();
+            let name = named(annot).ok_or_else(|| PdfError::Pdfium("that comment could not be named".into()))?;
+            for n in 0..unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) } {
+                let one = unsafe { bindings.FPDFPage_GetAnnot(page.handle, n) };
+                if one.is_null() {
+                    continue;
+                }
+                let to = unsafe { bindings.FPDFAnnot_GetLinkedAnnot(one, "IRT") };
+                if !to.is_null() {
+                    if unsafe { bindings.FPDFPage_GetAnnotIndex(page.handle, to) } == index as c_int {
+                        set_annotation_string(one, crate::pdf::review::REPLY_KEY, &name);
+                    }
+                    unsafe { bindings.FPDFPage_CloseAnnot(to) };
+                }
+                unsafe { bindings.FPDFPage_CloseAnnot(one) };
+            }
+            Ok(name)
+        });
+        let kept = answers.and_then(|name| {
+            let said: Vec<(String, String)> = said
+                .into_iter()
+                .filter(|(key, _)| key != "Contents")
+                .map(|(key, value)| match key.as_str() {
+                    "NM" => (key, name.clone()),
+                    "M" => (key, crate::pdf::sign::now()),
+                    _ => (key, value),
+                })
+                .collect();
+            self.sign_mark(page_index, at, &said)
+        });
+        if let Err(problem) = kept.and_then(|()| self.remove_annotation(page_index, index)) {
+            let _ = self.remove_annotation(page_index, at);
+            return Err(problem);
+        }
+        Ok((at - 1, was))
+    }
+
+    fn attach_file(&mut self, page_index: usize, at: Point, name: &str, data: &[u8]) -> Result<usize> {
+        use crate::pdf::comment::{FILE_ICON, FILE_NAME_KEY, FILE_SIZE};
+        self.validate_page_index(page_index)?;
+        let length = c_ulong::try_from(data.len()).map_err(|_| PdfError::InvalidArgument("that file is too big to attach".into()))?;
+        let (w, h) = FILE_SIZE;
+        let rect = Rect { left: at.x, top: at.y, right: at.x + w, bottom: at.y + h };
+        self.refuse_over_a_lock(page_index, &rect)?;
+        let page_number = i32::try_from(page_index).map_err(|_| PdfError::InvalidArgument("no such page".into()))?;
+        let page = RawPage::open(self.document.handle(), page_number)?;
+        let rect = to_pdf_rect(&page.space()?, &rect);
+        let bindings = pdfium()?.bindings();
+        let annot = unsafe { bindings.FPDFPage_CreateAnnot(page.handle, ANNOT_FILE) };
+        if annot.is_null() {
+            return Err(PdfError::Pdfium("could not create the attachment".into()));
+        }
+        sign_annotation(annot);
+        let ink = Color { r: 214, g: 48, b: 49, a: 255 };
+        let drawing = format!("q 1 0 0 1 {} {} cm {FILE_ICON} Q", rect.left, rect.bottom);
+        let kept = unsafe {
+            let file = bindings.FPDFAnnot_AddFileAttachment_str(annot, name);
+            !file.is_null()
+                && bindings.FPDFAttachment_SetFile(file, self.document.handle(), data.as_ptr().cast(), length) != 0
+                && bindings.FPDFAnnot_SetRect(annot, &rect) != 0
+                && bindings.FPDFAnnot_SetFlags(annot, 28) != 0
+                && bindings.FPDFAnnot_SetColor(annot, COLORTYPE_COLOR, ink.r.into(), ink.g.into(), ink.b.into(), 255) != 0
+                && bindings.FPDFAnnot_SetAP_str(annot, 0, &drawing) != 0
+        } && set_annotation_string(annot, "Contents", name)
+            && set_annotation_string(annot, FILE_NAME_KEY, "PushPin");
+        set_annotation_colour_key(bindings, annot, ink);
+        unsafe { bindings.FPDFPage_CloseAnnot(annot) };
+        let index = unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) } - 1;
+        if !kept {
+            unsafe { bindings.FPDFPage_RemoveAnnot(page.handle, index) };
+            return Err(PdfError::Pdfium("that file could not be attached".into()));
+        }
+        self.touch_annotation();
+        Ok(index.max(0) as usize)
+    }
+
+    fn is_answered(&self, page_index: usize, index: usize) -> bool {
+        self.with_annotation(page_index, index, |page, annot| {
+            let bindings = pdfium()?.bindings();
+            if unsafe { bindings.FPDFAnnot_GetSubtype(annot) } == ANNOT_FILE {
+                return Ok(true);
+            }
+            let name = read_annotation_string(annot, "NM");
+            for n in 0..unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) } {
+                let one = unsafe { bindings.FPDFPage_GetAnnot(page.handle, n) };
+                if one.is_null() {
+                    continue;
+                }
+                let mut is = false;
+                if unsafe { bindings.FPDFAnnot_GetSubtype(one) } == ANNOT_TEXT {
+                    let to = unsafe { bindings.FPDFAnnot_GetLinkedAnnot(one, "IRT") };
+                    is = name.is_some() && read_annotation_string(one, crate::pdf::review::REPLY_KEY) == name;
+                    if !to.is_null() {
+                        is |= unsafe { bindings.FPDFPage_GetAnnotIndex(page.handle, to) } == index as c_int;
+                        unsafe { bindings.FPDFPage_CloseAnnot(to) };
+                    }
+                }
+                unsafe { bindings.FPDFPage_CloseAnnot(one) };
+                if is {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .unwrap_or(false)
+    }
+
+    fn mark_signature(&self, page_index: usize, index: usize) -> Vec<(String, String)> {
+        self.with_annotation(page_index, index, |_, annot| {
+            let mut said: Vec<(String, String)> = ["T", "CreationDate", "M", "NM"]
+                .map(|key| (key.to_owned(), read_annotation_string(annot, key).unwrap_or_default()))
+                .to_vec();
+            said.extend(read_annotation_string(annot, "Contents").map(|c| ("Contents".to_owned(), c)));
+            Ok(said)
+        })
+        .unwrap_or_default()
+    }
+
+    fn sign_mark(&mut self, page_index: usize, index: usize, said: &[(String, String)]) -> Result<()> {
+        self.with_annotation(page_index, index, |_, annot| {
+            for (key, value) in said {
+                set_annotation_string(annot, key, value);
+            }
+            Ok(())
+        })
     }
 
     fn move_comment(&mut self, page_index: usize, index: usize, by: Point) -> Result<()> {
@@ -5928,7 +6150,7 @@ impl DocumentMut for PdfiumDocument {
         }
         // Only what is wholly placed by its `/Rect`: a highlight or a line has
         // points of its own that would stay behind.
-        let placed_by_rect = unsafe { bindings.FPDFAnnot_GetSubtype(annot) } == ANNOT_TEXT
+        let placed_by_rect = matches!(unsafe { bindings.FPDFAnnot_GetSubtype(annot) }, ANNOT_TEXT | ANNOT_FILE)
             || read_annotation_string(annot, crate::pdf::comment::COMMENT_KEY).is_some();
         let (from, to) = (space.to_pdf(0.0, 0.0), space.to_pdf(by.x, by.y));
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
@@ -6440,17 +6662,7 @@ impl DocumentMut for PdfiumDocument {
         // can unlock first. Restoring a page does not come through here: it
         // replaces the whole page, marks included.
         if let Some(bounds) = annotation.bounds().filter(|_| !annotation.draws_nothing()) {
-            let locked = self.locked_items_on(page_index)?;
-            if locked.iter().any(|item| {
-                bounds.left < item.rect.right
-                    && bounds.right > item.rect.left
-                    && bounds.top < item.rect.bottom
-                    && bounds.bottom > item.rect.top
-            }) {
-                return Err(PdfError::InvalidArgument(
-                    "that part of the page is locked — unlock it before marking it".into(),
-                ));
-            }
+            self.refuse_over_a_lock(page_index, &bounds)?;
         }
 
         let index = i32::try_from(page_index).map_err(|_| {
@@ -7480,6 +7692,7 @@ const FPDF_INCREMENTAL: u32 = 1;
 /// constants. They are PDF spec subtype numbers and do not move between PDFium
 /// releases.
 const ANNOT_TEXT: FPDF_ANNOTATION_SUBTYPE = 1;
+const ANNOT_FILE: FPDF_ANNOTATION_SUBTYPE = 17;
 const ANNOT_LINK: FPDF_ANNOTATION_SUBTYPE = 2;
 const ANNOT_HIGHLIGHT: FPDF_ANNOTATION_SUBTYPE = 9;
 /// What `FPDFAction_GetType` returns for a `/URI` action — the only kind of
@@ -7589,6 +7802,41 @@ impl PdfiumDocument {
     }
 
     /// [`Document::annotations`] on a page already loaded.
+    fn refuse_over_a_lock(&self, page_index: usize, bounds: &Rect) -> Result<()> {
+        let locked = self.locked_items_on(page_index)?;
+        if locked.iter().any(|item| {
+            bounds.left < item.rect.right
+                && bounds.right > item.rect.left
+                && bounds.top < item.rect.bottom
+                && bounds.bottom > item.rect.top
+        }) {
+            return Err(PdfError::InvalidArgument("that part of the page is locked — unlock it before marking it".into()));
+        }
+        Ok(())
+    }
+
+    /// Do `work` on the mark at `index` of a page.
+    fn with_annotation<T>(
+        &self,
+        page_index: usize,
+        index: usize,
+        work: impl FnOnce(&RawPage, FPDF_ANNOTATION) -> Result<T>,
+    ) -> Result<T> {
+        self.validate_page_index(page_index)?;
+        let missing = || PdfError::InvalidArgument(format!("page {page_index} has no annotation at index {index}"));
+        let page_number = i32::try_from(page_index).map_err(|_| missing())?;
+        let at = i32::try_from(index).map_err(|_| missing())?;
+        let page = RawPage::open(self.document.handle(), page_number)?;
+        let bindings = pdfium()?.bindings();
+        let annot = unsafe { bindings.FPDFPage_GetAnnot(page.handle, at) };
+        if annot.is_null() {
+            return Err(missing());
+        }
+        let done = work(&page, annot);
+        unsafe { bindings.FPDFPage_CloseAnnot(annot) };
+        done
+    }
+
     fn annotations_on(&self, page: &RawPage) -> Result<Vec<IndexedAnnotation>> {
         let space = page.space()?;
         let bindings = pdfium()?.bindings();
@@ -17899,6 +18147,21 @@ impl PdfiumDocument {
         }
 
         let outcome = self.fill_annotation(annot, annotation, &space);
+        // The comments: what a list of them says who made, and when.
+        if !guide
+            && matches!(
+                annotation,
+                Annotation::Highlight { .. }
+                    | Annotation::Underline { .. }
+                    | Annotation::StrikeOut { .. }
+                    | Annotation::Squiggly { .. }
+                    | Annotation::Note { .. }
+                    | Annotation::Measure { .. }
+                    | Annotation::Comment { .. }
+            )
+        {
+            sign_annotation(annot);
+        }
 
         unsafe { bindings.FPDFPage_CloseAnnot(annot) };
         outcome
@@ -18216,13 +18479,16 @@ impl PdfiumDocument {
     /// it so that it can be read, erased and put back.
     fn build_comment(&self, annot: FPDF_ANNOTATION, mark: &Annotation, space: &PageSpace, rect: &FS_RECTF) -> Result<()> {
         use crate::document::CommentKind;
-        let Annotation::Comment { what, rect: box_, points, text, color, words, rules, .. } = mark else {
+        let Annotation::Comment { what, rect: box_, points, text, color, words, rules, look } = mark else {
             return Err(PdfError::InvalidArgument("not a comment".into()));
         };
         if points.len() < match what {
             CommentKind::Callout => 2,
             CommentKind::Insert | CommentKind::Replace => 3,
-            CommentKind::Textbox | CommentKind::Stamp | CommentKind::Article => 0,
+            CommentKind::Line | CommentKind::Arrow | CommentKind::PolyLine => 2,
+            CommentKind::Polygon | CommentKind::Cloud => 3,
+            CommentKind::File => return Err(PdfError::InvalidArgument("a file is attached, not drawn".into())),
+            CommentKind::Textbox | CommentKind::Stamp | CommentKind::Article | CommentKind::Rectangle | CommentKind::Oval => 0,
         } {
             return Err(PdfError::InvalidArgument("that comment is missing its points".into()));
         }
@@ -18260,6 +18526,9 @@ impl PdfiumDocument {
         let (l, t, r, b) = (box_.left, box_.top, box_.right, box_.bottom);
         let frame = [Point { x: l, y: t }, Point { x: r, y: t }, Point { x: r, y: b }, Point { x: l, y: b }];
         const PAPER: Color = Color { r: 255, g: 255, b: 255, a: 255 };
+        let ((left, top), (right, bottom)) = (space.to_pdf(l, t), space.to_pdf(r, b));
+        let inner = [left.min(right), bottom.min(top), left.max(right), bottom.max(top)];
+        let leader: Vec<[f32; 2]> = points.iter().map(|p| space.to_pdf(p.x, p.y).into()).collect();
 
         match what {
             CommentKind::Textbox | CommentKind::Callout => {
@@ -18276,19 +18545,24 @@ impl PdfiumDocument {
             CommentKind::Stamp => path(&frame, true, *color, 2.0, Some(PAPER))?,
             CommentKind::Article => path(&frame, true, *color, 1.0, None)?,
             CommentKind::Insert | CommentKind::Replace => path(&points[..3], true, *color, 0.0, Some(*color))?,
+            // As one drawing, which can be drawn again where it is.
+            _ => {
+                let drawing = crate::pdf::comment::shape_drawing(*what, *color, look, inner, &leader);
+                if unsafe { bindings.FPDFAnnot_SetAP_str(annot, 0, &drawing) } == 0 {
+                    return Err(PdfError::Pdfium("the shape could not be drawn".into()));
+                }
+            }
         }
         self.write_parts(&words.iter().collect::<Vec<_>>(), space, None, &put)?;
         for rule in rules {
             path(&[rule.from, rule.to], false, rule.color, rule.width.max(0.1), None)?;
         }
 
-        let (left, top) = space.to_pdf(l, t);
-        let (right, bottom) = space.to_pdf(r, b);
         let kept = crate::pdf::comment::Kept {
             mark: mark.clone(),
             rect: [rect.left, rect.bottom, rect.right, rect.top],
-            inner: [left.min(right), bottom.min(top), left.max(right), bottom.max(top)],
-            leader: points.iter().map(|p| space.to_pdf(p.x, p.y).into()).collect(),
+            inner,
+            leader,
         };
         let kept = serde_json::to_string(&kept).map_err(|e| PdfError::InvalidArgument(e.to_string()))?;
         if !set_annotation_string(annot, crate::pdf::comment::COMMENT_KEY, &kept)
@@ -18836,7 +19110,15 @@ impl PdfiumDocument {
                 }
             }
 
-            ANNOT_TEXT => {
+            // What was said to a comment, and hidden: nothing to click.
+            ANNOT_TEXT
+                if unsafe { bindings.FPDFAnnot_HasKey(annot, "IRT") } != 0
+                    || read_annotation_string(annot, crate::pdf::review::REPLY_KEY).is_some() =>
+            {
+                return Ok(None)
+            }
+
+            ANNOT_TEXT | ANNOT_FILE => {
                 let mut rect = FS_RECTF {
                     left: 0.0,
                     top: 0.0,
@@ -18848,16 +19130,26 @@ impl PdfiumDocument {
                 }
                 let (left, top) = space.to_top_left(rect.left, rect.top);
                 let (right, bottom) = space.to_top_left(rect.right, rect.bottom);
-                Annotation::Note {
-                    rect: Rect {
-                        left: left.min(right),
-                        top: top.min(bottom),
-                        right: left.max(right),
-                        bottom: top.max(bottom),
-                    },
-                    contents: read_annotation_string(annot, "Contents").unwrap_or_default(),
-                    color: colour,
+                let rect = Rect {
+                    left: left.min(right),
+                    top: top.min(bottom),
+                    right: left.max(right),
+                    bottom: top.max(bottom),
+                };
+                let contents = read_annotation_string(annot, "Contents").unwrap_or_default();
+                if subtype == ANNOT_FILE {
+                    return Ok(Some(Annotation::Comment {
+                        what: crate::document::CommentKind::File,
+                        rect,
+                        points: Vec::new(),
+                        text: contents,
+                        color: colour,
+                        words: Vec::new(),
+                        rules: Vec::new(),
+                        look: attachment_name(bindings, unsafe { bindings.FPDFAnnot_GetFileAttachment(annot) }),
+                    }));
                 }
+                Annotation::Note { rect, contents, color: colour }
             }
 
             // A picture and a fill are both a `/Stamp` carrying one page
@@ -20883,3 +21175,23 @@ mod page_tree_dag_tests {
     }
 }
 
+/// Say who made a mark, and when, with a name of its own for its answers to go by.
+fn sign_annotation(annot: FPDF_ANNOTATION) {
+    let (by, now) = (crate::pdf::review::author(), crate::pdf::sign::now());
+    if !by.is_empty() {
+        set_annotation_string(annot, "T", &by);
+    }
+    set_annotation_string(annot, "CreationDate", &now);
+    set_annotation_string(annot, "M", &now);
+    named(annot);
+}
+
+/// A mark's `/NM`, given one if it has none.
+fn named(annot: FPDF_ANNOTATION) -> Option<String> {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    read_annotation_string(annot, "NM").filter(|name| !name.is_empty()).or_else(|| {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let name = format!("pagify-{since:x}-{}", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        set_annotation_string(annot, "NM", &name).then_some(name)
+    })
+}

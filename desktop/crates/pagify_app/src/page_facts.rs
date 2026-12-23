@@ -69,6 +69,7 @@ pub(crate) fn foreign_rects(marks: &[IndexedAnnotation]) -> Vec<(usize, Vec<Rect
                 Annotation::Note { rect, .. } => vec![*rect],
                 Annotation::Image { rect, .. } => vec![*rect],
                 Annotation::Link { rect, .. } => vec![*rect],
+                Annotation::Comment { what, .. } if what.is_shape() => crate::commenting::grips(&m.annotation),
                 Annotation::Comment { rect: r, .. } => {
                     vec![Rect { left: r.left - 2.0, top: r.top - 2.0, right: r.right + 2.0, bottom: r.bottom + 2.0 }]
                 }

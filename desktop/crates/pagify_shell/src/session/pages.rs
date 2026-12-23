@@ -22,6 +22,20 @@ impl Session {
         registry::with_session(self.handle, |s| s.document.plain_bytes())
     }
 
+    /// The name and the bytes of an attached file.
+    pub fn attached_file(&self, page: usize, index: usize) -> Result<(String, Vec<u8>)> {
+        registry::with_session(self.handle, |s| s.document.attached_file(page, index))
+    }
+
+    /// Comments read from [`Self::plain_bytes`], put where the pages show them.
+    pub fn place_comments(&self, comments: &mut [pdf_core::pdf::review::Comment]) {
+        for c in comments {
+            let [left, top, right, bottom] = c.rect;
+            let r = self.frame(c.page).rect(pdf_core::document::Rect { left, top, right, bottom });
+            c.rect = [r.left, r.top, r.right, r.bottom];
+        }
+    }
+
     /// One page as a file of its own, with no password.
     pub fn page_alone(&self, page: usize) -> Result<Vec<u8>> {
         registry::with_session(self.handle, |s| {

@@ -67,6 +67,12 @@ impl Command {
             Command::MoveComment { page_index, index, by } => {
                 Command::MoveComment { page_index, index, by: offset_back(frame_of(page_index), by) }
             }
+            Command::RedrawComment { page_index, index, annotation } => {
+                Command::RedrawComment { page_index, index, annotation: annotation.unturned(frame_of(page_index)) }
+            }
+            Command::AttachFile { page_index, at, name, data } => {
+                Command::AttachFile { page_index, at: frame_of(page_index).point_back(at), name, data }
+            }
             Command::SetPlacedImageRect { page_index, index, rect, was } => {
                 // A picture on a turned page is shown with its pixels turned with
                 // the page (`Frame::image_mark`), so its own rotation, about its

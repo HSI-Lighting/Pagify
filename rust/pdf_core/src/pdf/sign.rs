@@ -931,7 +931,7 @@ fn page_number(file: &File<'_>, index: usize) -> Result<u32> {
 }
 
 /// A PDF date, as `/M` wants it.
-fn now() -> String {
+pub(crate) fn now() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

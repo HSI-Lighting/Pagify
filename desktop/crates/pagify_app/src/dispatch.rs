@@ -225,6 +225,8 @@ impl crate::PagifyApp {
                 match tool {
                     CommentTool::Replace => self.begin_replace_text(),
                     CommentTool::Pencil => self.arm_tool(Tool::Draw(DrawKind::Pencil), page),
+                    CommentTool::Manage => self.toggle_comments(),
+                    CommentTool::Shape(None) => self.ui_state.shapes = !self.ui_state.shapes,
                     CommentTool::Stamp(None) => {
                         self.tab_mut().panels.pending_comment = Some(crate::commenting::PendingComment {
                             page,

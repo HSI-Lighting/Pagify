@@ -39,7 +39,7 @@ use pagify_shell::command::Kind;
 use pagify_shell::measure::{self, Calibration};
 use pagify_shell::page_space::AppPoint;
 use pagify_shell::tools;
-use pagify_shell::verbs::{CommentTool, MeasureKind, Markup};
+use pagify_shell::verbs::{CommentTool, MeasureKind, Markup, Shape};
 
 pub(crate) struct ArmedTool {
     pub(crate) kind: Tool,
@@ -182,8 +182,9 @@ impl Tool {
             | Tool::CropArea
             | Tool::ArticleBox => 2,
             Tool::Draw(DrawKind::Line | DrawKind::Circle | DrawKind::Rectangle | DrawKind::Arrow | DrawKind::Pencil) => 2,
-            Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_)) => 1,
+            Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_) | CommentTool::Attach) => 1,
             Tool::Comment(CommentTool::Replace) => 0,
+            Tool::Comment(CommentTool::Shape(Some(Shape::Polygon | Shape::Cloud | Shape::PolyLine))) => usize::MAX,
             Tool::Comment(_) => 2,
             Tool::Draw(DrawKind::Polyline | DrawKind::Spline | DrawKind::Cloud) => usize::MAX,
             Tool::Measure(MeasureKind::Distance) => 2,
@@ -297,7 +298,20 @@ impl Tool {
                 (CommentTool::AreaHighlight, 0) => "area highlight: first corner".into(),
                 (CommentTool::AreaHighlight, _) => "area highlight: opposite corner".into(),
                 (CommentTool::Replace, _) => "replace text — drag across the words to replace. Escape puts it down.".into(),
-                (CommentTool::Pencil, _) => String::new(),
+                (CommentTool::Attach, _) => "file: click where its paper clip goes".into(),
+                (CommentTool::Shape(Some(shape)), n) => {
+                    let name = crate::drawing::name_of(*shape).to_lowercase();
+                    match (shape, n) {
+                        (Shape::Rectangle | Shape::Oval, 0) => format!("{name}: first corner. Shift keeps it even."),
+                        (Shape::Rectangle | Shape::Oval, _) => format!("{name}: opposite corner"),
+                        (Shape::Polygon | Shape::Cloud | Shape::PolyLine, n) => {
+                            format!("{name}: point {}{}", n + 1, if n > 1 { " — double-click or Enter ends it" } else { "" })
+                        }
+                        (_, 0) => format!("{name}: from. Shift keeps its angle straight."),
+                        _ => format!("{name}: to"),
+                    }
+                }
+                (CommentTool::Pencil | CommentTool::Shape(None) | CommentTool::Manage, _) => String::new(),
             },
             Tool::Draw(kind) => match (kind, points_done) {
                 (DrawKind::Line, 0) => "line: from".into(),
@@ -403,7 +417,7 @@ impl Tool {
                 // These hand over to a box or a window to type in. Arming a tool
                 // shuts that window, so `kept_tool` brings back the ones that stay.
                 | Tool::ArticleBox
-                | Tool::Comment(CommentTool::Textbox | CommentTool::Callout | CommentTool::Note | CommentTool::Insert)
+                | Tool::Comment(CommentTool::Textbox | CommentTool::Callout | CommentTool::Note | CommentTool::Insert | CommentTool::Attach)
         )
     }
 
@@ -447,6 +461,9 @@ impl Tool {
                 CommentTool::Insert => ToolId::InsertText,
                 CommentTool::Replace => ToolId::ReplaceText,
                 CommentTool::Pencil => ToolId::Pencil,
+                CommentTool::Shape(_) => ToolId::Shape,
+                CommentTool::Attach => ToolId::AttachFile,
+                CommentTool::Manage => return None,
             }),
             Tool::EraseMark => Some(ToolId::EraseMark),
             Tool::Measure(MeasureKind::Distance) => Some(ToolId::MeasureDistance),
@@ -917,7 +934,8 @@ impl Tool {
             | Tool::EraseMark
             | Tool::Modify(_)
             | Tool::PickText
-            | Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_) | CommentTool::Replace | CommentTool::Pencil) => {}
+            | Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_) | CommentTool::Replace | CommentTool::Pencil | CommentTool::Attach | CommentTool::Manage | CommentTool::Shape(None)) => {}
+            Tool::Comment(CommentTool::Shape(Some(shape))) => app.preview_shape(ui, *shape, view, points, at),
             // A box, violet.
             Tool::PlaceText
             | Tool::Whiteout
@@ -1186,6 +1204,8 @@ pub(crate) enum ToolId {
     Stamp,
     InsertText,
     ReplaceText,
+    Shape,
+    AttachFile,
     EraseMark,
     MeasureDistance,
     MeasurePerimeter,

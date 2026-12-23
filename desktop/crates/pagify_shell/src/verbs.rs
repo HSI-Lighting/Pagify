@@ -728,7 +728,25 @@ pub enum CommentTool {
     /// Works on selected text, like the highlighter.
     Replace,
     Pencil,
+    /// `None` opens the window that offers them.
+    Shape(Option<Shape>),
+    /// A file kept in the document.
+    Attach,
+    /// The list of every comment.
+    Manage,
 }
+
+/// The shapes that are comments, and what each is called.
+pub use pdf_core::document::CommentKind as Shape;
+pub const SHAPES: [(Shape, &str); 7] = [
+    (Shape::Rectangle, "Rectangle"),
+    (Shape::Oval, "Oval"),
+    (Shape::Polygon, "Polygon"),
+    (Shape::Cloud, "Cloud"),
+    (Shape::Arrow, "Arrow"),
+    (Shape::Line, "Line"),
+    (Shape::PolyLine, "PolyLine"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasureKind {
@@ -857,14 +875,12 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("addshape", "the editing phase", "the Add Shapes tool"),
     ("assistant", "the viewing phase", "the Assistant tool"),
     ("attach", "the editing phase", "the File Attachment tool"),
-    ("attachcomment", "the annotation phase", "the File tool"),
     ("autobookmarks", "the navigation phase", "the Auto Create Bookmarks tool"),
     ("autoscroll", "the viewing phase", "the AutoScroll tool"),
     ("calcorder", "the forms phase", "the Calculation Order tool"),
     ("changecolor", "the viewing phase", "the Change Color tool"),
     ("clipboard", "the capture phase", "the Clipboard tool"),
     ("compare", "the viewing phase", "the Compare tool"),
-    ("drawing", "the annotation phase", "the Drawing tool"),
     ("fieldbutton", "the forms phase", "the Push Button tool"),
     ("fieldcheckbox", "the forms phase", "the Check Box tool"),
     ("fieldcombo", "the forms phase", "the Combo Box tool"),
@@ -881,7 +897,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("formtosheet", "the forms phase", "the Form to sheet tool"),
     ("fromfiles", "the conversion phase", "the From Files tool"),
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
-    ("managecomments", "the annotation phase", "the Manage Comments tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
     ("readaloud", "the viewing phase", "the Read tool"),
@@ -1085,7 +1100,7 @@ pub fn claimed_tokens() -> Vec<&'static str> {
         // and distance from anyone who also uses SIMLUX. The guard test in
         // tests/command_box.rs is what caught every one of them.
         "extract", "replacepage", "split", "exportimages", "toimage", "tohtml", "toother", "import", "deletepage", "delpage", "insertpage", "movepage",
-        "highlight", "hl", "note", "areahighlight", "textbox", "callout", "inserttext", "replacetext", "pencil", "stamp", "customstamp", "tickmark", "calibrate", "cal", "pagescale", "measure",
+        "highlight", "hl", "note", "areahighlight", "textbox", "callout", "inserttext", "replacetext", "pencil", "attachcomment", "attachfile", "managecomments", "comments", "drawing", "stamp", "customstamp", "tickmark", "calibrate", "cal", "pagescale", "measure",
         "find", "findnext", "fn", "findprev", "fp", "replace", "spelling", "bookmark",
         "articlebox", "weblinks", "jointext", "reflow",
         "pick", "textlayer", "whytext",
@@ -1644,6 +1659,16 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "inserttext" => Ok(Verb::Comment(CommentTool::Insert)),
         "replacetext" => Ok(Verb::Comment(CommentTool::Replace)),
         "pencil" => Ok(Verb::Comment(CommentTool::Pencil)),
+        "attachcomment" | "attachfile" => Ok(Verb::Comment(CommentTool::Attach)),
+        "managecomments" | "comments" => Ok(Verb::Comment(CommentTool::Manage)),
+        "drawing" => match rest.first() {
+            None => Ok(Verb::Comment(CommentTool::Shape(None))),
+            Some(name) => SHAPES
+                .iter()
+                .find(|(_, called)| called.eq_ignore_ascii_case(name))
+                .map(|(shape, _)| Verb::Comment(CommentTool::Shape(Some(*shape))))
+                .ok_or_else(|| "usage: drawing rectangle|oval|polygon|cloud|arrow|line|polyline".into()),
+        },
         "stamp" | "customstamp" => Ok(Verb::Comment(CommentTool::Stamp((!tail.is_empty()).then(|| tail.to_string())))),
         "pagescale" => Ok(Verb::Scale),
         "measure" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {

@@ -269,7 +269,7 @@ fn carry(file: &File<'_>, mark: &mut Dict, fit: Fit) {
 
 /// A comment `s` times the size. Where it is comes from [`Kept::inner`].
 fn grow(mark: &mut Annotation, s: f32) {
-    let Annotation::Comment { rect, points, words, rules, look, .. } = mark else { return };
+    let Annotation::Comment { what, rect, points, words, rules, look, .. } = mark else { return };
     let point = |p: &mut Point| *p = Point { x: p.x * s, y: p.y * s };
     *rect = Rect { left: rect.left * s, top: rect.top * s, right: rect.right * s, bottom: rect.bottom * s };
     points.iter_mut().for_each(point);
@@ -281,6 +281,11 @@ fn grow(mark: &mut Annotation, s: f32) {
         point(&mut rule.from);
         point(&mut rule.to);
         rule.width *= s;
+    }
+    // A shape's is how wide its line is.
+    if what.is_shape() {
+        *look = look.parse().map_or_else(|_| look.clone(), |w: f32| (w * s).to_string());
+        return;
     }
     // The sizes it was typed at, which it no longer has: read off the letters instead.
     look.clear();

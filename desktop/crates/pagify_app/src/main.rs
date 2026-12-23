@@ -34,7 +34,10 @@ mod overlay;
 mod page_facts;
 mod previews;
 mod edit;
+mod attached;
 mod commenting;
+mod comments_panel;
+mod drawing;
 mod measuring;
 mod panels;
 mod picking;
@@ -623,6 +626,9 @@ struct PanelsState {
     pending_comment: Option<commenting::PendingComment>,
     /// The Bookmarks panel, while it is open.
     bookmark_panel: Option<BookmarkPanel>,
+    /// Manage Comments, while it is open.
+    comments: Option<comments_panel::CommentsPanel>,
+    attached: Option<attached::AttachedAsk>,
     find_needle: String,
     find_hits: Vec<(usize, std::ops::Range<usize>)>,
     find_at: usize,
@@ -1082,7 +1088,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, wheel: 0.0, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -1268,6 +1274,7 @@ struct PrefsState {
     ortho: bool,
     /// Keep Tool Selected: the comment tools that are put down after one use stay.
     keep_tool: bool,
+    comments: drawing::CommentPrefs,
     defaults: tools::Defaults,
     /// Whether the next Rectangle or Circle is drawn filled solid rather than
     /// hollow — chosen up front, on the Draw tab, before either tool is armed.
@@ -1343,6 +1350,8 @@ struct UiState {
     interleave: Option<small_tools::Interleave>,
     combine: Option<combine::Combine>,
     page_marks: Option<page_marks::Ask>,
+    /// Whether Drawing's window is up.
+    shapes: bool,
     /// What those two write while their window waits.
     aside: Option<combine::Aside>,
 }
@@ -3618,6 +3627,9 @@ impl PagifyApp {
         self.draw_print_window(&ctx);
         self.draw_scale_prompt(&ctx);
         self.draw_comment_prompt(&ctx);
+        self.draw_shapes_window(&ctx);
+        self.draw_attached(&ctx);
+        self.draw_comments(&ctx);
 
         // The close button is how people actually quit, and it bypasses every
         // verb. Without this the whole guard is decoration: `quit` refuses
@@ -5269,9 +5281,9 @@ impl PagifyApp {
             } else {
                 pagify_shell::session_log::SessionLog::start()
             }, },
-            prefs_state: PrefsState { ortho: false, keep_tool: false, defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
+            prefs_state: PrefsState { ortho: false, keep_tool: false, comments: drawing::CommentPrefs::load(), defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, page_marks: None, aside: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, page_marks: None, shapes: false, aside: None, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
@@ -19288,6 +19300,9 @@ mod turned_page_tests;
 mod page_facts_tests;
 #[cfg(test)]
 mod commenting_tests;
+
+#[cfg(test)]
+mod comments_panel_tests;
 #[cfg(test)]
 mod text_style_tests;
 

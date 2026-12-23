@@ -8,8 +8,9 @@
 //! while it still agrees with the number — another program that changes the scale
 //! changes `/C` and knows nothing of ours.
 
-use super::comment::{self, COMMENT_KEY};
+use super::comment::{self, COMMENT_KEY, FILE_NAME_KEY};
 use super::flatten::collect_pages;
+use super::review::REPLY_KEY;
 use super::object::Lexer;
 use super::{write_object, Dict, File, Object};
 use crate::document::MeasureKind;
@@ -385,7 +386,7 @@ pub(crate) fn standardise(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
 
 fn as_standard(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
     let held = |key: &str| bytes.windows(key.len()).any(|w| w == key.as_bytes());
-    if !held(MEASURE_KEY) && !held(COMMENT_KEY) {
+    if ![MEASURE_KEY, COMMENT_KEY, REPLY_KEY, FILE_NAME_KEY].iter().any(|key| held(key)) {
         return Ok(bytes);
     }
     let file = File::parse(&bytes)?;
@@ -404,48 +405,71 @@ fn as_standard(bytes: Vec<u8>, append: bool) -> Result<Vec<u8>> {
             continue;
         }
         let Object::Array(mut items) = file.resolve(annots)? else { continue };
-        let mut inline_changed = false;
+        let mut marks: Vec<Option<Dict>> = items.iter().map(|item| as_dict(&file, Some(item))).collect();
+        // PDFium writes a mark straight into the page's list. One with no object of
+        // its own is one some readers never list, and nothing can answer.
+        let mut fresh: BTreeSet<usize> = BTreeSet::new();
+        let mut number_of = |items: &mut Vec<Object>, at: usize| {
+            items[at].as_reference().map_or_else(
+                || {
+                    items[at] = Object::Reference(next, 0);
+                    fresh.insert(at);
+                    next += 1;
+                    next - 1
+                },
+                |(n, _)| n,
+            )
+        };
+        let mut changed: BTreeSet<usize> = BTreeSet::new();
         for at in 0..items.len() {
-            let Some(mut annot) = as_dict(&file, Some(&items[at])) else { continue };
-            if annot.get(b"Subtype").and_then(Object::as_name) != Some(b"Stamp") {
-                continue;
-            }
-            match dimension(&annot) {
-                Some(d) => standard(&mut annot, &d),
-                None if comment::standard(&mut annot) => {}
+            let Some(annot) = marks[at].as_mut() else { continue };
+            let placed = annot.get(b"Subtype").and_then(Object::as_name) == Some(b"Stamp");
+            match dimension(annot).filter(|_| placed) {
+                Some(d) => standard(annot, &d),
+                None if comment::file_name(annot) => {}
+                None if (placed || comment::is_shape(annot)) && comment::standard(annot) => {}
                 None => continue,
             }
+            let caret = comment::replaces(annot);
+            let number = number_of(&mut items, at);
+            changed.insert(at);
             // The words a Replace Text strikes out are the mark before it.
-            let strike = at.checked_sub(1).filter(|_| comment::replaces(&annot)).and_then(|before| {
-                let strike = as_dict(&file, Some(&items[before]))?;
-                (strike.get(b"Subtype").and_then(Object::as_name) == Some(b"StrikeOut")).then_some((before, strike))
-            });
-            let mut own = vec![(at, annot)];
-            if let Some((before, mut strike)) = strike {
-                // The caret's number, which it is given first below.
-                comment::tie(&mut strike, items[at].as_reference().map_or(next, |(n, _)| n));
-                own.push((before, strike));
-            }
-            for (at, annot) in own {
-            let item = &mut items[at];
-            match item.as_reference() {
-                Some((n, _)) => {
-                    if done.insert(n) {
-                        replacements.push((n, written(&Object::Dict(annot))));
-                    }
+            if let Some(before) = at.checked_sub(1).filter(|_| caret) {
+                if let Some(strike) = marks[before]
+                    .as_mut()
+                    .filter(|strike| strike.get(b"Subtype").and_then(Object::as_name) == Some(b"StrikeOut"))
+                {
+                    comment::tie(strike, number);
+                    number_of(&mut items, before);
+                    changed.insert(before);
                 }
-                // PDFium writes a mark straight into the page's list. One with
-                // no object of its own is one some readers never list.
-                None => {
-                    extra.push((next, written(&Object::Dict(annot))));
-                    *item = Object::Reference(next, 0);
-                    next += 1;
-                    inline_changed = true;
-                }
-            }
             }
         }
-        if inline_changed {
+        // Each answer is tied to the mark it was given to.
+        let named: Vec<Option<String>> =
+            marks.iter().map(|m| m.as_ref().and_then(|m| read_text(m.get(b"NM")?))).collect();
+        for at in 0..items.len() {
+            let Some(to) = marks[at].as_ref().and_then(|m| read_text(m.get(REPLY_KEY.as_bytes())?)) else { continue };
+            let Some(parent) = named.iter().position(|name| *name == Some(to.clone())).filter(|p| *p != at) else { continue };
+            let number = number_of(&mut items, parent);
+            number_of(&mut items, at);
+            if let Some(annot) = marks[at].as_mut() {
+                annot.remove(REPLY_KEY.as_bytes());
+                annot.set(b"IRT", Object::Reference(number, 0));
+                annot.set(b"RT", name("R"));
+            }
+            changed.insert(at);
+        }
+        for at in changed.union(&fresh) {
+            let (Some(annot), Some((number, _))) = (&marks[*at], items[*at].as_reference()) else { continue };
+            let body = written(&Object::Dict(annot.clone()));
+            if fresh.contains(at) {
+                extra.push((number, body));
+            } else if done.insert(number) {
+                replacements.push((number, body));
+            }
+        }
+        if !fresh.is_empty() {
             match annots.as_reference() {
                 Some((n, _)) => replacements.push((n, written(&Object::Array(items)))),
                 None => {

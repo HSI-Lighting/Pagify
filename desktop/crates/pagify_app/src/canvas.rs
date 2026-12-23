@@ -15,7 +15,7 @@ use pagify_shell::markup::HIT_TOLERANCE_PT;
 use pagify_shell::page_space::AppPoint;
 use pagify_shell::reader::{prefetch_targets, STRIP_PAD_PX};
 use pagify_shell::tools;
-use pagify_shell::verbs::{PageTarget, Verb};
+use pagify_shell::verbs::{CommentTool, PageTarget, Verb};
 
 /// How one box over the page is drawn — see [`crate::PagifyApp::paragraph_boxes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1976,6 +1976,14 @@ impl crate::PagifyApp {
                 at = tools::to_grid(at, self.prefs_state.grid_pt);
             }
         }
+        // A shape comment's Shift, from the corner before.
+        if ui.input(|i| i.modifiers.shift) {
+            if let Some((Tool::Comment(CommentTool::Shape(Some(shape))), Some(from))) =
+                self.tab().tool.as_ref().map(|t| (&t.kind, t.points.last()))
+            {
+                at = crate::drawing::held(*shape, *from, at);
+            }
+        }
         self.tab_mut().selection.aim = Some((page, at));
 
         if let Some(snapped) = &self.tab_mut().selection.last_snap {
@@ -2179,7 +2187,18 @@ impl crate::PagifyApp {
                 }
             }
             if response.clicked() && !answered_above {
-                self.take_pick(at);
+                // On its last corner again, as a double-click is: a shape of many ends.
+                let ends = self.tab().tool.as_ref().is_some_and(|t| {
+                    matches!(t.kind, Tool::Comment(_))
+                        && t.kind.ends_on_enter()
+                        && t.points.len() > 1
+                        && t.points.last().is_some_and(|p| (p.x - at.x).hypot(p.y - at.y) <= HIT_TOLERANCE_PT)
+                });
+                if ends {
+                    self.resolve_tool();
+                } else {
+                    self.take_pick(at);
+                }
             }
             return true;
         }

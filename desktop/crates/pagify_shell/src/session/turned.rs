@@ -108,6 +108,8 @@ fn collect_pages(command: &pdf_core::command::Command, out: &mut Vec<usize>) {
         | C::RotateObject { page_index, .. }
         | C::SetPlacedImageRect { page_index, .. }
         | C::MoveComment { page_index, .. }
+        | C::RedrawComment { page_index, .. }
+        | C::AttachFile { page_index, .. }
         | C::RewordComment { page_index, .. }
         | C::PasteLifted { page_index, .. }
         | C::AddAnnotation { page_index, .. }

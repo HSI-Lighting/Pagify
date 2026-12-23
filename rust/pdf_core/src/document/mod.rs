@@ -583,6 +583,11 @@ pub trait Document: Send + Sync {
         Err(PdfError::Unsupported("reading this document's file"))
     }
 
+    /// The name and the bytes of the file attached at `index` of a page's marks.
+    fn attached_file(&self, _page_index: usize, _index: usize) -> Result<(String, Vec<u8>)> {
+        Err(PdfError::Unsupported("files attached to this document"))
+    }
+
     /// Every run of text on a page, in the order the file stores them.
     ///
     /// A read, so it lives on `Document` rather than beside the write: showing
@@ -2196,6 +2201,36 @@ pub trait DocumentMut {
         Err(PdfError::Unsupported("moving a comment on this document"))
     }
 
+    /// See [`crate::command::Command::AnswerComment`]. Where the answer is.
+    fn answer_comment(&mut self, _page_index: usize, _index: usize, _answer: &crate::pdf::review::Answer) -> Result<usize> {
+        Err(PdfError::Unsupported("answering a comment on this document"))
+    }
+
+    /// See [`crate::command::Command::RedrawComment`]. Where it is now, and what it was.
+    fn redraw_comment(&mut self, _page_index: usize, _index: usize, _mark: &Annotation) -> Result<(usize, Annotation)> {
+        Err(PdfError::Unsupported("redrawing a comment on this document"))
+    }
+
+    /// See [`crate::command::Command::AttachFile`]. Where its icon is.
+    fn attach_file(&mut self, _page_index: usize, _at: Point, _name: &str, _data: &[u8]) -> Result<usize> {
+        Err(PdfError::Unsupported("attaching a file to this document"))
+    }
+
+    /// Whether a mark has answers, or a file, that erasing it alone would lose.
+    fn is_answered(&self, _page_index: usize, _index: usize) -> bool {
+        false
+    }
+
+    /// Who made a mark and when, and any note on it, for [`Self::sign_mark`] to put back.
+    fn mark_signature(&self, _page_index: usize, _index: usize) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Say what [`Self::mark_signature`] gave of the mark now at `index`.
+    fn sign_mark(&mut self, _page_index: usize, _index: usize, _said: &[(String, String)]) -> Result<()> {
+        Ok(())
+    }
+
     /// See [`crate::command::Command::RewordComment`]. What it said before.
     fn reword_comment(&mut self, _page_index: usize, _index: usize, _text: &str) -> Result<String> {
         Err(PdfError::Unsupported("rewording a comment on this document"))
@@ -2322,6 +2357,17 @@ pub enum CommentKind {
     Replace,
     /// One box of an article, whose title it says: see [`crate::pdf::article`].
     Article,
+    /// Shapes: see [`Annotation::shape`]. Each says its line's width in `look`.
+    Rectangle,
+    Oval,
+    Polygon,
+    Cloud,
+    Arrow,
+    Line,
+    PolyLine,
+    /// A file kept in the document, behind an icon. Its bytes are not here: see
+    /// [`Document::attached_file`].
+    File,
 }
 
 /// How big a measurement's figure is set, and its arrowheads, in points.

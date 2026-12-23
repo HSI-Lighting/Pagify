@@ -57,13 +57,13 @@ pub(crate) struct CommentSelected {
     pub(crate) mark: Annotation,
     /// The document's own count when it was read: once that moves on, what is
     /// outlined may not be there.
-    generation: u64,
+    pub(crate) generation: u64,
     /// The drag in hand.
-    drag: Option<Drag>,
+    pub(crate) drag: Option<Drag>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Drag {
+pub(crate) struct Drag {
     from: AppPoint,
     by: (f32, f32),
     /// Of what a callout points at, not of its box.
@@ -89,6 +89,9 @@ fn box_of(mark: &Annotation) -> Option<Rect> {
 pub(crate) fn grips(mark: &Annotation) -> Vec<Rect> {
     match mark {
         Annotation::Measure { what, points, label, turns, .. } => crate::measuring::hit_rects(*what, points, label, *turns),
+        Annotation::Comment { what, rect, points, .. } if what.is_shape() => {
+            crate::measuring::along(&crate::drawing::outline(*what, rect, points))
+        }
         // Its frame, or it would take every click on the words inside it.
         Annotation::Comment { what: CommentKind::Article, rect: r, .. } => vec![
             Rect { bottom: r.top, ..*r },
@@ -192,14 +195,9 @@ pub(crate) fn leader(tip: Point, r: &Rect) -> Vec<Point> {
     vec![tip, knee, end]
 }
 
-/// `mark` in place of the one at `index`, as one step to undo.
+/// `mark` in place of the one at `index`, with who made it and what was said to it.
 fn replaced(page: usize, index: usize, mark: Annotation) -> Command {
-    Command::Batch {
-        commands: vec![
-            Command::RemoveAnnotation { page_index: page, index },
-            Command::AddAnnotation { page_index: page, annotation: mark },
-        ],
-    }
+    Command::RedrawComment { page_index: page, index, annotation: mark }
 }
 
 /// A caret with its tip at `tip`.
@@ -271,7 +269,9 @@ impl PagifyApp {
                     _ => self.begin_callout(page, first, second),
                 };
             }
-            CommentTool::Stamp(None) | CommentTool::Replace | CommentTool::Pencil => return Err("that is not placed by a click.".into()),
+            CommentTool::Shape(Some(shape)) => return self.draw_shape(shape, page, points),
+            CommentTool::Attach => return self.attach_at(page, first),
+            CommentTool::Stamp(None) | CommentTool::Replace | CommentTool::Pencil | CommentTool::Shape(None) | CommentTool::Manage => return Err("that is not placed by a click.".into()),
         };
         self.tab_mut().panels.pending_comment = Some(PendingComment { page, ask, words: String::new(), focused: false, edits: None });
         Ok("type what it says, then Add.".into())
@@ -466,7 +466,7 @@ impl PagifyApp {
     }
 
     /// `marks` on `page`, as one step to undo.
-    fn add_marks(&mut self, page: usize, marks: Vec<Annotation>) -> Result<(), String> {
+    pub(crate) fn add_marks(&mut self, page: usize, marks: Vec<Annotation>) -> Result<(), String> {
         let doc = self.tab_mut().doc.as_mut().ok_or("nothing open.")?;
         let commands = marks.into_iter().map(|annotation| Command::AddAnnotation { page_index: page, annotation }).collect();
         doc.session.execute(Command::Batch { commands }).map_err(|e| e.to_string())?;
@@ -485,12 +485,12 @@ impl PagifyApp {
         })
     }
 
-    fn undo_generation(&self) -> u64 {
+    pub(crate) fn undo_generation(&self) -> u64 {
         self.tab().doc.as_ref().map_or(0, |d| d.session.undo_generation())
     }
 
     /// Where the comment picked is in the page's list now.
-    fn selected_comment(&self) -> Option<(usize, Vec<IndexedAnnotation>, usize)> {
+    pub(crate) fn selected_comment(&self) -> Option<(usize, Vec<IndexedAnnotation>, usize)> {
         let held = self.tab().selection.comment_selected.as_ref()?;
         let marks = self.tab().doc.as_ref()?.session.annotations(held.page).ok()?;
         let n = marks.iter().position(|m| m.annotation == held.mark)?;
@@ -498,7 +498,7 @@ impl PagifyApp {
     }
 
     /// Where `mark` is in the engine's own list of the page now.
-    fn index_of(&self, page: usize, mark: &Annotation) -> Result<usize, String> {
+    pub(crate) fn index_of(&self, page: usize, mark: &Annotation) -> Result<usize, String> {
         let marks = self.tab().doc.as_ref().ok_or("nothing open.")?.session.annotations(page).map_err(|e| e.to_string())?;
         let found = marks.into_iter().find(|m| m.annotation == *mark).map(|m| m.index);
         found.ok_or_else(|| "that comment has changed since — open it again.".into())
@@ -519,6 +519,8 @@ impl PagifyApp {
                 open.edits = Some(mark);
                 return Ok("change the words, then Add to Page. Escape leaves the comment as it was.".into());
             }
+            Annotation::Comment { what: CommentKind::File, .. } => return self.ask_attached(page, mark),
+            Annotation::Comment { what, .. } if what.is_shape() => Ask::Note(AppPoint::new(0.0, 0.0)),
             Annotation::Comment { what: CommentKind::Stamp, .. } => Ask::Stamp,
             Annotation::Comment { what: CommentKind::Article, rect, .. } => Ask::Article(*rect),
             Annotation::Comment { what: CommentKind::Replace, .. } => Ask::Replace(Vec::new()),
@@ -587,6 +589,7 @@ impl PagifyApp {
                 let words = if let Annotation::Measure { label, .. } = &mark { Some(label.as_str()) } else { says(&mark) };
                 let how = match &mark {
                     Annotation::Measure { .. } => "drag to move it, Delete takes it off.",
+                    Annotation::Comment { what: CommentKind::File, .. } => "double-click to open it, drag to move it, Delete takes it off.",
                     Annotation::Comment { what: CommentKind::Replace, .. } => "double-click to change its words, Delete takes it off.",
                     _ => "drag to move it, double-click to change its words, Delete takes it off.",
                 };
@@ -606,6 +609,7 @@ impl PagifyApp {
             if let Some(layer) = self.tab_mut().markup.existing_mut(page) {
                 layer.clear_selection();
             }
+            self.show_picked_in_list();
             if response.clicked() {
                 return true;
             }
@@ -653,10 +657,11 @@ impl PagifyApp {
         let keep = |by: f32, from: f32, to: f32, size: f32| by.min(size - to).max(-from);
         let by = (keep(by.0, r.left, r.right, w), keep(by.1, r.top, r.bottom, h));
         let index = marks[n].index;
-        // A callout's line is a new shape and a measurement's points are its own, so
-        // those are drawn again. ponytail: replies another program hung on one lose
-        // what they answer; redraw in place if that is met.
-        let redrawn = tip_of(mark).is_some() || matches!(mark, Annotation::Measure { .. });
+        // A callout's line is a new shape, and a measurement's points and a shape's
+        // are its own, so those are drawn again: a shape where it is in the list, and
+        // the others at its end.
+        let shape = matches!(mark, Annotation::Comment { what, .. } if what.is_shape());
+        let redrawn = shape || tip_of(mark).is_some() || matches!(mark, Annotation::Measure { .. });
         let command = if redrawn {
             let mut moved = carried(mark, by, tip);
             self.reread(page, mark, &mut moved);
@@ -666,7 +671,7 @@ impl PagifyApp {
         };
         doc.session.execute(command).map_err(|e| e.to_string())?;
         let now = doc.session.annotations(page).map_err(|e| e.to_string())?;
-        let moved = if redrawn { now.last() } else { now.get(n) }.map(|m| m.annotation.clone());
+        let moved = if redrawn && !shape { now.last() } else { now.get(n) }.map(|m| m.annotation.clone());
         let generation = self.undo_generation();
         self.tab_mut().selection.comment_selected = moved.map(|mark| CommentSelected { page, mark, generation, drag: None });
         if let Some(doc) = &mut self.tab_mut().doc {
@@ -713,8 +718,14 @@ impl PagifyApp {
 
     /// A box round the comment picked, and where a drag would put it.
     pub(crate) fn draw_comment_selection(&self, ui: &egui::Ui, page: usize, view: crate::overlay::PageView) {
-        let Some(held) = self.tab().selection.comment_selected.as_ref().filter(|c| c.page == page && c.generation == self.undo_generation()) else { return };
         let on_screen = |p: Point| view.to_screen(AppPoint::new(p.x as f64, p.y as f64));
+        let Some(held) = self.tab().selection.comment_selected.as_ref().filter(|c| c.page == page && c.generation == self.undo_generation()) else {
+            if let Some([l, t, r, b]) = self.listed_box(page) {
+                let r = egui::Rect::from_two_pos(on_screen(Point { x: l, y: t }), on_screen(Point { x: r, y: b }));
+                ui.painter().rect_stroke(r.expand(2.0), 0.0, egui::Stroke::new(1.5, crate::theme::violet()), egui::StrokeKind::Outside);
+            }
+            return;
+        };
         let outline = |mark: &Annotation, color: egui::Color32| {
             if let Annotation::Measure { what, points, .. } = mark {
                 let mut line: Vec<egui::Pos2> = points.iter().map(|p| on_screen(*p)).collect();

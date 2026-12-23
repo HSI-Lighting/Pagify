@@ -143,6 +143,8 @@ fn every_tool_ids_ribbon_command_matches_what_the_ribbon_table_expects() {
         (Tool::Comment(CommentTool::Stamp(None)), "stamp"),
         (Tool::Comment(CommentTool::Insert), "inserttext"),
         (Tool::Comment(CommentTool::Replace), "replacetext"),
+        (Tool::Comment(CommentTool::Attach), "attachcomment"),
+        (Tool::Comment(CommentTool::Shape(None)), "drawing"),
         (Tool::EraseMark, "erase"),
         (Tool::Measure(MeasureKind::Distance), "measure distance"),
         (Tool::Measure(MeasureKind::Perimeter), "measure perimeter"),

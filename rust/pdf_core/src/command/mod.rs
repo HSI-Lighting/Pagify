@@ -220,6 +220,31 @@ pub enum Command {
         index: usize,
         text: String,
     },
+    /// Say something to a comment: words, a status or a check mark.
+    AnswerComment {
+        page_index: usize,
+        index: usize,
+        answer: crate::pdf::review::Answer,
+    },
+    /// Draw a comment anew as `annotation`, keeping who made it, when, and every
+    /// answer to it.
+    RedrawComment {
+        page_index: usize,
+        index: usize,
+        annotation: Annotation,
+    },
+    /// Take a comment off with every answer to it.
+    DropComment {
+        page_index: usize,
+        index: usize,
+    },
+    /// Keep a file in the document, behind an icon at `at`.
+    AttachFile {
+        page_index: usize,
+        at: crate::document::Point,
+        name: String,
+        data: Vec<u8>,
+    },
     /// Turn a placed picture or a picture signature to `degrees`; `was` is the
     /// angle it had. See [`Command::SetPlacedImageRect`].
     TurnPlacedImage {
@@ -625,6 +650,12 @@ pub enum UndoRecord {
         index: usize,
         text: String,
     },
+    /// See [`Command::RedrawComment`]: as it was.
+    RedrawComment {
+        page_index: usize,
+        index: usize,
+        annotation: Annotation,
+    },
     /// See [`Command::TurnPlacedImage`]: back to the angle it had.
     TurnPlacedImage {
         page_index: usize,
@@ -668,6 +699,8 @@ pub enum UndoRecord {
     RestoreAnnotation {
         page_index: usize,
         annotation: Annotation,
+        /// Who made it and when: see [`DocumentMut::mark_signature`].
+        said: Vec<(String, String)>,
     },
     /// Takes back an `AddBookmark`, from exactly what adding it returned.
     RemoveBookmark {
@@ -820,6 +853,23 @@ impl Command {
                 let text = doc.reword_comment(*page_index, *index, text)?;
                 Ok(UndoRecord::RewordComment { page_index: *page_index, index: *index, text })
             }
+            Command::AnswerComment { page_index, index, answer } => {
+                let index = doc.answer_comment(*page_index, *index, answer)?;
+                Ok(UndoRecord::RemoveAnnotation { page_index: *page_index, index })
+            }
+            Command::RedrawComment { page_index, index, annotation } => {
+                let (index, annotation) = doc.redraw_comment(*page_index, *index, annotation)?;
+                Ok(UndoRecord::RedrawComment { page_index: *page_index, index, annotation })
+            }
+            // ponytail: the undo holds the whole file, as Flatten's does. Keep only the
+            // objects taken off if anybody clears hundreds of answered comments.
+            Command::DropComment { page_index, index } => Ok(UndoRecord::RestoreDocument {
+                bytes: doc.edit_file(&[*page_index], &|file| crate::pdf::review::without(file, *page_index, *index, true))?,
+            }),
+            Command::AttachFile { page_index, at, name, data } => {
+                let index = doc.attach_file(*page_index, *at, name, data)?;
+                Ok(UndoRecord::RemoveAnnotation { page_index: *page_index, index })
+            }
             Command::TurnPlacedImage { page_index, index, degrees, was } => {
                 doc.rotate_image_signature(*page_index, *index, *degrees)?;
                 Ok(UndoRecord::TurnPlacedImage { page_index: *page_index, index: *index, degrees: *was })
@@ -951,10 +1001,18 @@ impl Command {
                 })
             }
             Command::RemoveAnnotation { page_index, index } => {
+                // What was said to it goes with it and comes back with it, and a file's
+                // bytes are only in the document.
+                if doc.is_answered(*page_index, *index) {
+                    let drop = |file: &crate::pdf::File<'_>| crate::pdf::review::without(file, *page_index, *index, false);
+                    return Ok(UndoRecord::RestoreDocument { bytes: doc.edit_file(&[*page_index], &drop)? });
+                }
+                let said = doc.mark_signature(*page_index, *index);
                 let annotation = doc.take_annotation(*page_index, *index)?;
                 Ok(UndoRecord::RestoreAnnotation {
                     page_index: *page_index,
                     annotation,
+                    said,
                 })
             }
             Command::AddTextLayer { page_index, words } => {
@@ -1011,6 +1069,7 @@ impl Command {
                 Ok(UndoRecord::RestoreAnnotation {
                     page_index: *page_index,
                     annotation,
+                    said: Vec::new(),
                 })
             }
             Command::AddBookmark { title, page_index } => {
@@ -1098,6 +1157,19 @@ impl Command {
                     && ((rect.bottom - rect.top) - (was.bottom - was.top)).abs() < 0.01;
                 format!("{} a picture on page {}", if same_size { "Move" } else { "Resize" }, page_index + 1)
             }
+            Command::AnswerComment { page_index, answer, .. } => {
+                use crate::pdf::review::Answer;
+                let what = match answer {
+                    Answer::Words(_) => "Reply to a comment",
+                    Answer::Status(_) => "Set a comment's status",
+                    Answer::Checked(true) => "Check a comment",
+                    Answer::Checked(false) => "Uncheck a comment",
+                };
+                format!("{what} on page {}", page_index + 1)
+            }
+            Command::RedrawComment { page_index, .. } => format!("Change a comment on page {}", page_index + 1),
+            Command::DropComment { page_index, .. } => format!("Delete a comment on page {}", page_index + 1),
+            Command::AttachFile { page_index, name, .. } => format!("Attach \"{name}\" to page {}", page_index + 1),
             Command::TurnPlacedImage { page_index, .. } => format!("Turn a picture on page {}", page_index + 1),
             Command::ScaleObject { page_index, .. } => format!("Resize on page {}", page_index + 1),
             Command::ScaleObjects { page_index, objects, .. } => {
@@ -1195,6 +1267,10 @@ impl Command {
             | Command::SetPlacedImageRect { page_index, .. }
             | Command::MoveComment { page_index, .. }
             | Command::RewordComment { page_index, .. }
+            | Command::AnswerComment { page_index, .. }
+            | Command::RedrawComment { page_index, .. }
+            | Command::DropComment { page_index, .. }
+            | Command::AttachFile { page_index, .. }
             | Command::TurnPlacedImage { page_index, .. }
             | Command::ScaleObject { page_index, .. }
             | Command::RotateObject { page_index, .. }
@@ -1267,6 +1343,14 @@ impl Annotation {
                 crate::document::CommentKind::Insert => "Insert text",
                 crate::document::CommentKind::Replace => "Replace text",
                 crate::document::CommentKind::Article => "Article box",
+                crate::document::CommentKind::Rectangle => "Rectangle",
+                crate::document::CommentKind::Oval => "Oval",
+                crate::document::CommentKind::Polygon => "Polygon",
+                crate::document::CommentKind::Cloud => "Cloud",
+                crate::document::CommentKind::Arrow => "Arrow",
+                crate::document::CommentKind::Line => "Line",
+                crate::document::CommentKind::PolyLine => "PolyLine",
+                crate::document::CommentKind::File => "File",
             },
             Annotation::Link { .. } => "Link",
         }
@@ -1363,7 +1447,14 @@ impl UndoRecord {
             UndoRecord::RestoreAnnotation {
                 page_index,
                 annotation,
-            } => doc.add_annotation(page_index, &annotation).map(|_| ()),
+                said,
+            } => {
+                let index = doc.add_annotation(page_index, &annotation)?;
+                if said.is_empty() { Ok(()) } else { doc.sign_mark(page_index, index, &said) }
+            }
+            UndoRecord::RedrawComment { page_index, index, annotation } => {
+                doc.redraw_comment(page_index, index, &annotation).map(|_| ())
+            }
             UndoRecord::RemoveBookmark { added } => doc.remove_bookmark(added),
             UndoRecord::RestoreDocument { bytes } => doc.restore_document(bytes),
             UndoRecord::RestorePageScales { before } => doc.restore_page_scales(&before),

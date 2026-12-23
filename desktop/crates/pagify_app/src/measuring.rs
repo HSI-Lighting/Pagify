@@ -36,23 +36,23 @@ pub(crate) fn as_shown(kind: Kept) -> MeasureKind {
 /// Where a pointer is on a measurement: its figure, and a narrow run of boxes
 /// along each leg. Its whole rectangle would take every click inside a room.
 pub(crate) fn hit_rects(kind: Kept, points: &[Point], label: &str, turns: u8) -> Vec<Rect> {
-    const REACH: f32 = 4.0;
-    let around = |points: &[Point], pad: f32| {
-        points.iter().fold(
-            Rect { left: f32::MAX, top: f32::MAX, right: f32::MIN, bottom: f32::MIN },
-            |r, p| Rect {
-                left: r.left.min(p.x - pad),
-                top: r.top.min(p.y - pad),
-                right: r.right.max(p.x + pad),
-                bottom: r.bottom.max(p.y + pad),
-            },
-        )
-    };
-    let mut out = vec![around(&pdf_core::document::figure_place(kind, points, label, turns).corners, 0.0)];
+    let figure = pdf_core::document::figure_place(kind, points, label, turns).corners;
+    let mut out = vec![figure.iter().fold(
+        Rect { left: f32::MAX, top: f32::MAX, right: f32::MIN, bottom: f32::MIN },
+        |r, p| Rect { left: r.left.min(p.x), top: r.top.min(p.y), right: r.right.max(p.x), bottom: r.bottom.max(p.y) },
+    )];
     let mut ring = points.to_vec();
     if kind == Kept::Area {
         ring.extend(points.first().copied());
     }
+    out.extend(along(&ring));
+    out
+}
+
+/// A narrow run of boxes along each leg of a line.
+pub(crate) fn along(ring: &[Point]) -> Vec<Rect> {
+    const REACH: f32 = 4.0;
+    let mut out = Vec::new();
     for leg in ring.windows(2) {
         let (dx, dy) = (leg[1].x - leg[0].x, leg[1].y - leg[0].y);
         // Bounded: a file may name points a long way off the page.
@@ -61,7 +61,10 @@ pub(crate) fn hit_rects(kind: Kept, points: &[Point], label: &str, turns: u8) ->
             let t = i as f32 / steps as f32;
             Point { x: leg[0].x + dx * t, y: leg[0].y + dy * t }
         };
-        out.extend((0..steps).map(|i| around(&[at(i), at(i + 1)], REACH / 2.0)));
+        out.extend((0..steps).map(|i| {
+            let (a, b, pad) = (at(i), at(i + 1), REACH / 2.0);
+            Rect { left: a.x.min(b.x) - pad, top: a.y.min(b.y) - pad, right: a.x.max(b.x) + pad, bottom: a.y.max(b.y) + pad }
+        }));
     }
     out
 }
