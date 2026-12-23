@@ -532,6 +532,18 @@ pub trait Document: Send + Sync {
         Err(PdfError::Unsupported("rendering a page with objects left out"))
     }
 
+    /// Draw a page on a Windows printer: `dc` is the printer's `HDC`, `x`, `y`, `w`,
+    /// `h` where the turned page goes on it, in device pixels.
+    ///
+    /// Lines, fills and text reach the printer as lines, fills and text, not as a
+    /// picture of the page, so it prints greys with black ink and thin lines solid.
+    ///
+    /// `Ok(false)` when the page can only be sent as a picture (see-through objects, or a
+    /// form field with no look of its own): the caller then covers the area with one.
+    fn draw_page_on_printer(&self, _index: usize, _dc: isize, _at: [i32; 4], _rotation: Rotation) -> Result<bool> {
+        Err(PdfError::Unsupported("drawing on a printer"))
+    }
+
     /// Marks already on a page, each with PDFium's index for it.
     ///
     /// Empty by default: a document that cannot report annotations is not an

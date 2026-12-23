@@ -1122,6 +1122,91 @@ impl Document for PdfiumDocument {
         Ok(out)
     }
 
+    #[cfg(target_os = "windows")]
+    fn draw_page_on_printer(&self, index: usize, dc: isize, at: [i32; 4], rotation: Rotation) -> Result<bool> {
+        const FPDF_ANNOT: c_int = 0x01;
+        const FPDF_PRINTMODE_EMF_IMAGE_MASKS: c_int = 6;
+        const FLAT_PRINT: c_int = 1;
+        const FLATTEN_SUCCESS: c_int = 1;
+        const HIDDEN: c_int = 1 << 1;
+        const WIDGET: FPDF_ANNOTATION_SUBTYPE = 20;
+
+        self.validate_page_index(index)?;
+        let page_number = c_int::try_from(index)
+            .map_err(|_| PdfError::InvalidArgument(format!("page index {index} is out of range")))?;
+        let rotate: c_int = match rotation {
+            Rotation::None => 0,
+            Rotation::Clockwise90 => 1,
+            Rotation::Clockwise180 => 2,
+            Rotation::Clockwise270 => 3,
+        };
+        let [x, y, w, h] = at;
+        let dc = windows::Win32::Graphics::Gdi::HDC(dc as *mut c_void);
+        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let bindings = pdfium()?.bindings();
+        // Safety, throughout: every page and annotation is opened here and closed here,
+        // and the caller keeps `dc` open across the call.
+        let mut fields = false;
+        unsafe {
+            // PDFium can only draw such a page as one picture, of any size asked for.
+            if bindings.FPDFPage_HasTransparency(raw.handle) != 0 {
+                return Ok(false);
+            }
+            for i in 0..bindings.FPDFPage_GetAnnotCount(raw.handle) {
+                let annot = bindings.FPDFPage_GetAnnot(raw.handle, i);
+                if annot.is_null() {
+                    continue;
+                }
+                let field = bindings.FPDFAnnot_GetSubtype(annot) == WIDGET
+                    && bindings.FPDFAnnot_GetFlags(annot) & HIDDEN == 0;
+                let drawn = bindings.FPDFAnnot_HasKey(annot, "AP") != 0;
+                bindings.FPDFPage_CloseAnnot(annot);
+                if field && !drawn {
+                    return Ok(false); // only the form filler can make up its look
+                }
+                fields |= field;
+            }
+            bindings.FPDF_SetPrintMode(FPDF_PRINTMODE_EMF_IMAGE_MASKS);
+            bindings.FPDF_RenderPage(dc, raw.handle, x, y, w, h, rotate, FPDF_ANNOT);
+        }
+        if !fields {
+            return Ok(true);
+        }
+
+        // `FPDF_RenderPage` leaves form fields out. So they are flattened into the page in
+        // a copy of the document, and drawn from there, alone, over what is drawn above.
+        // ponytail: one copy per page with fields; share it across a job if long forms print slowly.
+        let copy = pdfium()?
+            .load_pdf_from_byte_vec(self.readable_bytes()?, None)
+            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+        let page = RawPage::open(copy.handle(), page_number)?;
+        unsafe {
+            for i in (0..bindings.FPDFPage_GetAnnotCount(page.handle)).rev() {
+                let annot = bindings.FPDFPage_GetAnnot(page.handle, i);
+                let other = !annot.is_null() && bindings.FPDFAnnot_GetSubtype(annot) != WIDGET;
+                bindings.FPDFPage_CloseAnnot(annot);
+                if other {
+                    bindings.FPDFPage_RemoveAnnot(page.handle, i);
+                }
+            }
+            if bindings.FPDFPage_Flatten(page.handle, FLAT_PRINT) != FLATTEN_SUCCESS {
+                return Ok(true); // none of them is for printing
+            }
+            drop(page);
+            let page = RawPage::open(copy.handle(), page_number)?;
+            // Flattening puts everything in one object, after the page's own.
+            for i in (0..bindings.FPDFPage_CountObjects(page.handle) - 1).rev() {
+                let object = bindings.FPDFPage_GetObject(page.handle, i);
+                if bindings.FPDFPage_RemoveObject(page.handle, object) == 0 {
+                    return Ok(false);
+                }
+                bindings.FPDFPageObj_Destroy(object);
+            }
+            bindings.FPDF_RenderPage(dc, page.handle, x, y, w, h, rotate, 0);
+        }
+        Ok(true)
+    }
+
     fn as_document_mut(&mut self) -> Option<&mut dyn DocumentMut> {
         Some(self)
     }

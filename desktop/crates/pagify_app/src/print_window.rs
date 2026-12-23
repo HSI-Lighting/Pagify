@@ -728,6 +728,7 @@ mod tests {
             eprintln!("skipped: no Microsoft Print to PDF printer on this machine");
             return;
         };
+        let _one_job_at_a_time = print_windows::PDF_PRINTER.lock().unwrap_or_else(|e| e.into_inner());
         let sizes = [(595.0f32, 842.0f32), (842.0, 595.0), (300.0, 900.0)];
         let app = app_with(&sizes, "e2e-in.pdf");
         let session = app.tab().doc.as_ref().expect("open").session.clone();

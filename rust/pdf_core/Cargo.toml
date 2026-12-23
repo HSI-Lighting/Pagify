@@ -188,3 +188,8 @@ lto = false
 [features]
 default = ["ocr-engine"]
 ocr-engine = ["dep:ocrs", "dep:rten", "dep:rten-tensor", "dep:rten-imageproc"]
+
+# `FPDF_RenderPage` takes a Windows `HDC`; `pdfium-render` binds it only with this.
+[target.'cfg(target_os = "windows")'.dependencies]
+pdfium-render = { version = "0.9.3", default-features = false, features = ["pdfium_use_win32"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi"] }
