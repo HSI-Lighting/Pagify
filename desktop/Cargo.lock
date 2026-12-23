@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "pagify_app"
-version = "0.1.134"
+version = "0.1.135"
 dependencies = [
  "arboard",
  "base64",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "pagify_issue"
-version = "0.1.134"
+version = "0.1.135"
 dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "pagify_shell"
-version = "0.1.134"
+version = "0.1.135"
 dependencies = [
  "cad_kernel",
  "flate2",
