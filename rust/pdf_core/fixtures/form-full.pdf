@@ -1,0 +1,152 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<</Type/Catalog/Pages 2 0 R/AcroForm 7 0 R>>
+endobj
+2 0 obj
+<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>
+endobj
+3 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 9 0 R/Resources<</Font<</Helv 8 0 R>>>>/Annots[10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R 19 0 R 20 0 R 22 0 R 23 0 R 24 0 R 25 0 R 26 0 R 27 0 R 28 0 R 29 0 R 30 0 R 31 0 R 33 0 R]>>
+endobj
+4 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 9 0 R/Resources<</Font<</Helv 8 0 R>>>>/Annots[34 0 R]>>
+endobj
+5 0 obj
+<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Resources<<>>/Length 34>>stream
+0 0 1 RG 2 w 3 8 m 7 3 l 13 13 l S
+endstream
+endobj
+6 0 obj
+<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Resources<<>>/Length 25>>stream
+0 0 0 RG .5 .5 15 15 re S
+endstream
+endobj
+7 0 obj
+<</Fields[10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R 19 0 R 20 0 R 21 0 R 25 0 R 26 0 R 27 0 R 28 0 R 29 0 R 30 0 R 31 0 R 32 0 R]/CO[16 0 R]/NeedAppearances true/DR<</Font<</Helv 8 0 R>>>>/DA(/Helv 0 Tf 0 g)>>
+endobj
+8 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>
+endobj
+9 0 obj
+<</Length 112>>stream
+BT /Helv 10 Tf 40 746 Td (Name) Tj 0 -70 Td (Notes) Tj 0 -30 Td (Code) Tj 0 -30 Td (Day) Tj 0 -30 Td (Row) Tj ET
+endstream
+endobj
+10 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 740 350 760]/T(Name)/FT/Tx/Ff 2/TU(Your full name)/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+11 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 670 350 730]/T(Notes)/FT/Tx/Ff 4096/DA(/Helv 10 Tf 0 0 .6 rg)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+12 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 640 310 660]/T(Code)/FT/Tx/Ff 16777216/MaxLen 8/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+13 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 610 250 630]/T(Day)/FT/Tx/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>/AA<</K<</S/JavaScript/JS(AFDate_KeystrokeEx\("dd/mm/yyyy"\);)>>/F<</S/JavaScript/JS(AFDate_FormatEx\("dd/mm/yyyy"\);)>>>>>>
+endobj
+14 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 580 210 600]/T(row.qty)/FT/Tx/Q 2/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>/AA<</F<</S/JavaScript/JS(AFNumber_Format\(0,0,0,0,"",true\);)>>/V<</S/JavaScript/JS(AFRange_Validate\(true,0,true,100\);)>>>>>>
+endobj
+15 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[220 580 280 600]/T(row.price)/FT/Tx/Q 2/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>/AA<</F<</S/JavaScript/JS(AFNumber_Format\(2,0,0,0,"$",true\);)>>>>>>
+endobj
+16 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[290 580 370 600]/T(total)/FT/Tx/Ff 1/Q 2/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>/AA<</F<</S/JavaScript/JS(AFNumber_Format\(2,0,0,0,"$",true\);)>>/C<</S/JavaScript/JS(AFSimple_Calculate\("PRD",new Array\("row.qty","row.price"\)\);)>>>>>>
+endobj
+17 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 550 250 570]/T(Secret)/FT/Tx/Ff 8192/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+18 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[260 550 360 570]/T(Fixed)/FT/Tx/Ff 1/V(As it is)/DV(As it is)/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+19 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 520 166 536]/T(Agree)/FT/Btn/V/Off/AS/Off/MK<</BC[0 0 0]/CA(4)>>/BS<</W 1/S/S>>/AP<</N<</Yes 5 0 R/Off 6 0 R>>>>>>
+endobj
+20 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[180 520 196 536]/T(Bare)/FT/Btn/MK<</BC[0 0 0]/CA(8)>>/BS<</W 1/S/S>>>>
+endobj
+21 0 obj
+<</T(Size)/FT/Btn/Ff 49152/V/Off/Kids[22 0 R 23 0 R 24 0 R]>>
+endobj
+22 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 21 0 R/Rect[150 490 166 506]/AS/Off/MK<</BC[0 0 0]/CA(l)>>/BS<</W 1/S/S>>/AP<</N<</small 5 0 R/Off 6 0 R>>>>>>
+endobj
+23 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 21 0 R/Rect[180 490 196 506]/AS/Off/MK<</BC[0 0 0]/CA(l)>>/BS<</W 1/S/S>>/AP<</N<</mid#20size 5 0 R/Off 6 0 R>>>>>>
+endobj
+24 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 21 0 R/Rect[210 490 226 506]/AS/Off/MK<</BC[0 0 0]/CA(l)>>/BS<</W 1/S/S>>/AP<</N<</large 5 0 R/Off 6 0 R>>>>>>
+endobj
+25 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 460 270 480]/T(Colour)/FT/Ch/Ff 131072/Opt[[(r)(Red)][(g)(Green)][(b)(Blue)]]/V(r)/DV(r)/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+26 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[280 460 400 480]/T(Town)/FT/Ch/Ff 393216/Opt[(Dubai)(Shiraz)]/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+27 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 390 270 450]/T(Fruit)/FT/Ch/Ff 2097152/Opt[(Apple)(Pear)(Plum)(Fig)(Date)(Lime)]/DA(/Helv 12 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+28 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[150 350 210 370]/T(Clear)/FT/Btn/Ff 65536/MK<</CA(Clear)/BC[0 0 0]>>/A<</S/ResetForm/Fields[(Name)(row)]>>/DA(/Helv 10 Tf 0 g)>>
+endobj
+29 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[220 350 280 370]/T(Site)/FT/Btn/Ff 65536/MK<</CA(Site)/BC[0 0 0]>>/A<</S/URI/URI(https://example.com/)>>/DA(/Helv 10 Tf 0 g)>>
+endobj
+30 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[400 600 420 720]/T(Turned)/FT/Tx/DA(/Helv 0 Tf 0 g)/MK<</R 90/BC[0 0 1]>>/BS<</W 1/S/S>>>>
+endobj
+31 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[290 390 370 410]/T(Odd)/FT/Tx/DA(/Helv 0 Tf 0 g)/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>/AA<</C<</S/JavaScript/JS(event.value = 3;)>>>>>>
+endobj
+32 0 obj
+<</T(Both)/FT/Tx/DA(/Helv 0 Tf 0 g)/Kids[33 0 R 34 0 R]>>
+endobj
+33 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 32 0 R/Rect[150 320 300 340]/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+34 0 obj
+<</Type/Annot/Subtype/Widget/F 4/P 4 0 R/Parent 32 0 R/Rect[150 740 300 760]/MK<</BC[0 0 1]/BG[.95 .97 1]>>/BS<</W 1/S/S>>>>
+endobj
+xref
+0 35
+0000000000 65535 f 
+0000000015 00000 n 
+0000000075 00000 n 
+0000000132 00000 n 
+0000000408 00000 n 
+0000000537 00000 n 
+0000000674 00000 n 
+0000000802 00000 n 
+0000001048 00000 n 
+0000001136 00000 n 
+0000001296 00000 n 
+0000001480 00000 n 
+0000001656 00000 n 
+0000001837 00000 n 
+0000002118 00000 n 
+0000002411 00000 n 
+0000002647 00000 n 
+0000002971 00000 n 
+0000003141 00000 n 
+0000003332 00000 n 
+0000003513 00000 n 
+0000003647 00000 n 
+0000003725 00000 n 
+0000003900 00000 n 
+0000004080 00000 n 
+0000004255 00000 n 
+0000004477 00000 n 
+0000004668 00000 n 
+0000004883 00000 n 
+0000005074 00000 n 
+0000005263 00000 n 
+0000005416 00000 n 
+0000005622 00000 n 
+0000005696 00000 n 
+0000005837 00000 n 
+trailer
+<</Size 35/Root 1 0 R>>
+startxref
+5978
+%%EOF

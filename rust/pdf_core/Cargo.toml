@@ -58,6 +58,9 @@ rustybuzz = "0.20"
 ttf-parser = "0.25"
 unicode-bidi = "0.3"
 
+# Reads the XML that form answers are exchanged in (XFDF). Already in the desktop build.
+quick-xml = { version = "0.41", default-features = false }
+
 # Recognition. Behind a feature so a phone build can decline it, and **on by
 # default** so the desktop build — the one anybody runs `cargo test` in — always
 # type-checks the engine. A default-off feature around real code is how that

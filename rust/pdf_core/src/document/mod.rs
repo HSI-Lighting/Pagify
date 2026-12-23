@@ -1940,6 +1940,17 @@ pub trait DocumentMut {
         Err(PdfError::Unsupported("setting a scale on this document"))
     }
 
+    /// Fill in fields of the form: see [`crate::pdf::form::fill`]. Appended to a signed
+    /// document, whose signatures stay good. Returns what the changed fields held before.
+    fn fill_form(
+        &mut self,
+        _values: &crate::pdf::form_data::Answers,
+        _faces: &[String],
+        _follow: bool,
+    ) -> Result<crate::pdf::form_data::Answers> {
+        Err(PdfError::Unsupported("filling in a form in this document"))
+    }
+
     /// Change the file itself, as `edit` says to. Refused on a signed document, and
     /// where a page of `pages` has something locked on it. Returns the document's
     /// bytes from before, for [`Self::restore_document`].

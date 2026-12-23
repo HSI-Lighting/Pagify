@@ -500,6 +500,15 @@ pub enum Command {
         unit: String,
     },
 
+    // ---------------------------------------------------------------- form --
+    /// Put answers in the fields of a form — see [`crate::pdf::form::fill`].
+    FillForm {
+        values: Vec<(String, Vec<String>)>,
+        /// Registered fonts to look in for letters the form's own does not have,
+        /// in what goes in and in what was there.
+        faces: Vec<String>,
+    },
+
     // -------------------------------------------------------------- batch --
     /// Several commands, undone together by one `undo`.
     ///
@@ -713,6 +722,13 @@ pub enum UndoRecord {
     /// Takes back a `SetPageScale`: each page's scales as they were.
     RestorePageScales {
         before: Vec<(usize, crate::pdf::measure::StoredViewports)>,
+    },
+    /// Takes back a `FillForm`: what each field it changed held before.
+    // ponytail: its words are drawn again by us, not put back as another program drew them;
+    // keep the old drawings here if somebody minds.
+    RefillForm {
+        before: Vec<(String, Vec<String>)>,
+        faces: Vec<String>,
     },
     /// Reverses a [`Command::Batch`] — every inner record, in the reverse of
     /// the order the commands that produced them ran in.
@@ -1087,6 +1103,9 @@ impl Command {
                 let before = doc.set_page_scale(pages, *units_per_point, unit)?;
                 Ok(UndoRecord::RestorePageScales { before })
             }
+            Command::FillForm { values, faces } => {
+                Ok(UndoRecord::RefillForm { before: doc.fill_form(values, faces, true)?, faces: faces.clone() })
+            }
             Command::Batch { commands } => {
                 let mut records: Vec<UndoRecord> = Vec::with_capacity(commands.len());
                 for command in commands {
@@ -1226,6 +1245,7 @@ impl Command {
             }
             Command::SetPageLabels { .. } => "Name the pages".into(),
             Command::SetPageScale { .. } => "Set the scale".into(),
+            Command::FillForm { .. } => "Fill in the form".into(),
             Command::Batch { commands } => match commands.len() {
                 0 => "Nothing to do".into(),
                 1 => commands[0].description(),
@@ -1302,6 +1322,8 @@ impl Command {
             // Nothing drawn changes, but the document is reopened: the pages
             // named are enough, and never none, which would mean every page.
             Command::SetPageScale { pages, .. } => pages.clone(),
+            // A field may be on any page, and so may a total of it.
+            Command::FillForm { .. } => Vec::new(),
             // Empty means "everything" (see this method's own doc) — if any
             // inner command invalidates everything, so does the batch; that
             // has to short-circuit rather than fall out of a plain
@@ -1458,6 +1480,7 @@ impl UndoRecord {
             UndoRecord::RemoveBookmark { added } => doc.remove_bookmark(added),
             UndoRecord::RestoreDocument { bytes } => doc.restore_document(bytes),
             UndoRecord::RestorePageScales { before } => doc.restore_page_scales(&before),
+            UndoRecord::RefillForm { before, faces } => doc.fill_form(&before, &faces, false).map(|_| ()),
             // Reverse order: the commands that produced these ran forwards,
             // so undoing them has to run backwards — the same reasoning
             // `RemovePages`' own revert above already documents.

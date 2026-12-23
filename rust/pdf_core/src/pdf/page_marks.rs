@@ -270,13 +270,13 @@ pub struct Edited {
     pub dropped: Vec<u32>,
 }
 
-fn body(object: &Object) -> Vec<u8> {
+pub(super) fn body(object: &Object) -> Vec<u8> {
     let mut out = Vec::new();
     write_object(&mut out, object);
     out
 }
 
-fn list(values: &[f64]) -> Object {
+pub(super) fn list(values: &[f64]) -> Object {
     Object::Array(values.iter().map(|v| number(*v)).collect())
 }
 
@@ -295,7 +295,7 @@ fn then(a: Matrix, b: Matrix) -> Matrix {
 }
 
 /// Numbers as a content stream has them: no exponent, no needless digits.
-fn short(value: f64) -> String {
+pub(super) fn short(value: f64) -> String {
     let value = format!("{value:.4}");
     let value = value.trim_end_matches('0').trim_end_matches('.');
     if value.is_empty() || value == "-0" { "0".into() } else { value.into() }
@@ -336,13 +336,13 @@ impl Seen {
 }
 
 /// The objects being made, and the font they share.
-struct Making {
-    next: u32,
-    added: Vec<(u32, Vec<u8>)>,
+pub(super) struct Making {
+    pub(super) next: u32,
+    pub(super) added: Vec<(u32, Vec<u8>)>,
 }
 
 impl Making {
-    fn add(&mut self, body: Vec<u8>) -> Object {
+    pub(super) fn add(&mut self, body: Vec<u8>) -> Object {
         self.added.push((self.next, body));
         self.next += 1;
         Object::Reference(self.next - 1, 0)
@@ -350,14 +350,14 @@ impl Making {
 }
 
 /// A font cut down to what a mark spells.
-struct Face {
-    reference: Object,
+pub(super) struct Face {
+    pub(super) reference: Object,
     /// The font's own glyph to the one in the cut-down font, and how wide it is.
     glyphs: BTreeMap<u32, (u32, f64)>,
 }
 
 impl Face {
-    fn new(called: &str, lines: &[(String, ShapedText)], making: &mut Making) -> Result<Face> {
+    pub(super) fn new(called: &str, lines: &[(String, ShapedText)], making: &mut Making) -> Result<Face> {
         let mut ids: Vec<u32> = lines.iter().flat_map(|(_, s)| &s.glyphs).map(|g| g.id).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -444,7 +444,7 @@ impl Face {
     }
 
     /// `shaped` with its first letter at `x`, on a baseline at `y`.
-    fn show(&self, out: &mut String, shaped: &ShapedText, size: f64, x: f64, y: f64) {
+    pub(super) fn show(&self, out: &mut String, shaped: &ShapedText, size: f64, x: f64, y: f64) {
         let _ = write!(out, "BT /F {} Tf {} {} Td ", short(size), short(x), short(y));
         for run in shaped.glyphs.chunk_by(|a, b| a.offset_y == b.offset_y) {
             let _ = write!(out, "{} Ts [", short(f64::from(run[0].offset_y) * size));
@@ -466,7 +466,7 @@ impl Face {
     }
 }
 
-fn shaped(face: &str, words: &str) -> Result<(String, ShapedText)> {
+pub(super) fn shaped(face: &str, words: &str) -> Result<(String, ShapedText)> {
     if !crate::text::covers(face, words) {
         return Err(PdfError::InvalidArgument(format!("{face} does not have all the letters of \u{201C}{words}\u{201D}. Choose another font.")));
     }
@@ -479,7 +479,7 @@ fn colour(rgb: [u8; 3]) -> String {
 }
 
 /// A form's dictionary: what it covers and what it draws with.
-fn form(bounds: [f64; 4], resources: Vec<(&[u8], Object)>) -> Dict {
+pub(super) fn form(bounds: [f64; 4], resources: Vec<(&[u8], Object)>) -> Dict {
     let Object::Dict(d) = dict(vec![
         (b"Type", name("XObject")),
         (b"Subtype", name("Form")),

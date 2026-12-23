@@ -7443,6 +7443,21 @@ impl DocumentMut for PdfiumDocument {
         self.adopt_edit(&base, rewritten, was_secured, plus, permissions)
     }
 
+    fn fill_form(
+        &mut self,
+        values: &crate::pdf::form_data::Answers,
+        faces: &[String],
+        follow: bool,
+    ) -> Result<crate::pdf::form_data::Answers> {
+        let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
+        let base = self.edit_base()?;
+        let file = crate::pdf::File::parse(&base.bytes)?;
+        let (edited, before) = crate::pdf::form::fill(&file, values, faces, follow)?;
+        let rewritten = Self::write_edit(&base, &file, &edited.replaced, &edited.added)?;
+        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)?;
+        Ok(before)
+    }
+
     fn edit_file(
         &mut self,
         pages: &[usize],

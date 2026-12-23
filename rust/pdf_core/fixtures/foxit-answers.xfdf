@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">
+<f href="answers.pdf"/>
+<fields>
+<field name="Agree">
+<value>Yes</value>
+</field>
+<field name="City">
+<value>Dubai</value>
+</field>
+<field name="Colour">
+<value>Green</value>
+</field>
+<field name="Name">
+<value>Test person</value>
+</field>
+<field name="Size">
+<value>Medium</value>
+</field>
+</fields>
+<ids original="2D75C2A0C29AC298C282C3AA4BC284C3" modified="EF8FE6B66F56E0CCFBEA3C389CF5D7A"/>
+</xfdf>
