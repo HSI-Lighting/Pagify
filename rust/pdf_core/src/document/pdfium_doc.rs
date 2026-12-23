@@ -1166,6 +1166,13 @@ impl Document for PdfiumDocument {
                 }
                 fields |= field;
             }
+            let across = if rotate % 2 == 0 { w } else { h } as f32 / bindings.FPDF_GetPageWidthF(raw.handle);
+            let dots_per_point = windows::Win32::Graphics::Gdi::GetDeviceCaps(
+                Some(dc),
+                windows::Win32::Graphics::Gdi::LOGPIXELSX,
+            ) as f32
+                / 72.0;
+            raw.widen_thin_lines(THINNEST_PRINTED_LINE_PT * dots_per_point / across)?;
             bindings.FPDF_SetPrintMode(FPDF_PRINTMODE_EMF_IMAGE_MASKS);
             bindings.FPDF_RenderPage(dc, raw.handle, x, y, w, h, rotate, FPDF_ANNOT);
         }
@@ -8001,6 +8008,16 @@ impl PdfiumDocument {
     }
 }
 
+/// The thinnest line put on paper, in points.
+///
+/// CAD drawings leave most line widths at 0, "as thin as the device can", which at 600 dpi
+/// is one dot. **Reported from use** beside Foxit's print of the same drawing: a colour
+/// laser printer screens a one-dot coloured line into almost nothing. A quarter point is
+/// the thinnest width office programs offer, and three dots there. Wider ones close up the
+/// small lettering on an A1 drawing printed on A4.
+#[cfg(target_os = "windows")]
+const THINNEST_PRINTED_LINE_PT: f32 = 0.25;
+
 /// A page opened straight through the C API, closed when it goes out of scope.
 ///
 /// Opened on its own where nothing has the page loaded yet: one `FPDF_LoadPage`,
@@ -8019,6 +8036,48 @@ struct RawPage {
 }
 
 impl RawPage {
+    /// Makes every line at least `least` wide, in page units, on this handle only:
+    /// nothing is written to the document.
+    #[cfg(target_os = "windows")]
+    fn widen_thin_lines(&self, least: f32) -> Result<()> {
+        /// A form inside a form inside a form: deep enough for any real page, and an end for a broken one.
+        const DEEPEST: usize = 16;
+        let bindings = pdfium()?.bindings();
+        // Safety: every object belongs to this page, which outlives the walk.
+        unsafe {
+            let mut stack: Vec<(FPDF_PAGEOBJECT, usize, [f32; 6])> = (0..bindings.FPDFPage_CountObjects(self.handle))
+                .map(|i| (bindings.FPDFPage_GetObject(self.handle, i), 0, IDENTITY_MATRIX))
+                .collect();
+            while let Some((object, depth, to_page)) = stack.pop() {
+                if object.is_null() {
+                    continue;
+                }
+                let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+                bindings.FPDFPageObj_GetMatrix(object, &mut m);
+                let m = matrices([m.a, m.b, m.c, m.d, m.e, m.f], to_page);
+                match bindings.FPDFPageObj_GetType(object) as u32 {
+                    FPDF_PAGEOBJ_FORM if depth < DEEPEST => {
+                        for i in 0..bindings.FPDFFormObj_CountObjects(object) {
+                            stack.push((bindings.FPDFFormObj_GetObject(object, i as c_ulong), depth + 1, m));
+                        }
+                    }
+                    FPDF_PAGEOBJ_PATH => {
+                        let (mut fill, mut stroke, mut width) = (0, 0, 0.0f32);
+                        bindings.FPDFPath_GetDrawMode(object, &mut fill, &mut stroke);
+                        bindings.FPDFPageObj_GetStrokeWidth(object, &mut width);
+                        // How PDFium itself scales a printer's pen.
+                        let scale = m[0].abs().max(m[1].abs());
+                        if stroke != 0 && scale > 0.0 && width * scale < least {
+                            bindings.FPDFPageObj_SetStrokeWidth(object, least / scale);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn open(document: FPDF_DOCUMENT, index: c_int) -> Result<Self> {
         // Safety: `document` comes from a live `PdfDocument` held by the caller,
         // and `index` has been validated against the page count.

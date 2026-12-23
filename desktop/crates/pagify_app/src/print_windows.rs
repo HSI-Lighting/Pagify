@@ -636,7 +636,8 @@ mod tests {
             return;
         };
         let _one_job_at_a_time = PDF_PRINTER.lock().unwrap_or_else(|e| e.into_inner());
-        let drawing = "0.6 g 100 600 200 100 re f 1 0 0 RG 0.1 w 100 550 m 400 540 l S";
+        let drawing = "0.6 g 100 600 200 100 re f 1 0 0 RG 0 w 100 500 m 400 500 l S \
+                       0 1 0 RG q 0.1 0 0 0.1 0 0 cm 0 w 1000 4500 m 4000 4500 l S Q";
         let dir = std::env::temp_dir().join(format!("pagify-print-colours-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let (input, output) = (dir.join("in.pdf"), dir.join("out.pdf"));
@@ -666,6 +667,16 @@ mod tests {
         // The box is 200 x 100 points and the field 200 x 40, both near this scale on paper.
         assert!(count([153, 153, 153]) > 50_000, "the grey is not the grey it was");
         assert!(count([0, 0, 255]) > 20_000, "the form field did not print");
+
+        // Lines with no width of their own, each 300 points (2500 dots) long.
+        let sharp = printed.render_page(0, 600.0 / 72.0).expect("render at the printer's dots");
+        let dots = |want: [u8; 3]| {
+            sharp.pixels.chunks_exact(4).filter(|p| (0..3).all(|c| p[c].abs_diff(want[c]) <= 40)).count()
+        };
+        for (line, colour) in [("plain", [255, 0, 0]), ("scaled", [0, 255, 0])] {
+            let thick = dots(colour) as f32 / 2500.0;
+            assert!((1.8..4.5).contains(&thick), "the {line} hairline is {thick} dots thick on paper");
+        }
         drop(printed);
         let _ = std::fs::remove_dir_all(&dir);
     }
