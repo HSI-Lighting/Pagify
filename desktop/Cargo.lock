@@ -3296,6 +3296,7 @@ dependencies = [
  "ttf-parser",
  "unicode-bidi",
  "unicode-normalization",
+ "windows",
  "x509-cert",
  "zeroize",
 ]
@@ -3321,6 +3322,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "windows",
 ]
 
 [[package]]

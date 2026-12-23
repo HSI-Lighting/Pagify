@@ -147,6 +147,12 @@ impl Session {
         })
     }
 
+    /// Draw a page on a Windows printer's `HDC` (`dc`), at `[x, y, w, h]` device pixels.
+    /// See `pdf_core::document::Document::draw_page_on_printer`.
+    pub fn draw_page_on_printer(&self, index: usize, dc: isize, at: [i32; 4], rotation: Rotation) -> Result<bool> {
+        registry::with_session(self.handle, |s| s.document.draw_page_on_printer(index, dc, at, rotation))
+    }
+
     /// Rasterise a page into the cache with no on-screen destination, so a
     /// later scroll onto it resolves to a copy. Phase 2 wires this to the
     /// viewport's neighbours; it is here now because the engine already has it.

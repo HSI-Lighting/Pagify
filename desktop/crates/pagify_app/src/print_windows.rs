@@ -14,15 +14,17 @@
 //! `DocumentPropertiesW` still shows the *driver's* dialog (duplex, tray,
 //! staple, paper size) on request.
 //!
-//! **A raster image, not a document of vector commands.** Everything this
-//! app already knows how to do is render a page to an RGBA bitmap
-//! (`Session::render_page_rotated`) — so printing reuses exactly that,
-//! requested at the size the page will land on the sheet
+//! **Lines, fills and text, not a picture of the page.** The page is drawn
+//! straight on the printer (`Session::draw_page_on_printer`). It used to be sent
+//! as one bitmap, and **reported from use** beside Foxit's print of the same
+//! drawing: grey walls came out purple and thin coloured lines nearly vanished,
+//! because a printer driver mixes a picture's greys from coloured inks and
+//! screens a one-dot line as if it were part of a photograph.
+//!
+//! The bitmap is still how the few pages go that can only be drawn as one. It is
+//! rendered at the size the page will land on the sheet
 //! (`pagify_shell::print_layout::place`, the same answer the preview draws
-//! from) rather than screen resolution. A printer DC commonly reports 300–1200
-//! DPI against the ~96–150 DPI a screen preview uses; blitting a
-//! screen-resolution bitmap stretched up to fill a full page would look
-//! visibly soft, so each page is re-rendered specifically for the print job.
+//! from), not at screen resolution, which would look soft on paper.
 
 use std::path::Path;
 
@@ -400,6 +402,20 @@ unsafe fn print_to_dc(
             return Err(format!("page {} has no size to print.", page + 1));
         }
 
+        if StartPage(hdc) <= 0 {
+            let _ = AbortDoc(hdc);
+            return Err(format!("the printer refused to start page {}.", page + 1));
+        }
+        let at = placement.dest;
+        // Refused or failed, the picture below covers whatever this drew.
+        if let Ok(true) = session.draw_page_on_printer(page, hdc.0 as isize, [at.x, at.y, at.w, at.h], placement.rotation) {
+            if EndPage(hdc) <= 0 {
+                let _ = AbortDoc(hdc);
+                return Err(format!("the printer refused to finish page {}.", page + 1));
+            }
+            continue;
+        }
+
         // Render at the size the page lands at, so the blit below is close to
         // 1:1 — clamped to what the engine allows (an A0 drawing at 300+ dpi
         // asks for more pixels than its safety ceiling, and prints a little
@@ -429,10 +445,6 @@ unsafe fn print_to_dc(
             ..Default::default()
         };
 
-        if StartPage(hdc) <= 0 {
-            let _ = AbortDoc(hdc);
-            return Err(format!("the printer refused to start page {}.", page + 1));
-        }
         // HALFTONE gives a better-quality downscale than the GDI default —
         // but it requires this exact companion call right after, or output
         // shows visible tiling artefacts (a documented, easy-to-miss Windows
@@ -470,6 +482,10 @@ unsafe fn print_to_dc(
     }
     Ok(())
 }
+
+/// Held by a test while it prints: jobs sent to the PDF printer side by side can stall.
+#[cfg(test)]
+pub(crate) static PDF_PRINTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -570,5 +586,87 @@ mod tests {
         assert!(landscape.printable.0 > landscape.printable.1, "{landscape:?}");
         assert!(portrait.printable.0 < portrait.printable.1, "{portrait:?}");
         assert!(portrait.printable.0 <= portrait.physical.0 && portrait.printable.1 <= portrait.physical.1);
+    }
+
+    /// A PDF of one page per `(content, field)`: `field` is the rest of a text field's
+    /// dictionary, and object 3 is a look for it, a blue box.
+    fn pdf_of(pages: &[(&str, &str)]) -> Vec<u8> {
+        let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 4 + i * 3)).collect();
+        let fields: String = (0..pages.len()).map(|i| format!("{} 0 R ", 6 + i * 3)).collect();
+        let look = "0 0 1 rg 0 0 200 40 re f";
+        let mut objects = vec![
+            format!("<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[{fields}]>>>>"),
+            format!("<</Type/Pages/Kids[{kids}]/Count {}>>", pages.len()),
+            format!("<</Type/XObject/Subtype/Form/BBox[0 0 200 40]/Length {}>>stream\n{look}\nendstream", look.len()),
+        ];
+        for (i, (content, field)) in pages.iter().enumerate() {
+            let n = 4 + i * 3;
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<<>>/Contents {} 0 R/Annots[{} 0 R]>>",
+                n + 1,
+                n + 2
+            ));
+            objects.push(format!("<</Length {}>>stream\n{content}\nendstream", content.len()));
+            objects.push(format!(
+                "<</Type/Annot/Subtype/Widget/FT/Tx/T(f{i})/F 4/P {n} 0 R/Rect[100 400 300 440]{field}>>"
+            ));
+        }
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+        }
+        let xref = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for offset in offsets {
+            out += &format!("{offset:010} 00000 n \n");
+        }
+        out += &format!("trailer<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF", objects.len() + 1);
+        out.into_bytes()
+    }
+
+    /// **Reported from use: grey walls printed purple and thin lines faint**, because the
+    /// page went to the printer as one picture. A drawing now goes as lines and fills,
+    /// with its form fields; a field with no look of its own still goes as a picture.
+    #[test]
+    fn a_drawing_is_printed_as_lines_and_fills_not_as_a_picture() {
+        let Some(name) = list_printers().unwrap_or_default().into_iter().map(|p| p.name).find(|n| n == "Microsoft Print to PDF") else {
+            eprintln!("skipped: no Microsoft Print to PDF printer on this machine");
+            return;
+        };
+        let _one_job_at_a_time = PDF_PRINTER.lock().unwrap_or_else(|e| e.into_inner());
+        let drawing = "0.6 g 100 600 200 100 re f 1 0 0 RG 0.1 w 100 550 m 400 540 l S";
+        let dir = std::env::temp_dir().join(format!("pagify-print-colours-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let (input, output) = (dir.join("in.pdf"), dir.join("out.pdf"));
+        std::fs::write(&input, pdf_of(&[(drawing, "/AP<</N 3 0 R>>"), (drawing, "/V(typed)/DA(/Helv 12 Tf 0 g)")])).expect("write");
+        let _ = std::fs::remove_file(&output);
+
+        let session = Session::open(&input).expect("open");
+        let mut setup = PrinterSetup::new(&name).expect("settings");
+        setup.apply(Orientation::Portrait, 1, false).expect("portrait");
+        print(&setup, &session, "colours", &[0, 1], &Options::default(), Some(&output)).expect("the job");
+
+        // The spooler finishes the file after `EndDoc` returns.
+        let printed = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Session::open(&output).ok()
+            })
+            .expect("the PDF printer wrote nothing");
+
+        assert_eq!(printed.images_on(0).expect("images").len(), 0, "the drawing went as a picture");
+        assert_ne!(printed.images_on(1).expect("images").len(), 0, "a field with no look must go as a picture");
+
+        let raster = printed.render_page(0, 2.0).expect("render");
+        let count = |want: [u8; 3]| {
+            raster.pixels.chunks_exact(4).filter(|p| (0..3).all(|c| p[c].abs_diff(want[c]) <= 2)).count()
+        };
+        // The box is 200 x 100 points and the field 200 x 40, both near this scale on paper.
+        assert!(count([153, 153, 153]) > 50_000, "the grey is not the grey it was");
+        assert!(count([0, 0, 255]) > 20_000, "the form field did not print");
+        drop(printed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
