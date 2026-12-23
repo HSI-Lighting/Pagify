@@ -1,9 +1,9 @@
-//! Manage Comments: every comment of the document in one list, whoever made it, to
-//! find, answer, check off and take away. Read by `pdf_core::pdf::review` from the
+//! The Review tab: every comment of the document in one list beside the page, whoever
+//! made it, to find, answer, check off and take away. Read by `pdf_core::pdf::review` from the
 //! file as it stands, so what other programs write is listed too.
 
 use crate::{enter_applies, PagifyApp, NEW_LINE};
-use pagify_shell::verbs::PageTarget;
+use pagify_shell::verbs::{PageTarget, Review};
 use pdf_core::command::Command;
 use pdf_core::pdf::review::{Answer, Comment, Status};
 use std::sync::mpsc;
@@ -99,6 +99,30 @@ impl CommentsPanel {
         shown
     }
 
+    /// Whether the list is the document's as it is now.
+    fn is_fresh(&self, generation: u64) -> bool {
+        self.reading.is_none() && self.read_at == Some(generation)
+    }
+
+    /// The comment after the one picked, or before it.
+    fn step(&self, on: bool) -> Option<Act> {
+        let shown = self.shown();
+        let at = self.picked.and_then(|p| shown.iter().position(|n| (self.list[*n].page, self.list[*n].index) == p));
+        let last = shown.len().checked_sub(1)?;
+        let to = match (at, on) {
+            (Some(n), true) => (n + 1).min(last),
+            (Some(n), false) => n.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        let c = &self.list[shown[to]];
+        Some(Act::Pick(c.page, c.index))
+    }
+
+    fn type_for(&mut self, page: usize, index: usize, edits: bool, words: &str) {
+        self.typing = Some(Typing { page, index, edits, words: words.into(), focused: false });
+    }
+
     fn at(&self, picked: (usize, usize)) -> Option<&Comment> {
         self.list.iter().find(|c| (c.page, c.index) == picked)
     }
@@ -150,9 +174,65 @@ fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, all: &str, now: &mu
 }
 
 impl PagifyApp {
-    pub(crate) fn toggle_comments(&mut self) {
-        let panel = &mut self.tab_mut().panels.comments;
-        *panel = if panel.is_some() { None } else { Some(CommentsPanel::default()) };
+    fn reviewing(&self) -> bool {
+        self.tab().ribbon == crate::Tab::Review && self.tab().doc.is_some()
+    }
+
+    /// A button of the Review tab, or its command from anywhere, which shows the tab.
+    pub(crate) fn review(&mut self, what: Option<Review>) {
+        if self.tab().doc.is_none() {
+            return self.say_error("nothing open.");
+        }
+        self.tab_mut().ribbon = crate::Tab::Review;
+        let Some(what) = what else { return };
+        let mut panel = self.tab_mut().panels.comments.take().unwrap_or_default();
+        let done = self.review_picked(&mut panel, what);
+        self.tab_mut().panels.comments = Some(panel);
+        match done {
+            Err(e) => self.say_error(e),
+            Ok(Some(said)) => self.say_info(said),
+            Ok(None) => {}
+        }
+    }
+
+    fn review_picked(&mut self, panel: &mut CommentsPanel, what: Review) -> Result<Option<String>, String> {
+        if !panel.is_fresh(self.undo_generation()) {
+            return Err("the comments are still being read — try again in a moment.".into());
+        }
+        if let Review::Next | Review::Previous = what {
+            let act = panel.step(what == Review::Next).ok_or("there is no comment to show.")?;
+            return self.act_on_comment(panel, act);
+        }
+        let c = panel.picked.and_then(|p| panel.at(p)).cloned().ok_or("pick a comment first, in the list or on the page.")?;
+        let act = match what {
+            Review::Reply => {
+                panel.type_for(c.page, c.index, false, "");
+                return Ok(None);
+            }
+            Review::Edit if !rewords(&c.kind) => return Err("these words are on the page — double-click them there to change them.".into()),
+            Review::Edit => {
+                panel.type_for(c.page, c.index, true, &c.text);
+                return Ok(None);
+            }
+            Review::Status(s) => Act::Answer(c.page, c.index, Answer::Status(if c.status() == s { Status::None } else { s })),
+            Review::Check => Act::Answer(c.page, c.index, Answer::Checked(!c.checked)),
+            Review::Delete => Act::Delete(c.page, c.index),
+            Review::Next | Review::Previous => return Ok(None),
+        };
+        self.act_on_comment(panel, act)
+    }
+
+    /// Whether the comment picked is what this button of the Review tab makes it.
+    pub(crate) fn comment_is(&self, command: &str) -> bool {
+        let Some(what) = command.strip_prefix("comments ") else { return false };
+        let picked = self.tab().panels.comments.as_ref().and_then(|p| p.at(p.picked?));
+        picked.is_some_and(|c| match what {
+            "accept" => c.status() == Status::Accepted,
+            "reject" => c.status() == Status::Rejected,
+            "complete" => c.status() == Status::Completed,
+            "check" => c.checked,
+            _ => false,
+        })
     }
 
     /// The comment picked on the page, picked in the list too.
@@ -216,26 +296,25 @@ impl PagifyApp {
         panel.reading = Some((now, reading));
     }
 
-    pub(crate) fn draw_comments(&mut self, ctx: &egui::Context) {
-        let Some(mut panel) = self.tab_mut().panels.comments.take() else { return };
-        if self.tab().doc.is_none() {
+    pub(crate) fn draw_comments(&mut self, ui: &mut egui::Ui) {
+        if !self.reviewing() {
             return;
         }
-        self.refresh_comments(ctx, &mut panel);
+        // Kept while another tab is up, with what was being typed.
+        let mut panel = self.tab_mut().panels.comments.take().unwrap_or_default();
+        self.refresh_comments(ui.ctx(), &mut panel);
         // Places in the list are the document's as it was read: nothing is done by
         // them once it has changed.
-        let fresh = panel.reading.is_none() && panel.read_at == Some(self.undo_generation());
-        let mut open = true;
+        let fresh = panel.is_fresh(self.undo_generation());
         let mut act = None;
         let mut author = self.prefs_state.comments.author.clone();
-        egui::Window::new("Comments")
-            .id(self.panel_id("comments-window"))
-            .open(&mut open)
-            .default_size(egui::vec2(400.0, 520.0))
-            .min_width(380.0)
-            .default_pos(egui::pos2(ctx.content_rect().right() - 430.0, 190.0))
-            .collapsible(true)
-            .show(ctx, |ui| {
+        let widest = (ui.ctx().content_rect().width() * 0.5).clamp(340.0, 720.0);
+        egui::Panel::right(self.panel_id("comments-panel"))
+            .resizable(true)
+            .default_size(380.0)
+            .size_range(340.0..=widest)
+            .frame(egui::Frame::new().fill(crate::theme::paper()).inner_margin(egui::Margin::symmetric(12, 10)))
+            .show(ui, |ui| {
                 act = panel_rows(ui, &mut panel, &mut author, fresh);
             });
         if author != self.prefs_state.comments.author {
@@ -248,9 +327,7 @@ impl PagifyApp {
             Some(Ok(Some(said))) => self.say_info(said),
             _ => {}
         }
-        if open {
-            self.tab_mut().panels.comments = Some(panel);
-        }
+        self.tab_mut().panels.comments = Some(panel);
     }
 
     fn act_on_comment(&mut self, panel: &mut CommentsPanel, act: Act) -> Result<Option<String>, String> {
@@ -326,7 +403,7 @@ impl PagifyApp {
 
     /// The box round a comment picked in the list that cannot be picked on the page.
     pub(crate) fn listed_box(&self, page: usize) -> Option<[f32; 4]> {
-        let panel = self.tab().panels.comments.as_ref()?;
+        let panel = self.tab().panels.comments.as_ref().filter(|_| self.reviewing())?;
         let picked = panel.picked.filter(|p| p.0 == page && panel.read_at == Some(self.undo_generation()))?;
         panel.at(picked).map(|c| c.rect)
     }
@@ -346,18 +423,6 @@ fn panel_rows(ui: &mut egui::Ui, panel: &mut CommentsPanel, author: &mut String,
         if !fresh {
             ui.spinner();
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let at = panel.picked.and_then(|p| shown.iter().position(|n| (panel.list[*n].page, panel.list[*n].index) == p));
-            let last = shown.len().saturating_sub(1);
-            let next = at.map_or(0, |n| (n + 1).min(last));
-            let before = at.map_or(last, |n| n.saturating_sub(1));
-            for (name, to) in [("Next", next), ("Previous", before)] {
-                if ui.add_enabled(fresh && !shown.is_empty(), egui::Button::new(name)).clicked() {
-                    let c = &panel.list[shown[to]];
-                    act = Some(Act::Pick(c.page, c.index));
-                }
-            }
-        });
     });
     ui.horizontal(|ui| {
         ui.label("Your name");
@@ -463,7 +528,7 @@ fn comment_row(ui: &mut egui::Ui, panel: &mut CommentsPanel, c: &Comment, picked
                         ui.weak(r.when.map(shown_date).unwrap_or_default());
                         if picked && fresh {
                             if ui.small_button("Edit reply").clicked() {
-                                panel.typing = Some(Typing { page: c.page, index: r.index, edits: true, words: r.text.clone(), focused: false });
+                                panel.type_for(c.page, r.index, true, &r.text);
                             }
                             if ui.small_button("Delete reply").clicked() {
                                 *act = Some(Act::Delete(c.page, r.index));
@@ -488,25 +553,12 @@ fn comment_row(ui: &mut egui::Ui, panel: &mut CommentsPanel, c: &Comment, picked
 fn picked_row(ui: &mut egui::Ui, panel: &mut CommentsPanel, c: &Comment, fresh: bool, act: &mut Option<Act>) {
     ui.add_enabled_ui(fresh, |ui| {
         ui.spacing_mut().interact_size.y = TALL;
-        ui.horizontal_wrapped(|ui| {
-            let typing = |index: usize, edits: bool, words: &str| {
-                Some(Typing { page: c.page, index, edits, words: words.into(), focused: false })
-            };
-            if ui.button("Reply").clicked() {
-                panel.typing = typing(c.index, false, "");
-            }
-            if rewords(&c.kind) && ui.button("Edit").clicked() {
-                panel.typing = typing(c.index, true, &c.text);
-            }
-            egui::ComboBox::from_id_salt("comment-status").width(100.0).selected_text(format!("Status: {}", c.status().name())).show_ui(ui, |ui| {
-                for status in Status::ALL {
-                    if ui.selectable_label(status == c.status(), status.name()).clicked() && status != c.status() {
-                        *act = Some(Act::Answer(c.page, c.index, Answer::Status(status)));
-                    }
+        // The rest of what is done to it is on the ribbon, which has room for three of these.
+        egui::ComboBox::from_id_salt("comment-status").width(100.0).selected_text(format!("Status: {}", c.status().name())).show_ui(ui, |ui| {
+            for status in Status::ALL {
+                if ui.selectable_label(status == c.status(), status.name()).clicked() && status != c.status() {
+                    *act = Some(Act::Answer(c.page, c.index, Answer::Status(status)));
                 }
-            });
-            if ui.button("Delete").clicked() {
-                *act = Some(Act::Delete(c.page, c.index));
             }
         });
         let ours = |t: &Typing| t.page == c.page && (t.index == c.index || c.replies.iter().any(|r| r.index == t.index));

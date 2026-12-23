@@ -63,6 +63,49 @@ pub(crate) struct PrintAsk {
     pub(crate) shown: Option<Shown>,
 }
 
+/// What was chosen the last time, kept across closing Pagify. Which pages and how many
+/// copies are each job's own and start afresh.
+#[derive(Debug, Clone, PartialEq)]
+struct Kept {
+    printer: String,
+    actual_size: bool,
+    rotate_to_fit: bool,
+    collate: bool,
+    /// Each printer's own settings, as [`PrinterSetup::bytes`] gave them.
+    setups: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        let options = Options::default();
+        Kept {
+            printer: String::new(),
+            actual_size: options.fit == Fit::ActualSize,
+            rotate_to_fit: options.rotate_to_fit,
+            collate: true,
+            setups: Default::default(),
+        }
+    }
+}
+
+impl Kept {
+    /// `None` in a test, which must neither read nor change what this person chose.
+    fn file() -> Option<std::path::PathBuf> {
+        if cfg!(test) { None } else { Some(pagify_shell::state::state_dir()?.join("printing.json")) }
+    }
+
+    fn read(path: Option<&std::path::Path>) -> Self {
+        let read = || serde_json::from_slice(&std::fs::read(path?).ok()?).ok();
+        let Some((printer, actual_size, rotate_to_fit, collate, setups)) = read() else { return Kept::default() };
+        Kept { printer, actual_size, rotate_to_fit, collate, setups }
+    }
+
+    fn write(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let all = (&self.printer, self.actual_size, self.rotate_to_fit, self.collate, &self.setups);
+        pagify_shell::state::write_own(path, &serde_json::to_vec(&all)?)
+    }
+}
+
 const SHEET_W: f32 = 540.0;
 
 /// The most a preview is rendered across: the sheet on show is never bigger
@@ -72,17 +115,21 @@ const PREVIEW_MAX_PX: u32 = 2400;
 
 impl PrintAsk {
     fn new(printers: Vec<PrinterInfo>, owner: isize) -> Self {
+        let kept = Kept::read(Kept::file().as_deref());
         let mut ask = PrintAsk {
+            chosen: printers.iter().position(|p| p.name == kept.printer).unwrap_or(0),
             printers,
-            chosen: 0,
             setup: None,
             paper: None,
             paper_stale: false,
             orientation: Orientation::Portrait,
             copies: 1,
-            collate: true,
+            collate: kept.collate,
             pages: "all".into(),
-            options: Options::default(),
+            options: Options {
+                fit: if kept.actual_size { Fit::ActualSize } else { Fit::Page },
+                rotate_to_fit: kept.rotate_to_fit,
+            },
             sheet: 0,
             page_size: None,
             preview: None,
@@ -121,15 +168,32 @@ impl PrintAsk {
         self.preview = None;
         let Some(printer) = self.printers.get(self.chosen) else { return };
         match PrinterSetup::new(&printer.name) {
-            Ok(setup) => {
-                self.orientation = setup.orientation();
+            Ok(mut setup) => {
                 self.copies = setup.copies();
+                if let Some(kept) = Kept::read(Kept::file().as_deref()).setups.get(&setup.name) {
+                    setup.recall(kept);
+                }
+                self.orientation = setup.orientation();
                 self.setup = Some(setup);
                 self.paper_stale = true;
                 self.problem = None;
             }
             Err(e) => self.problem = Some(e),
         }
+    }
+
+    /// Keep what is chosen now for the next time.
+    fn keep(&self) {
+        let (Some(setup), Some(path)) = (&self.setup, Kept::file()) else { return };
+        // Read again, not held: another window may have kept another printer's since.
+        let mut kept = Kept::read(Some(&path));
+        kept.printer = setup.name.clone();
+        kept.actual_size = self.options.fit == Fit::ActualSize;
+        kept.rotate_to_fit = self.options.rotate_to_fit;
+        kept.collate = self.collate;
+        kept.setups.insert(setup.name.clone(), setup.bytes());
+        // Not worth stopping a print for: the choice is only asked for again.
+        let _ = kept.write(&path);
     }
 
     /// Send the orientation to the driver and read the sheet back.
@@ -373,6 +437,7 @@ impl PagifyApp {
         if paper_changed {
             ask.paper_stale = true;
         }
+        let mut keep = false;
         if properties {
             let owner = windows::Win32::Foundation::HWND(ask.owner as *mut std::ffi::c_void);
             if let Some(setup) = ask.setup.as_mut() {
@@ -381,11 +446,15 @@ impl PagifyApp {
                         ask.orientation = setup.orientation();
                         ask.copies = setup.copies();
                         ask.paper_stale = true;
+                        keep = true;
                     }
                     Ok(false) => {}
                     Err(e) => ask.problem = Some(e),
                 }
             }
+        }
+        if keep {
+            ask.keep();
         }
         if go && can_print && wanted.is_ok() {
             let title = session
@@ -402,6 +471,7 @@ impl PagifyApp {
             };
             match printed {
                 Ok(printer) => {
+                    ask.keep();
                     self.say_info(format!("sent {} page{} to {printer}.", pages.len(), plural(pages.len())));
                     return;
                 }
@@ -543,6 +613,24 @@ mod tests {
 
     fn shown(h: &egui_kittest::Harness<'static, PagifyApp>) -> Option<Shown> {
         h.state().tab().panels.print_ask.as_ref().and_then(|a| a.shown)
+    }
+
+    #[test]
+    fn what_was_chosen_is_kept_and_a_spoilt_file_is_as_none() {
+        let path = scratch("printing.json");
+        let kept = Kept {
+            printer: "Canon \u{00AB}2\u{00BB}".into(),
+            actual_size: true,
+            rotate_to_fit: false,
+            collate: false,
+            setups: [("Canon".to_owned(), vec![0, 255, 7])].into(),
+        };
+        kept.write(&path).expect("write");
+        assert_eq!(Kept::read(Some(&path)), kept);
+        std::fs::write(&path, b"[\"Canon\", tr").unwrap();
+        assert_eq!(Kept::read(Some(&path)), Kept::default());
+        let first = PrintAsk::for_test(a4(false));
+        assert_eq!((first.options, first.collate, first.chosen), (Options::default(), true, 0));
     }
 
     #[test]

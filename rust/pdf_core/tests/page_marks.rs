@@ -332,3 +332,22 @@ fn marks_foxit_made_are_found_and_come_off_one_kind_at_a_time() {
     history.undo(&mut doc).expect("undo");
     assert!(words(&doc, 0).contains("backdrop"));
 }
+
+/// Files Foxit itself put its marks on, one kind after another, all three pages sharing one
+/// set of resources. What is left when a kind comes off is the file from before it went on.
+#[test]
+fn a_mark_foxit_put_on_comes_off_as_if_it_never_was() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let look = |doc: &PdfiumDocument| -> Vec<(String, Vec<u8>)> {
+        let shot = |p| doc.render_page_to_bitmap(p, &RenderRequest::default()).expect("render").data.to_vec();
+        (0..doc.page_count()).map(|p| (words(doc, p), shot(p))).collect()
+    };
+    let mut doc = open("foxit-marks-4.pdf");
+    for (kind, before) in [(MarkKind::Bates, 3), (MarkKind::Background, 2), (MarkKind::Watermark, 1), (MarkKind::HeaderFooter, 0)] {
+        let off = Command::SetPageMark { kind, clear: true, job: None, pages: vec![0, 1, 2] };
+        CommandHistory::default().execute(off, &mut doc).expect("off");
+        let same = look(&saved(&mut doc, "foxit-real")) == look(&open(&format!("foxit-marks-{before}.pdf")));
+        assert!(same, "{kind:?} did not come off cleanly");
+    }
+}

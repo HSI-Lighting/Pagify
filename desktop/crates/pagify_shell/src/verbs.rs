@@ -732,8 +732,22 @@ pub enum CommentTool {
     Shape(Option<Shape>),
     /// A file kept in the document.
     Attach,
-    /// The list of every comment.
-    Manage,
+    /// The list of every comment, and what is done to the one picked in it.
+    Manage(Option<Review>),
+}
+
+/// What the Review tab does. See [`CommentTool::Manage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Review {
+    Next,
+    Previous,
+    Reply,
+    Edit,
+    /// Set, or taken back where it is so already.
+    Status(pdf_core::pdf::review::Status),
+    /// On, or off again.
+    Check,
+    Delete,
 }
 
 /// The shapes that are comments, and what each is called.
@@ -1660,7 +1674,23 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "replacetext" => Ok(Verb::Comment(CommentTool::Replace)),
         "pencil" => Ok(Verb::Comment(CommentTool::Pencil)),
         "attachcomment" | "attachfile" => Ok(Verb::Comment(CommentTool::Attach)),
-        "managecomments" | "comments" => Ok(Verb::Comment(CommentTool::Manage)),
+        "managecomments" | "comments" => {
+            use pdf_core::pdf::review::Status;
+            let what = match rest.first().map(|w| w.to_lowercase()).as_deref() {
+                None => None,
+                Some("next") => Some(Review::Next),
+                Some("previous") => Some(Review::Previous),
+                Some("reply") => Some(Review::Reply),
+                Some("edit") => Some(Review::Edit),
+                Some("accept") => Some(Review::Status(Status::Accepted)),
+                Some("reject") => Some(Review::Status(Status::Rejected)),
+                Some("complete") => Some(Review::Status(Status::Completed)),
+                Some("check") => Some(Review::Check),
+                Some("delete") => Some(Review::Delete),
+                Some(_) => return Some(Err("comments: next, previous, reply, edit, accept, reject, complete, check or delete.".into())),
+            };
+            Ok(Verb::Comment(CommentTool::Manage(what)))
+        }
         "drawing" => match rest.first() {
             None => Ok(Verb::Comment(CommentTool::Shape(None))),
             Some(name) => SHAPES

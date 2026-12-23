@@ -12,6 +12,7 @@ const MANUAL: &[(&str, &str)] = &[
     ("Change text", "On the Edit tab, press Edit Text and click the words. Type, then press Enter to apply. Add Text puts new words anywhere: drag a box and type in it."),
     ("Pictures and objects", "Add Images places a picture. Edit Object lets you move, resize or delete what is already on the page."),
     ("Comment", "The Comment tab has highlights, notes, text boxes, callouts, stamps and more. With no tool in hand, click a comment to select it, drag it to move it, double-click it to change its words, or press Delete to remove it."),
+    ("Review", "The Review tab lists every comment beside the page. Pick one to answer it, accept or reject it, tick it off or delete it, and use the search and filters to find one."),
     ("Articles", "Add Article Box, on the Edit tab, marks where a story runs. Drag a box round each part and give the parts the same title: PDF readers that follow articles then go from one to the next, in page order."),
     ("Measure", "On the Draw tab, press Calibrate, click both ends of a length you know and type how long it is. Distance, Perimeter and Area then read in real units."),
     ("Pages", "The Organize tab inserts, deletes, moves, swaps, replaces, crops, resizes and splits pages. Select pages in the page list first and the window opens with them filled in."),

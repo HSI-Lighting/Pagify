@@ -62,6 +62,7 @@ pub(crate) enum Tab {
     Edit,
     Organize,
     Comment,
+    Review,
     View,
     Form,
     Protect,
@@ -71,9 +72,9 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 12] = [
+    pub(crate) const ALL: [Tab; 13] = [
         Tab::File, Tab::Home, Tab::Edit, Tab::Convert,
-        Tab::Organize, Tab::Comment, Tab::View, Tab::Form,
+        Tab::Organize, Tab::Comment, Tab::Review, Tab::View, Tab::Form,
         Tab::Protect, Tab::PagiSign,
         Tab::Help, Tab::Draw,
     ];
@@ -86,6 +87,7 @@ impl Tab {
             Tab::Edit => "Edit",
             Tab::Organize => "Organize",
             Tab::Comment => "Comment",
+            Tab::Review => "Review",
             Tab::View => "View",
             Tab::Form => "Form",
             Tab::Protect => "Protect",
@@ -222,8 +224,21 @@ impl Tab {
                 ("\u{E982}", "Stamp", Command::Tool(ToolId::Stamp, "stamp")),
                 ("\u{EF76}", "Custom Stamp", Command::Verb("customstamp")),
                 ("\u{E668}", "TickMark", Command::Verb("tickmark")),
-                ("\u{E8AF}", "Manage Comments", Command::Verb("managecomments")),
                 ("\u{F10D}", "Keep Tool Selected", Command::Verb("keeptool")),
+    ];
+
+    /// The Review tab's ribbon buttons, in order. The list they work on is beside the
+    /// page while this tab is up: see `comments_panel`.
+    const REVIEW_BUTTONS: &[Tool] = &[
+                ("\u{E5D8}", "Previous", Command::Verb("comments previous")),
+                ("\u{E5DB}", "Next", Command::Verb("comments next")),
+                ("\u{E0CB}", "Reply", Command::Verb("comments reply")),
+                ("\u{F097}", "Edit Words", Command::Verb("comments edit")),
+                ("\u{E668}", "Accept", Command::Verb("comments accept")),
+                ("\u{E5CD}", "Reject", Command::Verb("comments reject")),
+                ("\u{E877}", "Complete", Command::Verb("comments complete")),
+                ("\u{E837}", "Check Mark", Command::Verb("comments check")),
+                ("\u{E92E}", "Delete", Command::Verb("comments delete")),
     ];
 
     /// The View tab's ribbon buttons, in order.
@@ -389,6 +404,7 @@ impl Tab {
             Tab::Edit => Self::EDIT_BUTTONS,
             Tab::Organize => Self::ORGANIZE_BUTTONS,
             Tab::Comment => Self::COMMENT_BUTTONS,
+            Tab::Review => Self::REVIEW_BUTTONS,
             Tab::View => Self::VIEW_BUTTONS,
             Tab::Form => Self::FORM_BUTTONS,
             Tab::Protect => Self::PROTECT_BUTTONS,

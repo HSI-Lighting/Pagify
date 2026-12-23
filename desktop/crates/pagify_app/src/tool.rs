@@ -311,7 +311,7 @@ impl Tool {
                         _ => format!("{name}: to"),
                     }
                 }
-                (CommentTool::Pencil | CommentTool::Shape(None) | CommentTool::Manage, _) => String::new(),
+                (CommentTool::Pencil | CommentTool::Shape(None) | CommentTool::Manage(_), _) => String::new(),
             },
             Tool::Draw(kind) => match (kind, points_done) {
                 (DrawKind::Line, 0) => "line: from".into(),
@@ -463,7 +463,7 @@ impl Tool {
                 CommentTool::Pencil => ToolId::Pencil,
                 CommentTool::Shape(_) => ToolId::Shape,
                 CommentTool::Attach => ToolId::AttachFile,
-                CommentTool::Manage => return None,
+                CommentTool::Manage(_) => return None,
             }),
             Tool::EraseMark => Some(ToolId::EraseMark),
             Tool::Measure(MeasureKind::Distance) => Some(ToolId::MeasureDistance),
@@ -934,7 +934,7 @@ impl Tool {
             | Tool::EraseMark
             | Tool::Modify(_)
             | Tool::PickText
-            | Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_) | CommentTool::Replace | CommentTool::Pencil | CommentTool::Attach | CommentTool::Manage | CommentTool::Shape(None)) => {}
+            | Tool::Comment(CommentTool::Note | CommentTool::Insert | CommentTool::Stamp(_) | CommentTool::Replace | CommentTool::Pencil | CommentTool::Attach | CommentTool::Manage(_) | CommentTool::Shape(None)) => {}
             Tool::Comment(CommentTool::Shape(Some(shape))) => app.preview_shape(ui, *shape, view, points, at),
             // A box, violet.
             Tool::PlaceText

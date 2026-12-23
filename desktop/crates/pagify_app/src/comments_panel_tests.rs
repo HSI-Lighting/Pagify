@@ -1,4 +1,4 @@
-//! Manage Comments, Drawing and File, with a real mouse on a real page.
+//! The Review tab, Drawing and File, with a real mouse on a real page.
 
 use super::ui_tests::{click, harness, press_enter};
 use super::*;
@@ -187,7 +187,19 @@ fn comments_are_answered_checked_and_deleted_from_the_list() {
     press(&mut h, "Completed");
     assert_eq!(list(&h)[1].status(), Status::Completed, "{}", said(&h));
 
-    press(&mut h, "Edit");
+    // The ribbon's own: on, and off again.
+    press(&mut h, "Accept");
+    assert_eq!(list(&h)[1].status(), Status::Accepted, "{}", said(&h));
+    press(&mut h, "Accept");
+    assert_eq!(list(&h)[1].status(), Status::None, "{}", said(&h));
+    press(&mut h, "Complete");
+    press(&mut h, "Check Mark");
+    assert_eq!((list(&h)[1].status(), list(&h)[1].checked), (Status::Completed, true), "{}", said(&h));
+    press(&mut h, "Previous");
+    assert_eq!(h.state().tab().panels.comments.as_ref().unwrap().picked, Some((0, list(&h)[0].index)));
+    press(&mut h, "Next");
+
+    press(&mut h, "Edit Words");
     h.state_mut().tab_mut().panels.comments.as_mut().unwrap().typing.as_mut().expect("nothing to type in").words = "Lamp L3 is missing".into();
     h.run_steps(1);
     press(&mut h, "Change");
@@ -204,6 +216,26 @@ fn comments_are_answered_checked_and_deleted_from_the_list() {
     run(&mut h, "undo");
     let one = &list(&h)[1];
     assert_eq!((one.replies.len(), one.status()), (1, Status::Completed), "{}", said(&h));
+}
+
+/// The list is the Review tab's: up with it, away with it, and as it was on coming back.
+#[test]
+fn the_list_is_beside_the_page_on_the_review_tab_only() {
+    let mut h = harness("single-page.pdf");
+    two_notes(&mut h);
+    assert_eq!(h.query_all_by_label("Lamp is missing").count(), 0);
+    h.state_mut().tab_mut().ribbon = crate::Tab::Review;
+    h.run_steps(4);
+    press(&mut h, "Reply");
+    assert!(said(&h).contains("pick a comment first"), "{}", said(&h));
+    press(&mut h, "Lamp is missing");
+    press(&mut h, "Reply");
+    h.state_mut().tab_mut().ribbon = crate::Tab::View;
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Add reply").count(), 0, "the list stayed on another tab");
+    h.state_mut().tab_mut().ribbon = crate::Tab::Review;
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Add reply").count(), 1, "what was being typed is gone");
 }
 
 #[test]

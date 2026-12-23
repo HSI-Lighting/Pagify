@@ -271,7 +271,7 @@ impl PagifyApp {
             }
             CommentTool::Shape(Some(shape)) => return self.draw_shape(shape, page, points),
             CommentTool::Attach => return self.attach_at(page, first),
-            CommentTool::Stamp(None) | CommentTool::Replace | CommentTool::Pencil | CommentTool::Shape(None) | CommentTool::Manage => return Err("that is not placed by a click.".into()),
+            CommentTool::Stamp(None) | CommentTool::Replace | CommentTool::Pencil | CommentTool::Shape(None) | CommentTool::Manage(_) => return Err("that is not placed by a click.".into()),
         };
         self.tab_mut().panels.pending_comment = Some(PendingComment { page, ask, words: String::new(), focused: false, edits: None });
         Ok("type what it says, then Add.".into())

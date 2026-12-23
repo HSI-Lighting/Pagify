@@ -169,6 +169,34 @@ impl PrinterSetup {
         Ok(setup)
     }
 
+    /// These settings as bytes, to come back to with [`Self::recall`].
+    pub fn bytes(&self) -> Vec<u8> {
+        let len = unsafe { (*self.devmode()).dmSize as usize + (*self.devmode()).dmDriverExtra as usize };
+        self.all_bytes()[..len.min(self.buf.len() * 8)].to_vec()
+    }
+
+    fn all_bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.buf.as_ptr() as *const u8, self.buf.len() * 8) }
+    }
+
+    /// Take up settings kept from before, if they are this printer's and its driver is
+    /// still the one they were made with; whether they were. The driver looks them over.
+    pub fn recall(&mut self, kept: &[u8]) -> bool {
+        // The name, both versions and both sizes: a `DEVMODEW`'s first 72 bytes.
+        const SAME: usize = 72;
+        let now = self.bytes();
+        if kept.len() != now.len() || kept.get(..SAME) != now.get(..SAME) {
+            return false;
+        }
+        let fresh = self.buf.clone();
+        unsafe { std::ptr::copy_nonoverlapping(kept.as_ptr(), self.buf.as_mut_ptr() as *mut u8, kept.len()) };
+        let taken = self.merge(None).is_ok();
+        if !taken {
+            self.buf = fresh;
+        }
+        taken
+    }
+
     fn devmode(&self) -> *const DEVMODEW {
         self.buf.as_ptr() as *const DEVMODEW
     }
@@ -446,6 +474,41 @@ unsafe fn print_to_dc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paper chosen in the driver's own window is there the next time, and settings that
+    /// are not this driver's are left alone. Nothing is printed.
+    #[test]
+    fn a_printers_settings_are_kept_and_taken_up_again() {
+        let Some(name) = list_printers().unwrap_or_default().into_iter().map(|p| p.name).find(|n| n == "Microsoft Print to PDF") else {
+            eprintln!("skipped: no Microsoft Print to PDF printer on this machine");
+            return;
+        };
+        const DM_PAPERSIZE: u32 = 2;
+        const A5: i16 = 11;
+        let mut chosen = PrinterSetup::new(&name).expect("settings");
+        unsafe {
+            let dm = &mut *chosen.devmode_mut();
+            dm.dmFields = DEVMODE_FIELD_FLAGS(dm.dmFields.0 | DM_PAPERSIZE);
+            dm.Anonymous1.Anonymous1.dmPaperSize = A5;
+        }
+        chosen.apply(Orientation::Landscape, 3, true).expect("taken");
+        let sheet = paper(&chosen).expect("paper").physical;
+
+        let mut again = PrinterSetup::new(&name).expect("settings");
+        assert_ne!(paper(&again).expect("paper").physical, sheet, "A5 across is what it starts with, so this shows nothing");
+        assert!(again.recall(&chosen.bytes()));
+        assert_eq!(paper(&again).expect("paper").physical, sheet);
+        assert_eq!(again.orientation(), Orientation::Landscape);
+
+        let mut other = chosen.bytes();
+        other[66] ^= 1; // another version of the driver
+        for bad in [&other[..], &[], &chosen.bytes()[..40]] {
+            let mut fresh = PrinterSetup::new(&name).expect("settings");
+            let before = fresh.bytes();
+            assert!(!fresh.recall(bad));
+            assert_eq!(fresh.bytes(), before);
+        }
+    }
 
     /// A sheet that is allowed is asked for at a size the engine accepts,
     /// whatever the printer's resolution: the rendered pixel counts (rounded

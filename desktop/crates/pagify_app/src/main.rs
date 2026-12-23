@@ -626,7 +626,7 @@ struct PanelsState {
     pending_comment: Option<commenting::PendingComment>,
     /// The Bookmarks panel, while it is open.
     bookmark_panel: Option<BookmarkPanel>,
-    /// Manage Comments, while it is open.
+    /// The Review tab's list, from when that tab was first shown.
     comments: Option<comments_panel::CommentsPanel>,
     attached: Option<attached::AttachedAsk>,
     find_needle: String,
@@ -3350,6 +3350,7 @@ impl PagifyApp {
                         || showing == Some(c)
                         || (c == "pagesrail" && self.ui_state.show_thumbs)
                         || (c == "thumbnails" && self.ui_state.organize_open)
+                        || self.comment_is(c)
                         || (c == "reflow" && self.tab().panels.reflow.is_some())
                         || (c == "exact" && self.prefs_state.exact_pages)
                         || (c == "appearance" && theme::mode() == theme::Mode::Light)
@@ -3629,7 +3630,6 @@ impl PagifyApp {
         self.draw_comment_prompt(&ctx);
         self.draw_shapes_window(&ctx);
         self.draw_attached(&ctx);
-        self.draw_comments(&ctx);
 
         // The close button is how people actually quit, and it bypasses every
         // verb. Without this the whole guard is decoration: `quit` refuses
@@ -4762,6 +4762,8 @@ impl PagifyApp {
         let jump_to = self.draw_left_rail(ctx, ui, backstage);
 
         self.draw_layers_window(ctx, backstage);
+
+        self.draw_comments(ui);
 
         self.draw_properties_panel(ui);
 
