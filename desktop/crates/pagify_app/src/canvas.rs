@@ -1271,6 +1271,7 @@ impl crate::PagifyApp {
                         // declaring the badges first meant the page swallowed
                         // every click and a padlock could never be pressed.
                         self.draw_form_fields(ui.painter(), page, view);
+                        self.draw_building(ui.painter(), page, view);
                         self.draw_lock_badges(ui, page, view);
                         self.draw_picked_layer(ui, page, view);
                         self.draw_object_selection(ui, page, view);
@@ -1854,7 +1855,7 @@ impl crate::PagifyApp {
         // take the drag for themselves when it starts on a picture. Measured
         // (`ui_tests::pan_frame_times_on_a_real_file`): one 1.3 s frame at the
         // start of every Hand drag, where the middle button's worst was 1.6 ms.
-        let hand = self.tab_mut().pointer == pagify_shell::verbs::PointerMode::Pan;
+        let hand = self.tab_mut().pointer == pagify_shell::verbs::PointerMode::Pan && self.building().is_none();
         let held = Self::held_pointer_delta(ui, &response, egui::PointerButton::Middle)
             .or_else(|| hand.then(|| Self::held_pointer_delta(ui, &response, egui::PointerButton::Primary)).flatten());
         if let Some(by) = held {
@@ -1938,7 +1939,11 @@ impl crate::PagifyApp {
             }
         }
 
-        self.show_page_context_menu(ui, &response, page, view);
+        if self.building().is_some() {
+            self.building_menu(&response, page, view);
+        } else {
+            self.show_page_context_menu(ui, &response, page, view);
+        }
 
         let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) else {
             self.tab_mut().selection.last_snap = None;
@@ -2009,7 +2014,7 @@ impl crate::PagifyApp {
 
         // A field of a form, before anything that could be over it.
         let pressed = Self::pressed_at(ui, view, at);
-        if self.interact_form(ui, &response, page, at, pressed) {
+        if self.interact_building(ui, &response, page, at, pressed, view) || self.interact_form(ui, &response, page, at, pressed) {
             return;
         }
 
@@ -2521,6 +2526,7 @@ impl crate::PagifyApp {
                 // "wherever the pointer is" (see below) already means a link
                 // is reached the same way any other page content is.
                 self.context_menu_link(ui, page);
+                self.context_menu_field(ui, page);
                 let comment = self.tab().selection.right_clicked_comment.filter(|(p, _)| *p == page);
                 if let Some(comment) = comment {
                     if ui.button("Reply").clicked() {

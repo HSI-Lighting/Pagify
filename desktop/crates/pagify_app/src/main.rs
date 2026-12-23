@@ -39,6 +39,8 @@ mod previews;
 mod edit;
 mod attached;
 mod commenting;
+mod form_build;
+mod field_settings;
 mod forms;
 mod comments_panel;
 mod drawing;
@@ -1195,6 +1197,8 @@ struct FacesState {
 /// The app-wide clipboard dir and mirroring, and the paste ghost the
 /// clipboard places.
 struct ClipboardState {
+    /// The page that fields of a form were copied on, and each with where it was.
+    fields: Option<(usize, Vec<(pdf_core::pdf::form::Setup, [f32; 4])>)>,
     /// What `copy` last took from a drawn shape or placed picture selection,
     /// for `paste` to lay back down — see [`ObjectClipboard`]. Shared across
     /// tabs on purpose: copying a stamp from one open document and pasting
@@ -1370,6 +1374,8 @@ struct UiState {
     aside: Option<combine::Aside>,
     /// Asking whether to clear the whole form.
     form_reset: bool,
+    /// Tool Settings, of the field tools.
+    field_tools: bool,
     form_sheet: Option<forms::SheetAsk>,
     /// Read Mode: the pages, and nothing round them.
     read_mode: bool,
@@ -3372,6 +3378,7 @@ impl PagifyApp {
                         || showing == Some(c)
                         || (c == "pagesrail" && self.ui_state.show_thumbs)
                         || (c == "thumbnails" && self.ui_state.organize_open)
+                        || self.building_is(c)
                         || self.comment_is(c)
                         || self.view_is(c)
                         || (c == "reflow" && self.tab().panels.reflow.is_some())
@@ -3646,6 +3653,9 @@ impl PagifyApp {
         self.draw_compare(&ctx);
         self.draw_page_marks(&ctx);
         self.draw_form_windows(&ctx);
+        self.draw_settings_window(&ctx);
+        self.draw_copies_window(&ctx);
+        self.draw_field_tool_settings(&ctx);
         self.draw_view_setting(&ctx);
         self.draw_read_mode(&ctx);
         self.draw_aside(&ctx);
@@ -3893,6 +3903,7 @@ impl PagifyApp {
         // has focus — a text field with focus means ⌘C is meant for it, or
         // for `copy_selection`'s own text-selection path below, not for
         // whatever happens to be sitting selected on the page.
+        self.building_keys(&mut keys, focus.allows_clipboard_keys(command_id), focus.allows_document_keys());
         if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_organize_selection() {
             // Pages cut from the thumbnails: copied, then removed — the same
             // pair Copy and Delete are, so a Paste puts them back anywhere.
@@ -5320,8 +5331,8 @@ impl PagifyApp {
             }, },
             prefs_state: PrefsState { ortho: false, keep_tool: false, comments: drawing::CommentPrefs::load(), defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, view: view_tools::ViewPrefs::load(), },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, compare: None, page_marks: None, shapes: false, aside: None, form_reset: false, form_sheet: None, read_mode: false, view_setting: false, quiet_view: false, },
-            clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, compare: None, page_marks: None, shapes: false, aside: None, form_reset: false, field_tools: false, form_sheet: None, read_mode: false, view_setting: false, quiet_view: false, },
+            clipboard_state: ClipboardState { fields: None, object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
                     "pagify-clipboard-test-{}-{}",
@@ -6117,7 +6128,11 @@ impl PagifyApp {
 
     /// Sign the document with a certificate.
     fn sign_with(&mut self, path: &std::path::Path, password: &str) -> Result<String, String> {
-        let about = self.tab().secure_state.sign_reason.clone();
+        let mut about = self.tab().secure_state.sign_reason.clone();
+        if !about.field.is_empty() {
+            // Whoever signs may have a name in any letters.
+            about.faces = self.faces_for("\u{6F22}");
+        }
         let pkcs12 = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
 
@@ -11203,6 +11218,9 @@ impl PagifyApp {
     /// Returns what the command box made of it, since only the caller has the
     /// focus to surrender.
     fn escape(&mut self) -> Escaped {
+        if self.building_escape() {
+            return self.cmd.escape();
+        }
         // Escape means "stop what you are doing", and being left in Hand
         // afterwards is not stopping.
         self.tab_mut().pointer = Default::default();
@@ -19375,6 +19393,8 @@ mod commenting_tests;
 mod comments_panel_tests;
 #[cfg(test)]
 mod forms_tests;
+#[cfg(test)]
+mod form_build_tests;
 #[cfg(test)]
 mod view_tools_tests;
 #[cfg(test)]

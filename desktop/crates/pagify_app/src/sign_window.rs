@@ -10,6 +10,8 @@ pub(crate) struct SignAsk {
     pub certificate: Option<PathBuf>,
     pub reason: String,
     pub location: String,
+    /// The place in the form it goes in, if it was opened from one.
+    pub field: String,
     /// The signatures the document already has.
     pub signed: usize,
 }
@@ -29,6 +31,8 @@ impl PagifyApp {
             name: String::new(),
             reason: ask.reason.trim().into(),
             location: ask.location.trim().into(),
+            field: ask.field.clone(),
+            faces: Vec::new(),
         };
         secure.password_problem = None;
         secure.password_field_focused = false;
@@ -49,6 +53,9 @@ impl PagifyApp {
             });
             if ask.signed > 0 {
                 ui.colored_label(theme::danger(), "Signing again rewrites the file, and the signature on it now will no longer check.");
+            }
+            if !ask.field.is_empty() {
+                ui.label(format!("The signature goes in the field \u{201C}{}\u{201D}.", ask.field));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {

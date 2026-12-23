@@ -148,6 +148,12 @@ impl Format {
     }
 
     /// What the page shows for what the field holds.
+    /// The year, month and day that a date field holds.
+    pub fn day(&self, held: &str) -> Option<(i64, usize, i64)> {
+        let Format::Date(pattern) = self else { return None };
+        Date::read(held, pattern).map(|d| (d.year, d.month, d.day))
+    }
+
     pub fn shown(&self, held: &str) -> String {
         match self {
             Format::Number(n) => match held.trim().parse::<f64>() {
@@ -223,7 +229,7 @@ pub fn plain(value: f64) -> String {
     if value == 0.0 { "0".into() } else { value.to_string() }
 }
 
-const MONTHS: [&str; 12] =
+pub const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -231,6 +237,20 @@ struct Date {
     year: i64,
     month: usize,
     day: i64,
+}
+
+fn days_in(year: i64, month: usize) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The day of the week a month starts on, 0 for Sunday, and how many days it has.
+pub fn month(year: i64, month: usize) -> (usize, i64) {
+    (Date { year, month, day: 1 }.weekday(), days_in(year, month))
 }
 
 /// A pattern in its parts: `dd`, `/`, `mm` and so on.
@@ -292,14 +312,10 @@ impl Date {
                 _ => date.year = value,
             }
         }
-        let leap = date.year % 4 == 0 && (date.year % 100 != 0 || date.year % 400 == 0);
-        let long = match date.month {
-            2 => 28 + i64::from(leap),
-            4 | 6 | 9 | 11 => 30,
-            1..=12 => 31,
-            _ => return None,
-        };
-        ((1..=long).contains(&date.day) && (0..=9999).contains(&date.year)).then_some(date)
+        if !(1..=12).contains(&date.month) {
+            return None;
+        }
+        ((1..=days_in(date.year, date.month)).contains(&date.day) && (0..=9999).contains(&date.year)).then_some(date)
     }
 
     /// 0 for Sunday.

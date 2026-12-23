@@ -110,7 +110,7 @@ struct Preview {
 }
 
 /// The day, month and year here.
-fn today() -> (u16, u16, u16) {
+pub(crate) fn today() -> (u16, u16, u16) {
     #[cfg(windows)]
     {
         // Safety: it only fills in what it returns.
@@ -153,7 +153,7 @@ fn written((d, m, y): (u16, u16, u16), style: u8) -> String {
 }
 
 /// A picture file, no finer than a page can show.
-fn picture(path: &Path) -> Result<Brought, String> {
+pub(crate) fn picture(path: &Path) -> Result<Brought, String> {
     let bad = |e: String| format!("{} is not a picture this reads (PNG or JPEG): {e}", name_of(path));
     let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| bad(e.to_string()))?;
     let mut decoder = reader.into_decoder().map_err(|e| bad(e.to_string()))?;

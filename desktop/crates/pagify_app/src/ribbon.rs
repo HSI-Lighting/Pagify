@@ -276,6 +276,7 @@ impl Tab {
     const FORM_BUTTONS: &[Tool] = &[
                 ("\u{F04C}", "Run Form Field Recognition", Command::Verb("formrecognise")),
                 ("\u{F10A}", "Designer Assistant", Command::Verb("formdesigner")),
+                ("\u{F097}", "Edit Fields", Command::Verb("editfields")),
                 ("\u{F1C1}", "Push Button", Command::Verb("fieldbutton")),
                 ("\u{E9DE}", "Check Box", Command::Verb("fieldcheckbox")),
                 ("\u{E837}", "Radio Button", Command::Verb("fieldradio")),

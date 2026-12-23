@@ -32,6 +32,8 @@ enum Held {
     Signature,
     /// A placed picture.
     Picture,
+    /// The fields of a form picked in Edit Fields.
+    Fields,
 }
 
 impl PagifyApp {
@@ -49,7 +51,9 @@ impl PagifyApp {
     fn nudge_target(&self) -> Option<Held> {
         let sel = &self.tab().selection;
         let object_tool = self.tab().tool_state.object_tool.is_some();
-        if object_tool && !sel.group.is_empty() {
+        if self.building().is_some_and(|b| !b.picked.is_empty()) {
+            Some(Held::Fields)
+        } else if object_tool && !sel.group.is_empty() {
             Some(Held::Group)
         } else if object_tool && sel.selected.is_some() {
             Some(Held::Object)
@@ -63,12 +67,15 @@ impl PagifyApp {
     }
 
     fn nudge_slot(&mut self, held: Held) -> &mut Option<Grab> {
+        if held == Held::Fields {
+            return &mut self.tab_mut().panels.form.building.get_or_insert_default().grab;
+        }
         let sel = &mut self.tab_mut().selection;
         match held {
             Held::Object => &mut sel.grab,
             Held::Group => &mut sel.group_grab,
             Held::Signature => &mut sel.signature_grab,
-            Held::Picture => &mut sel.placed_image_grab,
+            Held::Picture | Held::Fields => &mut sel.placed_image_grab,
         }
     }
 
@@ -132,6 +139,7 @@ impl PagifyApp {
         if let (Some(grab), Some(sel)) = (self.tab_mut().selection.grab.take(), self.tab().selection.selected.clone()) {
             self.finish_grab(sel, grab, scale, false);
         }
+        self.finish_fields_grab();
         if let Some(grab) = self.tab_mut().selection.group_grab.take() {
             self.finish_group_grab(grab, scale);
         }

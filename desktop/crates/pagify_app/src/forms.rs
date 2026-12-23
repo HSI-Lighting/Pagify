@@ -6,7 +6,8 @@ use std::sync::mpsc;
 
 use pagify_shell::verbs::FormTool;
 use pdf_core::command::Command;
-use pdf_core::pdf::form::{self, Field, FieldKind, Press, Widget};
+use pdf_core::pdf::form::{self, Field, FieldKind, FormEdit, Press, Setup, Spot, Widget};
+use pdf_core::pdf::form_script::Format;
 use pdf_core::pdf::form_data::{self, Answers, DataKind};
 use pdf_core::pdf::File;
 
@@ -18,6 +19,10 @@ use crate::{enter_applies, theme, AppPoint, PagifyApp, NEW_LINE};
 #[derive(Default)]
 pub(crate) struct FormState {
     pub(crate) fields: Vec<Field>,
+    /// How each place of them is set up.
+    pub(crate) setups: Vec<(Spot, Setup)>,
+    /// While the fields themselves are worked on, and not filled in.
+    pub(crate) building: Option<Box<crate::form_build::Building>>,
     /// The document it was read from, or changed to since by filling in a field here:
     /// the places are the same.
     at: Option<u64>,
@@ -30,7 +35,7 @@ pub(crate) struct FormState {
     said_adobe_only: bool,
 }
 
-type Read = (Vec<Field>, bool);
+type Read = (Vec<Field>, Vec<(Spot, Setup)>, bool);
 
 /// The field being filled in.
 pub(crate) struct Entry {
@@ -78,6 +83,20 @@ impl FormState {
         self.fields.iter().find(|f| f.name == name)
     }
 
+    pub(crate) fn is_now(&self, now: u64) -> bool {
+        self.at == Some(now)
+    }
+
+    /// Fields moved here, in the document as it is `now`.
+    pub(crate) fn moved(&mut self, places: &[(Spot, [f32; 4])], now: u64) {
+        for w in self.fields.iter_mut().flat_map(|f| &mut f.widgets) {
+            if let Some((_, r)) = places.iter().find(|(at, _)| *at == (w.page, w.order)) {
+                w.rect = *r;
+            }
+        }
+        self.at = Some(now);
+    }
+
     /// The place to fill in after this one, or before it, as Tab goes.
     fn step(&self, name: &str, place: usize, on: bool) -> Option<(usize, usize)> {
         let mut all: Vec<((usize, usize), (usize, usize))> = Vec::new();
@@ -92,7 +111,8 @@ impl FormState {
 }
 
 fn answers_a_click(f: &Field) -> bool {
-    f.can_fill() || (f.kind == FieldKind::Button && f.press.is_some() && !f.read_only)
+    let pressed = (f.kind == FieldKind::Button && f.press.is_some()) || f.kind == FieldKind::Signature;
+    f.can_fill() || (pressed && !f.read_only)
 }
 
 /// `1 answer`, `2 answers`.
@@ -108,19 +128,21 @@ fn some_of(names: &[String]) -> String {
 
 fn read_form(session: &pagify_shell::Session) -> Result<Read, String> {
     if !session.has_form() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), Vec::new(), false));
     }
     let bytes = session.plain_bytes().map_err(|e| e.to_string())?;
     let file = File::parse(&bytes).map_err(|e| e.to_string())?;
     let mut fields = form::read(&file).map_err(|e| e.to_string())?;
+    let setups = form::setups(&file).map_err(|e| e.to_string())?;
     session.place_fields(&mut fields);
     let adobe_only = fields.is_empty() && form::is_adobe_only(&file);
-    Ok((fields, adobe_only))
+    Ok((fields, setups, adobe_only))
 }
 
 impl PagifyApp {
     /// Read the form again if the document has changed, away from the window.
     pub(crate) fn refresh_form(&mut self, ctx: &egui::Context) {
+        self.settle_building();
         let now = self.undo_generation();
         let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else { return };
         let state = &mut self.tab_mut().panels.form;
@@ -136,10 +158,11 @@ impl PagifyApp {
             if of == now {
                 (state.read_at, state.at) = (Some(now), Some(now));
                 match read {
-                    Ok(read) => (state.fields, adobe_only) = read,
+                    Ok(read) => (state.fields, state.setups, adobe_only) = read,
                     // Nothing to fill in then; everything else about the document works.
-                    Err(_) => state.fields.clear(),
+                    Err(_) => (state.fields, state.setups) = Default::default(),
                 }
+                state.repick();
                 if state.entry.as_ref().is_some_and(|e| state.field(&e.name).is_none()) {
                     state.entry = None;
                 }
@@ -171,7 +194,7 @@ impl PagifyApp {
     /// The form as it is now, for a command that needs all of it.
     fn form_now(&mut self) -> Result<Vec<Field>, String> {
         let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
-        let (fields, adobe_only) = read_form(&doc.session)?;
+        let (fields, _, adobe_only) = read_form(&doc.session)?;
         match (fields.iter().any(|f| !matches!(f.kind, FieldKind::Button | FieldKind::Signature)), adobe_only) {
             (true, _) => Ok(fields),
             (_, true) => Err("this form is of a kind that only Adobe's own programs can show and fill in.".into()),
@@ -185,6 +208,7 @@ impl PagifyApp {
         let state = &tab.panels.form;
         !state.fields.is_empty()
             && state.at == Some(self.undo_generation())
+            && state.building.is_none()
             && tab.tool.is_none()
             && tab.tool_state.object_tool.is_none()
             && self.clipboard_state.paste_ghost.is_none()
@@ -192,10 +216,11 @@ impl PagifyApp {
 
     /// The fields lit up over the page, those that must be filled in stronger.
     pub(crate) fn draw_form_fields(&self, painter: &egui::Painter, page: usize, view: PageView) {
-        if !self.fills_in() {
+        if !self.fills_in() || !self.prefs_state.view.fields_lit {
             return;
         }
-        for f in self.tab().panels.form.fields.iter().filter(|f| f.can_fill()) {
+        let to_sign = |f: &Field| f.kind == FieldKind::Signature && !f.read_only && f.value.is_empty();
+        for f in self.tab().panels.form.fields.iter().filter(|f| f.can_fill() || to_sign(f)) {
             for w in f.widgets.iter().filter(|w| w.page == page) {
                 let strong = f.required && f.value.is_empty();
                 painter.rect_filled(on_screen(w, view), 0.0, egui::Color32::from_rgba_unmultiplied(40, 110, 255, if strong { 70 } else { 32 }));
@@ -239,6 +264,23 @@ impl PagifyApp {
                 Ok(()) => self.say_info(format!("opening {to}")),
                 Err(e) => self.say_error(format!("could not open {to}: {e}")),
             },
+            (FieldKind::Button, Some(Press::Page(to))) => self.go_to(pagify_shell::verbs::PageTarget::Number(to + 1)),
+            (FieldKind::Button, Some(Press::Picture)) => {
+                let kinds = &["png", "jpg", "jpeg"];
+                let picked = rfd::FileDialog::new().set_title("Picture for this field").add_filter("Pictures", kinds).pick_file();
+                if let Some(Err(e)) = picked.map(|path| self.put_picture(n, place, &path)) {
+                    self.say_error(e);
+                }
+            }
+            (FieldKind::Signature, _) => match f.value.first() {
+                Some(who) => self.say_info(format!("signed by {who}. Validate, on the Protect tab, checks the signature.")),
+                None => {
+                    self.open_sign_window();
+                    if let Some(ask) = &mut self.tab_mut().panels.sign_ask {
+                        ask.field = f.name;
+                    }
+                }
+            },
             (FieldKind::Button, _) => self.say_info("this button runs something of the form's own, which Pagify does not do."),
             (FieldKind::Check | FieldKind::Radio, _) => {
                 self.open_field(n, place);
@@ -246,6 +288,38 @@ impl PagifyApp {
             }
             _ => self.open_field(n, place),
         }
+    }
+
+    /// A picture on a button that asks for one, no finer than print shows.
+    pub(crate) fn put_picture(&mut self, n: usize, place: usize, path: &Path) -> Result<(), String> {
+        let w = self.tab().panels.form.fields.get(n).and_then(|f| f.widgets.get(place)).ok_or("that field has changed. Click it again.")?;
+        let (at, [l, t, r, b]) = ((w.page, w.order), w.rect);
+        let pdf_core::pdf::page_marks::Brought::Picture { width, height, rgba } = crate::page_marks::picture(path)? else { return Ok(()) };
+        let picture = image::RgbaImage::from_raw(width, height, rgba).ok_or("the picture could not be read.")?;
+        let most = |points: f32| (points * 300.0 / 72.0).ceil().max(1.0) as u32;
+        let picture = image::DynamicImage::from(picture);
+        let (wide, high) = (most(r - l), most(b - t));
+        let picture = if width > wide || height > high { picture.resize(wide, high, image::imageops::FilterType::Triangle) } else { picture };
+        let picture = picture.into_rgba8();
+        self.try_build(vec![FormEdit::Picture { at, picture: Some((picture.width(), picture.height(), picture.into_raw())) }])
+    }
+
+    /// Turn from filling in to working on the field under a right click.
+    pub(crate) fn context_menu_field(&mut self, ui: &mut egui::Ui, page: usize) {
+        let Some((_, at)) = self.tab().selection.right_clicked_at.filter(|(p, _)| *p == page) else { return };
+        let state = &self.tab().panels.form;
+        let (x, y) = (at.x as f32, at.y as f32);
+        let under = state.fields.iter().flat_map(|f| &f.widgets).find(|w| w.page == page && x >= w.rect[0] && x <= w.rect[2] && y >= w.rect[1] && y <= w.rect[3]);
+        let Some(at) = under.map(|w| (w.page, w.order)) else { return };
+        if ui.button("Change this field\u{2026}").clicked() {
+            self.build_fields(None);
+            if let Some(b) = self.building_mut() {
+                b.picked = vec![at];
+                self.open_settings();
+            }
+            ui.close();
+        }
+        ui.separator();
     }
 
     fn tick(&mut self, n: usize, place: usize) {
@@ -310,7 +384,7 @@ impl PagifyApp {
     }
 
     /// Fonts to look in for letters that no form's own font has.
-    fn faces_for(&mut self, words: &str) -> Vec<String> {
+    pub(crate) fn faces_for(&mut self, words: &str) -> Vec<String> {
         if pdf_core::pdf::embed::win_ansi(words).is_some() {
             return Vec::new();
         }
@@ -441,6 +515,18 @@ impl PagifyApp {
             }
             left &= !inside;
         }
+        if matches!(f.format, Format::Date(_)) {
+            let held = f.format.day(&entry.text);
+            let (chosen, inside) = crate::field_settings::calendar(ui, id, rect, held);
+            if let Some(day) = chosen {
+                // Written as the field has it.
+                entry.text = f.accept(std::slice::from_ref(&day)).ok().and_then(|v| v.into_iter().next()).unwrap_or(day);
+                then = Some(Then::Stay);
+            } else if left && inside {
+                entry.focused = false;
+            }
+            left &= !inside;
+        }
 
         self.tab_mut().panels.form.entry = Some(entry);
         if escape {
@@ -479,6 +565,13 @@ impl PagifyApp {
     }
 
     pub(crate) fn form_tool(&mut self, tool: FormTool) {
+        match tool {
+            FormTool::Edit => return self.build_fields(None),
+            FormTool::New(kind) => return self.build_fields(Some(kind)),
+            FormTool::Tooltips => return self.add_tooltips(),
+            FormTool::Settings => return self.ui_state.field_tools = true,
+            _ => {}
+        }
         let ready = match tool {
             // Works on files, and with nothing open.
             FormTool::ToSheet => {
@@ -673,7 +766,7 @@ impl PagifyApp {
 pub(crate) fn forms_to_sheet(sources: Vec<(String, Source)>, to: &Path, add: bool) -> Result<String, String> {
     let (mut rows, mut without) = (Vec::new(), Vec::new());
     for (called, source) in sources {
-        let (fields, _) = read_form(&source.session()?)?;
+        let (fields, ..) = read_form(&source.session()?)?;
         let answers = form_data::answers(&fields);
         if answers.is_empty() {
             without.push(called);

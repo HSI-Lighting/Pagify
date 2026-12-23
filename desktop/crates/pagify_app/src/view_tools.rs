@@ -38,11 +38,15 @@ pub(crate) struct ViewPrefs {
     pub night: bool,
     pub rulers: bool,
     pub unit: Unit,
+    /// Highlight Fields: a light blue over what can be filled in.
+    pub fields_lit: bool,
+    /// A field tool stays in hand after each field.
+    pub keep_field_tool: bool,
 }
 
 impl Default for ViewPrefs {
     fn default() -> Self {
-        ViewPrefs { night: false, rulers: false, unit: Unit::Millimetres }
+        ViewPrefs { night: false, rulers: false, unit: Unit::Millimetres, fields_lit: true, keep_field_tool: false }
     }
 }
 
@@ -57,17 +61,22 @@ impl ViewPrefs {
 
     pub(crate) fn load() -> Self {
         let text = Self::path().and_then(|p| std::fs::read_to_string(p).ok());
-        let kept: Option<(bool, bool, usize)> = text.and_then(|t| serde_json::from_str(&t).ok());
-        kept.map_or_else(Self::default, |(night, rulers, unit)| ViewPrefs {
+        let text = text.unwrap_or_default();
+        // The first three alone, as they were kept before there were form fields.
+        let old = || serde_json::from_str(&text).ok().map(|(night, rulers, unit)| (night, rulers, unit, true, false));
+        let kept: Option<(bool, bool, usize, bool, bool)> = serde_json::from_str(&text).ok().or_else(old);
+        kept.map_or_else(Self::default, |(night, rulers, unit, fields_lit, keep_field_tool)| ViewPrefs {
             night,
             rulers,
             unit: Unit::ALL.get(unit).map_or(Unit::Millimetres, |(u, _)| *u),
+            fields_lit,
+            keep_field_tool,
         })
     }
 
-    fn keep(&self) {
+    pub(crate) fn keep(&self) {
         let unit = Unit::ALL.iter().position(|(u, _)| *u == self.unit).unwrap_or(0);
-        if let (Some(path), Ok(text)) = (Self::path(), serde_json::to_string(&(self.night, self.rulers, unit))) {
+        if let (Some(path), Ok(text)) = (Self::path(), serde_json::to_string(&(self.night, self.rulers, unit, self.fields_lit, self.keep_field_tool))) {
             let _ = pagify_shell::state::write_own(&path, text.as_bytes());
         }
     }

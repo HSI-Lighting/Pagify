@@ -661,6 +661,56 @@ pub enum FormTool {
     Export,
     /// Several forms to one sheet.
     ToSheet,
+    /// Work on the fields themselves.
+    Edit,
+    /// Put a field on.
+    New(NewField),
+    /// Say of each field what it is for.
+    Tooltips,
+    /// How the field tools behave.
+    Settings,
+}
+
+/// The kinds of field that can be put on a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewField {
+    Text,
+    Date,
+    Check,
+    Radio,
+    Combo,
+    List,
+    Button,
+    Image,
+    Signature,
+}
+
+impl NewField {
+    pub const ALL: [NewField; 9] = [
+        NewField::Text,
+        NewField::Date,
+        NewField::Check,
+        NewField::Radio,
+        NewField::Combo,
+        NewField::List,
+        NewField::Button,
+        NewField::Image,
+        NewField::Signature,
+    ];
+
+    pub fn verb(self) -> &'static str {
+        match self {
+            NewField::Text => "fieldtext",
+            NewField::Date => "fielddate",
+            NewField::Check => "fieldcheckbox",
+            NewField::Radio => "fieldradio",
+            NewField::Combo => "fieldcombo",
+            NewField::List => "fieldlist",
+            NewField::Button => "fieldbutton",
+            NewField::Image => "fieldimage",
+            NewField::Signature => "fieldsignature",
+        }
+    }
 }
 
 /// What the Page Marks window opens on.
@@ -910,23 +960,12 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("autoscroll", "the viewing phase", "the AutoScroll tool"),
     ("calcorder", "the forms phase", "the Calculation Order tool"),
     ("clipboard", "the capture phase", "the Clipboard tool"),
-    ("fieldbutton", "the forms phase", "the Push Button tool"),
-    ("fieldcheckbox", "the forms phase", "the Check Box tool"),
-    ("fieldcombo", "the forms phase", "the Combo Box tool"),
-    ("fielddate", "the forms phase", "the Date Field tool"),
-    ("fieldimage", "the forms phase", "the Image Field tool"),
-    ("fieldlist", "the forms phase", "the List Box tool"),
-    ("fieldradio", "the forms phase", "the Radio Button tool"),
-    ("fieldsignature", "the forms phase", "the Signature Field tool"),
-    ("fieldtext", "the forms phase", "the Text Field tool"),
     ("formdesigner", "the forms phase", "the Designer Assistant tool"),
     ("formrecognise", "the forms phase", "the Run Form Field Recognition tool"),
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
     ("tooffice", "the conversion phase", "the To MS Office tool"),
-    ("toolsettings", "the forms phase", "the Tool Settings tool"),
-    ("tooltip", "the forms phase", "the Add Tooltip tool"),
 ];
 
 /// Short names for ribbon tools, and the command each stands for. Asked for.
@@ -1758,6 +1797,13 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "formimport" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Import))),
         "formexport" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Export))),
         "formtosheet" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::ToSheet))),
+        "editfields" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Edit))),
+        "tooltip" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Tooltips))),
+        "toolsettings" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Settings))),
+        "fieldtext" | "fielddate" | "fieldcheckbox" | "fieldradio" | "fieldcombo" | "fieldlist" | "fieldbutton" | "fieldimage" | "fieldsignature" => {
+            let kind = NewField::ALL.into_iter().find(|k| k.verb() == head)?;
+            Ok(Verb::SmallTool(SmallTool::Form(FormTool::New(kind))))
+        }
         "checkupdate" => Ok(Verb::CheckUpdate),
         "textlayer" | "whytext" => Ok(Verb::TextLayer),
         "quit" | "exit" => Ok(Verb::Quit { force: false }),
