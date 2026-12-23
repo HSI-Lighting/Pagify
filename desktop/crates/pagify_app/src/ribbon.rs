@@ -252,9 +252,9 @@ impl Tab {
                 // for another confirmed-present codepoint if it doesn't read
                 // as "appearance" on screen.
                 ("\u{E226}", "Light Theme", Command::Verb("appearance")),
-                ("\u{E40A}", "Change Color", Command::Verb("changecolor")),
+                ("\u{E40A}", "Night Mode", Command::Verb("nightmode")),
                 ("\u{E41A}", "Rotate View", Command::Verb("rotate")),
-                ("\u{E41C}", "Toggle Ruler", Command::Verb("ruler")),
+                ("\u{E41C}", "Rulers", Command::Verb("ruler")),
                 ("\u{E3C5}", "Single Page", Command::Verb("viewsingle")),
                 ("\u{E0E0}", "Facing", Command::Verb("viewfacing")),
                 ("\u{E8ED}", "Continuous", Command::Verb("viewcontinuous")),
@@ -263,8 +263,7 @@ impl Tab {
                 ("\u{E0B6}", "Split", Command::Verb("viewsplit")),
                 ("\u{E235}", "Reflow", Command::Verb("reflow")),
                 ("\u{E258}", "AutoScroll", Command::Verb("autoscroll")),
-                ("\u{E87A}", "Assistant", Command::Verb("assistant")),
-                ("\u{E050}", "Read", Command::Verb("readaloud")),
+                ("\u{E8F5}", "Read Mode", Command::Verb("readmode")),
                 ("\u{E3B9}", "Compare", Command::Verb("compare")),
                 ("\u{EAC7}", "Word Count", Command::Verb("wordcount")),
                 ("\u{E429}", "View Setting", Command::Verb("viewsetting")),

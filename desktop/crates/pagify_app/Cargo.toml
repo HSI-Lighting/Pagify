@@ -29,9 +29,13 @@ egui_extras = { version = "0.36", default-features = false }
 rfd    = "0.15"
 # Holds each page's picture inside the one file of a web page export.
 base64 = "0.22"
-# Decodes the embedded logo. PNG only — every other decoder is dead weight in
-# the binary and attack surface with nothing asking for it.
-image  = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Decodes the embedded logo and the pictures people bring: PNG and JPEG on a page,
+# and the rest for From Files.
+image  = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "tiff", "webp"] }
+# Whether a TIFF has more than one picture in it; `image` reads the first and does not say.
+tiff   = "0.11"
+# Packs a picture for the PDF From Files makes of it. The engine's own.
+flate2 = "1"
 # Reads a picture (or an image file) off the system clipboard — egui-winit only
 # reads text. The version egui-winit already links, so this adds an edge to the
 # graph, not a new crate.

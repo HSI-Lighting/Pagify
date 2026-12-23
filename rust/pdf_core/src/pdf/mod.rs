@@ -50,6 +50,7 @@ pub(crate) mod resize;
 pub mod page_marks;
 pub mod review;
 pub mod secure_plus;
+pub mod sheets;
 pub mod sign;
 pub mod sm;
 pub mod subset;

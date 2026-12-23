@@ -55,6 +55,7 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Ctrl+Enter", "Next match"),
         ("Left and Right", "Previous and next page"),
         ("+ and -", "Zoom in and out"),
+        ("Ctrl+H", "Read Mode, and back"),
         ("Ctrl+wheel", "Zoom where the pointer is"),
     ]),
     ("Drawing and measuring", &[

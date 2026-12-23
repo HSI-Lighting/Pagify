@@ -215,6 +215,7 @@ impl crate::PagifyApp {
                     page_count,
                     labels: Vec::new(),
                     caches: Default::default(),
+                    night: false,
                 });
                 self.tab_mut().view_state.page = 0;
                 self.tab_mut().zoom_settle.zoom_basis = 0;

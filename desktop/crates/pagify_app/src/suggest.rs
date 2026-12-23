@@ -205,8 +205,8 @@ mod tests {
 
     #[test]
     fn a_tool_that_is_built_comes_before_one_that_is_not() {
-        assert_eq!(completes("re"), Some("redact"), "not Read, which is not built");
-        assert_eq!(completes("reada"), Some("readaloud"), "still offered when nothing built starts that way");
+        assert_eq!(completes("re"), Some("redact"), "not Reflow, which comes later in the ribbon");
+        assert_eq!(completes("autos"), Some("autoscroll"), "still offered when nothing built starts that way");
     }
 
     #[test]

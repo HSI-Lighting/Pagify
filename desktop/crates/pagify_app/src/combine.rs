@@ -49,6 +49,8 @@ pub(crate) enum Outcome {
     /// A new file, to be opened, and what to say with it.
     Open(PathBuf, String),
     Say(String),
+    /// Several new files, to be opened, and what went wrong with others.
+    OpenAll(Vec<PathBuf>, Vec<String>),
 }
 
 /// Where a file's pages are read from.
@@ -262,6 +264,7 @@ impl PagifyApp {
         match outcome {
             Ok(outcome) => {
                 self.ui_state.combine = None;
+                self.ui_state.compare = None;
                 self.ui_state.page_marks = None;
                 match outcome {
                     Outcome::Open(path, note) => {
@@ -271,10 +274,24 @@ impl PagifyApp {
                         }
                     }
                     Outcome::Say(said) => self.say_info(said),
+                    Outcome::OpenAll(paths, notes) => {
+                        for path in &paths {
+                            self.open(&path.to_string_lossy());
+                        }
+                        if let Some(first) = paths.first() {
+                            let n = paths.len();
+                            self.say_info(format!("{n} PDF{} made, in {}.", if n == 1 { "" } else { "s" }, first.parent().unwrap_or(first).display()));
+                        }
+                        for note in notes {
+                            self.say_error(note);
+                        }
+                    }
                 }
             }
             Err(e) => {
                 if let Some(ask) = &mut self.ui_state.combine {
+                    ask.problem = Some(e);
+                } else if let Some(ask) = &mut self.ui_state.compare {
                     ask.problem = Some(e);
                 } else if let Some(ask) = &mut self.ui_state.page_marks {
                     ask.problem = Some(e);

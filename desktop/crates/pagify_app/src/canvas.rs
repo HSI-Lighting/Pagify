@@ -962,7 +962,16 @@ impl crate::PagifyApp {
 
     pub(crate) fn draw_pages(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, command_id: egui::Id) {
         self.turn_with_the_wheel(ui);
-        self.refresh_form(ctx);
+        if !self.ui_state.quiet_view {
+            self.refresh_form(ctx);
+        }
+        // **The page in its own colours while words on it are typed**: the box has them, and
+        // picking one against a darkened page would be picking blind.
+        let night = self.prefs_state.view.night && self.tab().edit.editing_run.is_none() && self.tab().edit.new_text_box.is_none();
+        if let Some(doc) = self.tab_mut().doc.as_mut().filter(|d| d.night != night) {
+            doc.night = night;
+            doc.rendered_is_stale();
+        }
         // Whatever changed the page being read, its row is the one to show.
         let reading = self.tab().view_state.page;
         if self.tab_mut().doc.as_mut().is_some_and(|d| d.strip.show(reading)) {
@@ -1167,7 +1176,7 @@ impl crate::PagifyApp {
                                 egui::Color32::WHITE,
                             );
                         } else {
-                            ui.painter().rect_filled(rect, 0.0, egui::Color32::WHITE);
+                            ui.painter().rect_filled(rect, 0.0, crate::view_tools::paper(night));
                         }
 
                         let view = PageView { origin, scale: zoom };
@@ -1216,6 +1225,10 @@ impl crate::PagifyApp {
                         // on a scrolling strip is often not the current one.
                         // Anchoring with another page's mapping puts the fixed
                         // point on the wrong page and the view slides.
+                        if self.ui_state.quiet_view {
+                            self.draw_guides(ui, page, rect, view);
+                            continue;
+                        }
                         if hover.is_some_and(|p| rect.contains(p)) {
                             self.tab_mut().view_state.hover_view = Some((page, view));
                         }
@@ -1251,6 +1264,7 @@ impl crate::PagifyApp {
                         if owns {
                             self.interact(ui, rect, view, page, command_id);
                         }
+                        self.draw_guides(ui, page, rect, view);
                         // **After the page's own interaction, not before it.**
                         // egui gives a click to the last widget registered over
                         // that spot, and the page covers every badge on it — so

@@ -12,6 +12,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod compare;
+mod from_files;
+mod view_tools;
 mod align_page;
 mod rotation_panel;
 mod canvas;
@@ -544,6 +547,8 @@ struct Doc {
     /// Everything about this document's pages that is cheaper to keep than
     /// to ask the engine for again — see [`caches::DocCaches`].
     caches: caches::DocCaches,
+    /// Its pictures are made for Night Mode.
+    night: bool,
 }
 
 /// A sharper render of one crop of a page, cached the same way the
@@ -630,6 +635,7 @@ struct PanelsState {
     /// The Review tab's list, from when that tab was first shown.
     comments: Option<comments_panel::CommentsPanel>,
     form: forms::FormState,
+    view: view_tools::TabView,
     attached: Option<attached::AttachedAsk>,
     find_needle: String,
     find_hits: Vec<(usize, std::ops::Range<usize>)>,
@@ -670,6 +676,7 @@ struct OrganizeState {
 
 /// Zoom settling: a new scale waits for its first render before the strip is
 /// drawn at it, so the page does not visibly resize twice.
+#[derive(Clone)]
 struct ZoomState {
     /// Frames to leave the current page alone after a jump.
     ///
@@ -813,6 +820,7 @@ struct SelectionState {
 /// and the queued copy. `page`/`zoom`/`rotation`/`view` themselves still
 /// live on `DocTab` — their names collide with locals, so they need
 /// scoped renames rather than a bulk rewrite.
+#[derive(Clone)]
 struct ViewState {
     page: usize,
     zoom: ZoomMode,
@@ -1092,7 +1100,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, wheel: 0.0, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, form: Default::default(), attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, form: Default::default(), view: Default::default(), attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -1288,6 +1296,7 @@ struct PrefsState {
     /// "Exact": every page picture drawn by PDFium — what prints — instead of
     /// by hayro where it draws a page as PDFium does ([`previews`]).
     exact_pages: bool,
+    view: view_tools::ViewPrefs,
 }
 
 /// The off-thread render worker, whether async rendering is on, and its stats.
@@ -1353,6 +1362,7 @@ struct UiState {
     help: Option<pagify_shell::verbs::HelpPage>,
     interleave: Option<small_tools::Interleave>,
     combine: Option<combine::Combine>,
+    compare: Option<compare::Compare>,
     page_marks: Option<page_marks::Ask>,
     /// Whether Drawing's window is up.
     shapes: bool,
@@ -1361,6 +1371,11 @@ struct UiState {
     /// Asking whether to clear the whole form.
     form_reset: bool,
     form_sheet: Option<forms::SheetAsk>,
+    /// Read Mode: the pages, and nothing round them.
+    read_mode: bool,
+    view_setting: bool,
+    /// The view being drawn is the one of two the pointer is not in.
+    quiet_view: bool,
 }
 
 /// The session log.
@@ -3358,6 +3373,7 @@ impl PagifyApp {
                         || (c == "pagesrail" && self.ui_state.show_thumbs)
                         || (c == "thumbnails" && self.ui_state.organize_open)
                         || self.comment_is(c)
+                        || self.view_is(c)
                         || (c == "reflow" && self.tab().panels.reflow.is_some())
                         || (c == "exact" && self.prefs_state.exact_pages)
                         || (c == "appearance" && theme::mode() == theme::Mode::Light)
@@ -3553,7 +3569,7 @@ impl PagifyApp {
         // An edit through a document's history empties its caches even where
         // nobody called `rendered_is_stale` — see `Doc::keep_up`. Every tab, so
         // one switched to is never drawn from before an edit.
-        for doc in self.tabs.iter_mut().filter_map(|t| t.doc.as_mut()) {
+        for doc in self.tabs.iter_mut().flat_map(DocTab::docs_mut) {
             doc.keep_up();
         }
 
@@ -3627,8 +3643,11 @@ impl PagifyApp {
         self.draw_highlight_search(&ctx);
         self.draw_interleave(&ctx);
         self.draw_combine(&ctx);
+        self.draw_compare(&ctx);
         self.draw_page_marks(&ctx);
         self.draw_form_windows(&ctx);
+        self.draw_view_setting(&ctx);
+        self.draw_read_mode(&ctx);
         self.draw_aside(&ctx);
         self.keep_tool_in_hand();
         self.draw_exporting(&ctx);
@@ -3718,7 +3737,7 @@ impl PagifyApp {
             !(i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command)
                 && i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t.starts_with(char::is_alphanumeric)))
         });
-        if !typed || !focus.allows_document_keys() || ctx.memory(|m| m.top_modal_layer()).is_some() {
+        if !typed || self.ui_state.read_mode || !focus.allows_document_keys() || ctx.memory(|m| m.top_modal_layer()).is_some() {
             return;
         }
         let tab = self.tab();
@@ -3847,6 +3866,10 @@ impl PagifyApp {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
             });
             (keys.up, keys.down, keys.escape) = (false, false, false);
+        }
+
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::H)) {
+            self.act(Verb::SmallTool(pagify_shell::verbs::SmallTool::ReadMode));
         }
 
         if keys.escape && self.escape() == Escaped::ReturnedToPointer {
@@ -4768,13 +4791,16 @@ impl PagifyApp {
         // is empty. The app opens *on* File instead, which is where the wizard
         // belongs and where someone with no document needs to be.
         let backstage = self.tab_mut().ribbon == Tab::File;
-        let jump_to = self.draw_left_rail(ctx, ui, backstage);
+        let mut jump_to = None;
+        if !self.ui_state.read_mode {
+            jump_to = self.draw_left_rail(ctx, ui, backstage);
 
-        self.draw_layers_window(ctx, backstage);
+            self.draw_layers_window(ctx, backstage);
 
-        self.draw_comments(ui);
+            self.draw_comments(ui);
 
-        self.draw_properties_panel(ui);
+            self.draw_properties_panel(ui);
+        }
 
         let home_command = self.draw_page_canvas(ctx, ui, backstage, command_id);
 
@@ -5253,7 +5279,7 @@ impl PagifyApp {
                 self.collect_facts();
                 self.draw_organize_grid(&ctx, ui);
             } else {
-                self.draw_pages(ui, &ctx, command_id);
+                self.draw_page_area(ui, &ctx, command_id);
             }
         });
         home_command
@@ -5292,9 +5318,9 @@ impl PagifyApp {
             } else {
                 pagify_shell::session_log::SessionLog::start()
             }, },
-            prefs_state: PrefsState { ortho: false, keep_tool: false, comments: drawing::CommentPrefs::load(), defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, },
+            prefs_state: PrefsState { ortho: false, keep_tool: false, comments: drawing::CommentPrefs::load(), defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, view: view_tools::ViewPrefs::load(), },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
-            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, page_marks: None, shapes: false, aside: None, form_reset: false, form_sheet: None, },
+            ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, compare: None, page_marks: None, shapes: false, aside: None, form_reset: false, form_sheet: None, read_mode: false, view_setting: false, quiet_view: false, },
             clipboard_state: ClipboardState { object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 std::env::temp_dir().join(format!(
@@ -7225,7 +7251,8 @@ impl PagifyApp {
         snap: bool,
     ) -> ((f32, f32), pagify_shell::guides::Guides) {
         let size = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(page)).unwrap_or((612.0, 792.0));
-        let targets = self.guide_targets(page, exclude);
+        let mut targets = self.guide_targets(page, exclude);
+        targets.extend(self.guide_edges(page, size));
         let scale = scale.max(0.01);
         pagify_shell::guides::align(
             moving,
@@ -11180,6 +11207,7 @@ impl PagifyApp {
         // afterwards is not stopping.
         self.tab_mut().pointer = Default::default();
         self.clear_find_highlight();
+        self.ui_state.read_mode = false;
         self.tab_mut().panels.reflow = None;
         self.tab_mut().panels.kept_tool = None;
         if self.clipboard_state.paste_ghost.take().is_some() {
@@ -12085,6 +12113,15 @@ impl PagifyApp {
                 self.say_info(label.unwrap_or_else(|| "done.".into()));
                 if let Some(doc) = &mut self.tab_mut().doc {
                     doc.rendered_is_stale();
+                }
+                // A page taken out and put back, or a turn or crop undone: the strip of
+                // pages is not what it was. Found by a test: undoing Delete Pages gave the
+                // page back to the document and not to the screen.
+                let changed = self.tab().doc.as_ref().is_some_and(|d| {
+                    d.session.page_sizes().is_ok_and(|now| now.len() != d.page_count || now.iter().enumerate().any(|(p, size)| d.strip.size_of(p) != Some((size.width_pt, size.height_pt))))
+                });
+                if changed {
+                    self.refresh_after_page_change();
                 }
                 // What a page draws can have changed shape entirely — an
                 // object put back, one taken away again, a run re-merged
@@ -16264,7 +16301,7 @@ impl PagifyApp {
                 }
                 // No new picture is coming, so the old one goes: after a lock or a redaction it shows
                 // what is no longer there.
-                if let Some(doc) = self.tabs.iter_mut().filter_map(|t| t.doc.as_mut()).find(|d| d.id == done.doc) {
+                if let Some(doc) = self.tabs.iter_mut().flat_map(DocTab::docs_mut).find(|d| d.id == done.doc) {
                     doc.caches.held.retain(|(page, _), _| *page != done.page);
                     doc.caches.held_thumbs.remove(&done.page);
                 }
@@ -16301,14 +16338,18 @@ impl PagifyApp {
     /// `false` when it was dropped: no image, or for a document since closed or
     /// a page as it no longer is.
     fn file_picture(&mut self, ctx: &egui::Context, done: RenderDone) -> bool {
-        let Ok(image) = done.image else { return false };
+        let Ok(mut image) = done.image else { return false };
         let current = self
             .tabs
             .iter_mut()
-            .filter_map(|t| t.doc.as_mut())
+            .flat_map(DocTab::docs_mut)
             .find(|d| d.id == done.doc && d.render_epoch == done.epoch);
         let Some(doc) = current else { return false };
         let rotation = done.rotation as u8;
+        // ponytail: on this thread, a few milliseconds a picture; the workers' if it is ever felt.
+        if doc.night {
+            view_tools::darken(&mut image);
+        }
         // The page without the open paragraph, for the editor: kept apart from the
         // page's own pictures, which it must never be mistaken for.
         if let Some(objects) = &done.hide {
@@ -16484,7 +16525,7 @@ impl PagifyApp {
         let took = started.elapsed();
         let handle = ctx.load_texture(
             format!("page{page}"),
-            page_to_image(&raster),
+            doc.picture(&raster),
             egui::TextureOptions::LINEAR,
         );
         doc.caches.textures.insert(key, handle.clone());
@@ -16600,7 +16641,7 @@ impl PagifyApp {
         let raster = doc.session.render_page(page, scale).ok()?;
         let handle = ctx.load_texture(
             format!("thumb{page}"),
-            page_to_image(&raster),
+            doc.picture(&raster),
             // Mipmapped, so the stretch during a drag, and a bitmap a little
             // larger than it is shown, are averaged rather than aliased.
             egui::TextureOptions {
@@ -16656,6 +16697,17 @@ impl PagifyApp {
             && tile_crop.bottom >= visible_crop.bottom - 0.01
     }
 
+}
+
+impl Doc {
+    /// A page's pixels as this document shows them.
+    fn picture(&self, raster: &PageRaster) -> egui::ColorImage {
+        let mut image = page_to_image(raster);
+        if self.night {
+            view_tools::darken(&mut image);
+        }
+        image
+    }
 }
 
 /// A page's pixels as an egui image.
@@ -17041,8 +17093,11 @@ impl eframe::App for PagifyApp {
         let quick = self.draw_title_bar(&ctx, ui);
         self.draw_more_commands(&ctx);
         self.draw_blank_paper(&ctx);
-        let ribbon_command = self.draw_ribbon(ui).or(quick);
-        let picked = self.draw_command_bar(ui, command_id, &mut submitted);
+        let (mut ribbon_command, mut picked) = (quick, None);
+        if !self.ui_state.read_mode {
+            ribbon_command = self.draw_ribbon(ui).or(ribbon_command);
+            picked = self.draw_command_bar(ui, command_id, &mut submitted);
+        }
         self.draw_main_area(&ctx, ui, command_id, ribbon_command.or(picked), &mut submitted);
         self.resize_band(&ctx);
     }
@@ -19320,6 +19375,10 @@ mod commenting_tests;
 mod comments_panel_tests;
 #[cfg(test)]
 mod forms_tests;
+#[cfg(test)]
+mod view_tools_tests;
+#[cfg(test)]
+mod from_files_tests;
 #[cfg(test)]
 mod text_style_tests;
 

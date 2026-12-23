@@ -8,6 +8,7 @@ use pagify_shell::verbs::SmallTool;
 use pagify_shell::Session;
 use pdf_core::command::Command;
 use pdf_core::document::{Annotation, Color, Rect};
+use pdf_core::pdf::sheets::{Item, Sheet};
 
 use crate::os_clipboard::Outside;
 use crate::{theme, PagifyApp};
@@ -106,6 +107,64 @@ fn wrap(text: &str, width: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
     lines
 }
 
+/// What new pages are set in: the first that has all the letters of a line.
+#[derive(Debug, Clone)]
+pub(crate) struct Faces(Vec<String>);
+
+impl Faces {
+    /// The face for `words`, and `words` with what nothing here can draw as `?`.
+    pub(crate) fn set(&self, words: &str) -> (String, String) {
+        let words: String = words.chars().filter(|c| !c.is_control()).collect();
+        let covers = |face: &String| pdf_core::text::covers(face, &words);
+        if let Some(face) = self.0.iter().find(|f| covers(f)) {
+            return (face.clone(), words);
+        }
+        let face = self.0[0].clone();
+        let drawn = words.chars().map(|c| if pdf_core::text::covers(&face, c.encode_utf8(&mut [0; 4])) { c } else { '?' }).collect();
+        (face, drawn)
+    }
+
+    pub(crate) fn width(&self, words: &str, size: f32) -> f32 {
+        let (face, words) = self.set(words);
+        pdf_core::text::shape(&face, &words).map_or(words.chars().count() as f32 * 0.6, |shaped| shaped.width()) * size
+    }
+
+    /// `words` standing on `y`, from `x`.
+    pub(crate) fn line(&self, x: f32, y: f32, size: f32, words: &str, color: [u8; 3]) -> Item {
+        let (face, words) = self.set(words);
+        Item::Words { x, y, size, face, words, color }
+    }
+
+    pub(crate) fn wrap(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        // The same words come back again and again.
+        let known = std::cell::RefCell::new(std::collections::HashMap::new());
+        wrap(text, width, |word| *known.borrow_mut().entry(word.to_owned()).or_insert_with(|| self.width(word, size)))
+    }
+}
+
+/// `text` in 12 point on pages of the usual paper, as a new file.
+pub(crate) fn words_pdf(text: &str, faces: &Faces) -> Result<Vec<u8>, String> {
+    const SIZE: f32 = 12.0;
+    const LEADING: f32 = 16.0;
+    const MARGIN: f32 = 56.0;
+    let (width, height) = crate::blank_paper::BlankPaper::default().size_pt();
+    let lines = faces.wrap(text, SIZE, width - 2.0 * MARGIN);
+    let per_page = ((height - 2.0 * MARGIN) / LEADING) as usize;
+    let sheet = |lines: &[String]| {
+        let words = lines.iter().enumerate().filter(|(_, line)| !line.trim().is_empty());
+        let items = words.map(|(i, line)| {
+            let x = if from_the_right(line) { width - MARGIN - faces.width(line, SIZE) } else { MARGIN };
+            faces.line(x, MARGIN + SIZE + i as f32 * LEADING, SIZE, line, [0; 3])
+        });
+        Sheet { width, height, items: items.collect() }
+    };
+    let mut sheets: Vec<Sheet> = lines.chunks(per_page).map(sheet).collect();
+    if sheets.is_empty() {
+        sheets.push(sheet(&[]));
+    }
+    pdf_core::pdf::sheets::write(&[], &sheets).map_err(|e| e.to_string())
+}
+
 /// Whether a line reads from the right: its first letter does.
 fn from_the_right(line: &str) -> bool {
     line.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FEFC}'))
@@ -121,10 +180,15 @@ impl PagifyApp {
                 "keep tool: off — those are put down after each one."
             });
         }
+        if self.view_tool(tool) {
+            return;
+        }
         match tool {
             SmallTool::Interleave => return self.ui_state.interleave = Some(Interleave::default()),
             SmallTool::FromClipboard => return self.from_clipboard(),
             SmallTool::Combine => return self.open_combine(),
+            SmallTool::FromFiles => return self.from_files(),
+            SmallTool::Compare => return self.open_compare(),
             SmallTool::PageMarks(on) => return self.open_page_marks(on),
             SmallTool::Form(tool) => return self.form_tool(tool),
             _ => {}
@@ -459,56 +523,41 @@ impl PagifyApp {
     /// `what` as a new PDF at `dest`, open in a tab: a picture on a page its own
     /// size, words on as many pages as they need.
     pub(crate) fn clipboard_to(&mut self, what: Outside, dest: &Path) -> Result<(), String> {
+        self.outside_to(what, dest)?;
+        self.open(&dest.to_string_lossy());
+        Ok(())
+    }
+
+    fn outside_to(&mut self, what: Outside, dest: &Path) -> Result<(), String> {
         self.not_open(dest)?;
-        let paper = match &what {
-            Outside::Picture(p) => {
-                // 96 dots to the inch, within what a page can be.
-                let (w, h) = (p.width as f32 * 0.75, p.height as f32 * 0.75);
-                let sides = pagify_shell::verbs::PAGE_SIDE_PT;
-                let k = (sides.end() / w.max(h)).min(1.0);
-                ((w * k).max(*sides.start()), (h * k).max(*sides.start()))
+        let p = match what {
+            Outside::Text(text) => {
+                let pdf = words_pdf(&text, &self.faces())?;
+                return std::fs::write(dest, pdf).map_err(|e| format!("{} could not be written: {e}", dest.display()));
             }
-            Outside::Text(_) => crate::blank_paper::BlankPaper::default().size_pt(),
+            Outside::Picture(p) => p,
         };
-        let commands = match what {
-            Outside::Picture(p) => {
-                let rect = Rect { left: 0.0, top: 0.0, right: paper.0, bottom: paper.1 };
-                let mut swapped = Vec::new();
-                let middle = crate::AppPoint::new(paper.0 as f64 / 2.0, paper.1 as f64 / 2.0);
-                let content = crate::ObjectClipboard::Image { rgba: p.rgba, width: p.width, height: p.height, rect };
-                self.paste_commands(0, middle, content, &mut swapped)?
-            }
-            Outside::Text(text) => self.words_on_pages(&text, paper)?,
-        };
+        // 96 dots to the inch, within what a page can be.
+        let (w, h) = (p.width as f32 * 0.75, p.height as f32 * 0.75);
+        let sides = pagify_shell::verbs::PAGE_SIDE_PT;
+        let k = (sides.end() / w.max(h)).min(1.0);
+        let paper = ((w * k).max(*sides.start()), (h * k).max(*sides.start()));
+        let rect = Rect { left: 0.0, top: 0.0, right: paper.0, bottom: paper.1 };
+        let mut swapped = Vec::new();
+        let middle = crate::AppPoint::new(paper.0 as f64 / 2.0, paper.1 as f64 / 2.0);
+        let content = crate::ObjectClipboard::Image { rgba: p.rgba, width: p.width, height: p.height, rect };
+        let commands = self.paste_commands(0, middle, content, &mut swapped)?;
         Session::write_blank(dest, paper).map_err(|e| e.to_string())?;
         // Written before it is opened, so the tab starts with nothing unsaved.
         let session = Session::open(dest).map_err(|e| e.to_string())?;
         session.execute(Command::Batch { commands }).map_err(|e| e.to_string())?;
         session.save_to(dest, false).map_err(|e| e.to_string())?;
-        drop(session);
-        self.open(&dest.to_string_lossy());
         Ok(())
     }
 
-    /// `text` in 12 point on pages of `paper`, the first of which is there already.
-    fn words_on_pages(&mut self, text: &str, paper: (f32, f32)) -> Result<Vec<Command>, String> {
-        const SIZE: f32 = 12.0;
-        const LEADING: f32 = 16.0;
-        const MARGIN: f32 = 56.0;
-        let face = self.default_box_face();
-        let wide = |s: &str| pdf_core::text::shape(&face, s).map_or(s.chars().count() as f32 * SIZE * 0.6, |shaped| shaped.width() * SIZE);
-        let lines = wrap(text, paper.0 - 2.0 * MARGIN, wide);
-        let per_page = ((paper.1 - 2.0 * MARGIN) / LEADING) as usize;
-        let color = Color { r: 0, g: 0, b: 0, a: 255 };
-        let mut commands: Vec<Command> = (1..lines.len().div_ceil(per_page))
-            .map(|at| Command::InsertBlankPage { at, width_pt: paper.0, height_pt: paper.1, fill: None, ruling: 0 })
-            .collect();
-        for (i, line) in lines.iter().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
-            let x = if from_the_right(line) { paper.0 - MARGIN - wide(line) } else { MARGIN };
-            let y = MARGIN + SIZE + (i % per_page) as f32 * LEADING;
-            commands.push(self.styled_line_command(i / per_page, (x, y), line, SIZE, color, Some(&face), 1.0)?.0);
-        }
-        Ok(commands)
+    pub(crate) fn faces(&mut self) -> Faces {
+        let usual = self.default_box_face();
+        Faces(std::iter::once(usual).chain(self.writing_faces()).collect())
     }
 }
 

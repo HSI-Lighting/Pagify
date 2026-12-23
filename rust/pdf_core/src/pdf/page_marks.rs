@@ -301,21 +301,21 @@ pub(super) fn short(value: f64) -> String {
     if value.is_empty() || value == "-0" { "0".into() } else { value.into() }
 }
 
-fn cm(m: Matrix) -> String {
+pub(super) fn cm(m: Matrix) -> String {
     m.map(short).join(" ") + " cm\n"
 }
 
 /// A page as it is seen: how wide and high, and the way from there to the page's
 /// own space, which a turned page has on its side.
-struct Seen {
-    width: f64,
-    height: f64,
+pub(super) struct Seen {
+    pub(super) width: f64,
+    pub(super) height: f64,
     back: Matrix,
-    bounds: [f64; 4],
+    pub(super) bounds: [f64; 4],
 }
 
 impl Seen {
-    fn of(file: &File<'_>, page: &Dict) -> Option<Seen> {
+    pub(super) fn of(file: &File<'_>, page: &Dict) -> Option<Seen> {
         let sheet = four(file, Some(&inherited(file, page, b"MediaBox")?))?;
         let b = inherited(file, page, b"CropBox")
             .and_then(|b| four(file, Some(&b)))
@@ -332,6 +332,13 @@ impl Seen {
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
         let (width, height) = if back[0] == 0.0 { (h, w) } else { (w, h) };
         Some(Seen { width, height, back, bounds: b })
+    }
+
+    /// The way back from the page's own space, turned as it is seen.
+    pub(super) fn upright(&self) -> Object {
+        let [a, b, c, e, x, y] = self.back;
+        let det = a * e - b * c;
+        list(&[e / det, -b / det, -c / det, a / det, (c * y - e * x) / det, (b * x - a * y) / det])
     }
 }
 
@@ -473,7 +480,7 @@ pub(super) fn shaped(face: &str, words: &str) -> Result<(String, ShapedText)> {
     Ok((words.to_owned(), crate::text::shape(face, words)?))
 }
 
-fn colour(rgb: [u8; 3]) -> String {
+pub(super) fn colour(rgb: [u8; 3]) -> String {
     let [r, g, b] = rgb.map(|c| short(f64::from(c) / 255.0));
     format!("{r} {g} {b} rg\n")
 }
@@ -569,11 +576,7 @@ fn page_art(bytes: &[u8], making: &mut Making) -> Result<Placed> {
     making.added.extend(copies);
     let mut d = form(seen.bounds, vec![]);
     d.set(b"Resources", resources);
-    // The way back from the page's own space, turned as it is seen.
-    let [a, b, c, e, x, y] = seen.back;
-    let det = a * e - b * c;
-    let inverse = [e / det, -b / det, -c / det, a / det, (c * y - e * x) / det, (b * x - a * y) / det];
-    d.set(b"Matrix", list(&inverse));
+    d.set(b"Matrix", seen.upright());
     Ok((making.add(write_stream(&d, &encode(&drawn)?)), seen.width, seen.height))
 }
 
@@ -588,7 +591,7 @@ fn kept_art(file: &File<'_>, pages: &[PageAt], kind: MarkKind) -> Option<(Placed
 }
 
 /// A page's content streams, as it names them.
-fn streams(file: &File<'_>, page: &Dict) -> Result<Vec<Object>> {
+pub(super) fn streams(file: &File<'_>, page: &Dict) -> Result<Vec<Object>> {
     Ok(match page.get(b"Contents") {
         None => Vec::new(),
         Some(contents) => match file.resolve(contents)? {
@@ -599,7 +602,7 @@ fn streams(file: &File<'_>, page: &Dict) -> Result<Vec<Object>> {
     })
 }
 
-fn drawing(file: &File<'_>, stream: &Object) -> Result<Option<Vec<u8>>> {
+pub(super) fn drawing(file: &File<'_>, stream: &Object) -> Result<Option<Vec<u8>>> {
     Ok(match file.resolve(stream)? {
         Object::Stream(d, raw) => content::decode(&d, &file.bytes()[raw]),
         _ => Some(Vec::new()),

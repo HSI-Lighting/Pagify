@@ -334,7 +334,7 @@ impl crate::PagifyApp {
                     pagify_shell::preview::save_exact_pages(self.prefs_state.exact_pages);
                 }
                 // Every picture drawn again, by the renderer now chosen.
-                for doc in self.tabs.iter_mut().filter_map(|t| t.doc.as_mut()) {
+                for doc in self.tabs.iter_mut().flat_map(crate::DocTab::docs_mut) {
                     doc.rendered_is_stale();
                 }
                 self.say_info(if self.prefs_state.exact_pages {

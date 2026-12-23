@@ -353,7 +353,8 @@ impl PagifyApp {
         let Some((which, rect, by)) = self.dragged_by_body(page) else { return };
         let Ok(size) = self.page_size_of(page) else { return };
         let reach = if snap { Self::GUIDE_SNAP_PX / scale.max(0.01) } else { 0.0 };
-        let (nudge, _) = pagify_shell::guides::align(Self::shifted(rect, by), &[], size, reach);
+        let lines: Vec<_> = self.guide_edges(page, size).collect();
+        let (nudge, _) = pagify_shell::guides::align(Self::shifted(rect, by), &lines, size, reach);
         let nudge = if ortho { Self::along_the_held_axis(by, nudge) } else { nudge };
         let sel = &mut self.tab_mut().selection;
         let slot = match which {
@@ -371,7 +372,8 @@ impl PagifyApp {
     pub(crate) fn page_lines_while_dragging(&self, page: usize) -> Option<Guides> {
         let (_, rect, by) = self.dragged_by_body(page)?;
         let size = self.page_size_of(page).ok()?;
-        Some(pagify_shell::guides::align(Self::shifted(rect, by), &[], size, 0.0).1)
+        let lines: Vec<_> = self.guide_edges(page, size).collect();
+        Some(pagify_shell::guides::align(Self::shifted(rect, by), &lines, size, 0.0).1)
     }
 }
 

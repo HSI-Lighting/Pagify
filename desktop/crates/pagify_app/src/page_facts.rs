@@ -325,7 +325,7 @@ impl crate::PagifyApp {
             let current = self
                 .tabs
                 .iter_mut()
-                .filter_map(|t| t.doc.as_mut())
+                .flat_map(crate::DocTab::docs_mut)
                 .find(|d| d.id == done.doc && d.render_epoch == done.facts.epoch && d.session.undo_generation() == done.facts.generation);
             if let Some(doc) = current {
                 doc.caches.facts.insert(done.page, Arc::new(done.facts));
