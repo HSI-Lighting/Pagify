@@ -48,6 +48,12 @@ impl Session {
         Self::of_bytes(self.current_bytes()?, self.path())
     }
 
+    /// [`Self::copy`] with the answers of its form written on the pages, where what
+    /// reads a page's words finds them.
+    pub fn copy_with_answers(&self) -> Result<Self> {
+        Self::of_bytes(pdf_core::pdf::flatten::flatten_fields(&self.current_bytes()?)?, self.path())
+    }
+
     /// A file held in memory, under the name `path`.
     pub fn of_bytes(bytes: Vec<u8>, path: PathBuf) -> Result<Self> {
         let handle = registry::insert_with(move || {

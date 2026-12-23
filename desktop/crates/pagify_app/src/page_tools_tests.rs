@@ -192,6 +192,25 @@ fn the_words_reach_word_excel_and_powerpoint() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A form's answers are not in the page itself, and went missing.
+#[test]
+fn the_answers_of_a_form_reach_the_files_too() {
+    let dir = folder("answers");
+    let mut app = PagifyApp::new(Some(&fixture("form-full.pdf")));
+    let answers = vec![("Name".to_string(), vec!["Adalovelace".to_string()])];
+    app.tab().doc.as_ref().unwrap().session.execute(pdf_core::command::Command::FillForm { values: answers, faces: vec![] }).expect("filled in");
+    for (office, part) in [(For::Word, "word/document.xml"), (For::Excel, "xl/worksheets/sheet1.xml")] {
+        // On a slide they are part of its picture.
+        let file = dir.join(format!("{office:?}.{}", office.extension()));
+        export(&mut app, &PageAsk { office, ..ask(PageTool::ToOffice, "1") }, &file);
+        assert!(inside(&file, part).contains("Adalovelace"), "{office:?}");
+    }
+    let text = dir.join("out.txt");
+    export(&mut app, &ask(PageTool::ToText, "1"), &text);
+    assert!(std::fs::read_to_string(&text).unwrap().contains("Adalovelace"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn every_page_tool_opens_its_window_and_draws() {
     for (command, tool) in [

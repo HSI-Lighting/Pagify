@@ -86,7 +86,10 @@ impl PagifyApp {
         let session = self.tab().doc.as_ref().map(|d| d.session.clone()).ok_or("nothing open.")?;
         // The person should not think a password went along with the pages.
         let bare = if session.permissions().is_some() { " What was written has no password on it." } else { "" };
-        let copy = copy_as_drawn(self.tab())?;
+        let mut copy = copy_as_drawn(self.tab())?;
+        if matches!(what, Export::Office { .. } | Export::Html(_) | Export::Text(_)) {
+            copy = copy.copy_with_answers().map_err(|e| e.to_string())?;
+        }
         let (tx, done) = mpsc::channel();
         let progress = Arc::new(Progress::default());
         let total = what.steps();

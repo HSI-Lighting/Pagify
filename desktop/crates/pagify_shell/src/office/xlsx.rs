@@ -202,6 +202,11 @@ impl Sheet {
                     let mut col = 0;
                     for text in &texts {
                         let number = number(text);
+                        // A text goes on over the next cell. A number does not: Excel shows ## for it.
+                        let wide = text.chars().count() as f32 * size * 0.6 + 8.0;
+                        if number.is_some() && wide > self.widths.get(&col).copied().unwrap_or(48.0) {
+                            self.widths.insert(col, wide);
+                        }
                         let style = styles.of(look.as_ref(), p.shade, 0, Align::Left, false, number.as_ref().map_or("", |n| &n.1));
                         self.put(col, text, style, number.as_ref().map(|n| n.0.as_str()));
                         // The next part goes past the columns this one lies over.
@@ -419,6 +424,24 @@ mod tests {
         for text in ["007", "0501234567", "12-05", "1,23", "1.2.3", "", "12 pcs", "1234567890123456", "."] {
             assert_eq!(is(text), None, "{text}");
         }
+    }
+
+    /// Three amounts of a form came out as `##`, in columns a table above had made narrow.
+    #[test]
+    fn a_number_on_its_own_gets_a_column_it_fits_in() {
+        use super::super::layout::{Look, Para, Seg, Word};
+        let said = |text: &str| {
+            let look = Look { squeeze: 1.0, font: "Arial".into(), size: 10.0, bold: false, italic: false, underline: false, spread: 0.0, color: [0; 3] };
+            let rect = pdf_core::document::Rect { left: 0.0, top: 0.0, right: 50.0, bottom: 10.0 };
+            let word = Word { text: text.into(), rect, base: 8.0, look, seq: 0, blank_before: true, object: None };
+            let lines = vec![vec![Seg::of(vec![word])]];
+            Block { gap: 0.0, kind: Kind::Para(Para { lines, align: Align::Left, rtl: false, indent: 0.0, first: 0.0, pitch: 12.0, shade: None }) }
+        };
+        let mut sheet = Sheet { widths: BTreeMap::from([(0, 25.0)]), ..Default::default() };
+        sheet.blocks(&[said("a text of some length")], &mut Styles::default());
+        assert_eq!(sheet.widths[&0], 25.0);
+        sheet.blocks(&[said("1,200.00")], &mut Styles::default());
+        assert!(sheet.widths[&0] > 50.0);
     }
 
     #[test]

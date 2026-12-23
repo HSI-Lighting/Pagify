@@ -34,8 +34,8 @@ pub struct Word {
     pub base: f32,
     pub look: Look,
     /// Its place in the file's own order, and whether a blank came before it there.
-    seq: usize,
-    blank_before: bool,
+    pub(super) seq: usize,
+    pub(super) blank_before: bool,
     /// The page's object it is part of; none for one inside a group, or read off a scan.
     pub object: Option<usize>,
 }
@@ -229,7 +229,7 @@ pub fn is_rtl(text: &str) -> bool {
 }
 
 impl Seg {
-    fn of(words: Vec<Word>) -> Seg {
+    pub(super) fn of(words: Vec<Word>) -> Seg {
         let rect = words.iter().map(|w| w.rect).reduce(union).expect("a word");
         let big = words.iter().max_by(|a, b| (a.look.size, a.text.len()).partial_cmp(&(b.look.size, b.text.len())).unwrap()).unwrap();
         let (base, size) = (big.base, big.look.size);
@@ -540,9 +540,10 @@ fn words_on(session: &Session, page: usize) -> pdf_core::Result<Read> {
         let (look, base) = match run {
             Some(i) => (looks[i].clone(), runs[i].origin.y),
             // Inside a group: its letters are there, and nothing says what they are set in.
+            // A letter's box is as high as its line, 1.15 of the size in most fonts.
             None => {
-                let size = ((rect.bottom - rect.top) * 1.35 * 2.0).round().clamp(8.0, 288.0) / 2.0;
-                (Look { squeeze: 1.0, font: "Arial".into(), size, bold: false, italic: false, underline: false, spread: 0.0, color: [0; 3] }, rect.bottom)
+                let size = ((rect.bottom - rect.top) / 1.15 * 2.0).round().clamp(8.0, 288.0) / 2.0;
+                (Look { squeeze: 1.0, font: "Arial".into(), size, bold: false, italic: false, underline: false, spread: 0.0, color: [0; 3] }, rect.bottom - 0.21 * size)
             }
         };
         now = Some((

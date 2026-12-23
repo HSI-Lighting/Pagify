@@ -150,9 +150,10 @@ enum Skip {
 }
 
 /// How `annot` should be flattened, or why not.
-fn plan(file: &File<'_>, annot: &Dict) -> std::result::Result<Plan, Skip> {
+fn plan(file: &File<'_>, annot: &Dict, what: What) -> std::result::Result<Plan, Skip> {
     let Some(Object::Name(kind)) = annot.get(b"Subtype") else { return Err(Skip::Other) };
-    if !MARKS.contains(&kind.as_slice()) {
+    let wanted = if what == What::Fields { kind == b"Widget" } else { MARKS.contains(&kind.as_slice()) };
+    if !wanted {
         return Err(Skip::Other);
     }
     let flags = annot.get(b"F").and_then(Object::as_i64).unwrap_or(0);
@@ -188,7 +189,12 @@ fn appearance(file: &File<'_>, annot: &Dict) -> Option<Plan> {
     let (left, bottom, right, top) = corners(&numbers(annot.get(b"Rect"), 4)?);
 
     let appearance = dict_of(file, annot.get(b"AP"))?;
-    let normal = appearance.get(b"N")?.clone();
+    let mut normal = appearance.get(b"N")?.clone();
+    // A tick box has a look for each of its states, and says which one it is in.
+    if let Object::Dict(looks) = file.resolve(&normal).ok()? {
+        let Some(Object::Name(state)) = annot.get(b"AS") else { return None };
+        normal = looks.get(state)?.clone();
+    }
     let Object::Stream(form, range) = file.resolve(&normal).ok()? else { return None };
     let (bx0, by0, bx1, by1) = corners(&numbers(form.get(b"BBox"), 4)?);
     let form_matrix: Matrix = match form.get(b"Matrix") {
@@ -316,7 +322,13 @@ pub fn flatten_for_save(bytes: &[u8]) -> Result<Flattened> {
     flatten(bytes, What::PicturesAndMarks)
 }
 
-/// What [`flatten`] bakes. Three-way rather than a `pictures_only` flag because
+/// Bake the fields of a form, as they are filled in, and nothing else: for a copy
+/// that is read for its words, where an answer is a word like any other.
+pub fn flatten_fields(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(flatten(bytes, What::Fields)?.bytes)
+}
+
+/// What [`flatten`] bakes. Several-way rather than a `pictures_only` flag because
 /// Save now bakes two different sets, and the marks it bakes have to be told
 /// apart from the pictures it bakes.
 #[derive(Clone, Copy, PartialEq)]
@@ -327,6 +339,8 @@ enum What {
     Pictures,
     /// Pictures, and Pagify's own ink and filled shapes, tagged — Save now.
     PicturesAndMarks,
+    /// The fields of a form, and no mark.
+    Fields,
 }
 
 fn flatten(bytes: &[u8], what: What) -> Result<Flattened> {
@@ -367,7 +381,7 @@ fn flatten(bytes: &[u8], what: What) -> Result<Flattened> {
 
         for item in items {
             let annot = dict_of(&file, Some(&item));
-            let planned = annot.as_ref().map_or(Err(Skip::Other), |annot| plan(&file, annot));
+            let planned = annot.as_ref().map_or(Err(Skip::Other), |annot| plan(&file, annot, what));
             let (plan, tagged) = match planned {
                 Ok(plan) => {
                     // In picture mode a stamp drawn as a form stays an
@@ -375,7 +389,7 @@ fn flatten(bytes: &[u8], what: What) -> Result<Flattened> {
                     // Save's own mode also takes Pagify's ink and filled shapes.
                     let tagged = what == What::PicturesAndMarks
                         && annot.as_ref().is_some_and(|annot| pagify_mark(annot, &plan));
-                    if !plan.picture && !tagged && what != What::Everything {
+                    if !plan.picture && !tagged && !matches!(what, What::Everything | What::Fields) {
                         left += 1;
                         kept.push(item);
                         continue;
