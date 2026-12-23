@@ -1096,6 +1096,12 @@ pub trait Document: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Every path a page draws, those inside its groups too, in no particular
+    /// order: what tells a table's rules from a drawing.
+    fn page_shapes(&self, _page_index: usize) -> Result<Vec<PageShape>> {
+        Ok(Vec::new())
+    }
+
     /// Some of a page's pictures and shapes, lifted out of its content stream
     /// into a one-page clip that draws exactly them — the page's own operators
     /// and original images, not a picture of them. Words are refused.
@@ -3075,6 +3081,18 @@ pub struct PageImage {
     /// The stream filters, outermost first — `DCTDecode` for a JPEG,
     /// `FlateDecode` for a PNG-ish one. Empty when the pixels are stored raw.
     pub filters: Vec<String>,
+}
+
+/// One path a page draws: see [`Document::page_shapes`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageShape {
+    /// Its corners, one list for each unbroken line; a closed one ends where it began.
+    /// Of a curve, only the ends.
+    pub contours: Vec<Vec<Point>>,
+    pub curved: bool,
+    /// What it is filled and outlined with. Neither, and it does not show.
+    pub fill: Option<Color>,
+    pub stroke: Option<Color>,
 }
 
 /// What kind of thing is drawn on a page.

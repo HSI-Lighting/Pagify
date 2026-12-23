@@ -627,6 +627,8 @@ pub enum PageTool {
     ToImage,
     ToHtml,
     ToText,
+    /// Word, Excel or PowerPoint.
+    ToOffice,
     Delete,
     Move,
     Swap,
@@ -924,7 +926,6 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
-    ("tooffice", "the conversion phase", "the To MS Office tool"),
     ("toolsettings", "the forms phase", "the Tool Settings tool"),
     ("tooltip", "the forms phase", "the Add Tooltip tool"),
 ];
@@ -1119,7 +1120,7 @@ pub fn claimed_tokens() -> Vec<&'static str> {
         // would take away erase, block insert, the scale tool, match-properties
         // and distance from anyone who also uses SIMLUX. The guard test in
         // tests/command_box.rs is what caught every one of them.
-        "extract", "replacepage", "split", "exportimages", "toimage", "tohtml", "toother", "import", "deletepage", "delpage", "insertpage", "movepage",
+        "extract", "replacepage", "split", "exportimages", "toimage", "tohtml", "toother", "tooffice", "import", "deletepage", "delpage", "insertpage", "movepage",
         "highlight", "hl", "note", "areahighlight", "textbox", "callout", "inserttext", "replacetext", "pencil", "attachcomment", "attachfile", "managecomments", "comments", "drawing", "stamp", "customstamp", "tickmark", "calibrate", "cal", "pagescale", "measure",
         "find", "findnext", "fn", "findprev", "fp", "replace", "spelling", "bookmark",
         "articlebox", "weblinks", "jointext", "reflow",
@@ -1422,6 +1423,7 @@ fn parse_document_edits(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "toimage" => Ok(Verb::PageToolWindow(PageTool::ToImage)),
         "tohtml" => Ok(Verb::PageToolWindow(PageTool::ToHtml)),
         "toother" => Ok(Verb::PageToolWindow(PageTool::ToText)),
+        "tooffice" => Ok(Verb::PageToolWindow(PageTool::ToOffice)),
         "resizepages" => {
             let pages = rest.first().copied().unwrap_or("all").to_string();
             match rest.get(1).and_then(|n| paper_size(n)) {

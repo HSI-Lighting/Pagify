@@ -3186,6 +3186,7 @@ name = "pagify_shell"
 version = "0.1.134"
 dependencies = [
  "cad_kernel",
+ "flate2",
  "hayro",
  "image",
  "pdf_core",

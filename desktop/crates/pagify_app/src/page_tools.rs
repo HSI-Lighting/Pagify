@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use pagify_shell::page_space::AppPoint;
+use pagify_shell::office::For;
 use pagify_shell::organize::parse_range;
 use pagify_shell::verbs::{PageTool, PAGE_SIDE_PT, PAPERS};
 
@@ -47,6 +48,9 @@ pub(crate) struct PageAsk {
     /// Insert: empty pages rather than another file's, and how many.
     pub blank: bool,
     pub how_many: usize,
+    /// To MS Office: which file, and whether scans are read.
+    pub office: For,
+    pub read_scans: bool,
 }
 
 impl PageAsk {
@@ -70,6 +74,8 @@ impl PageAsk {
             after: true,
             blank: true,
             how_many: 1,
+            office: For::Word,
+            read_scans: true,
         }
     }
 
@@ -83,6 +89,7 @@ impl PageAsk {
             PageTool::ToImage => "Pages to pictures",
             PageTool::ToHtml => "Pages to a web page",
             PageTool::ToText => "Pages to plain text",
+            PageTool::ToOffice => "Pages to Microsoft Office",
             PageTool::Delete => "Delete pages",
             PageTool::Move => "Move pages",
             PageTool::Swap => "Swap two pages",
@@ -389,6 +396,7 @@ impl PagifyApp {
             PageTool::ExportImages => return Ok(Some(Export::Images { pages, smallest: ask.smallest })),
             PageTool::ToHtml => return Ok(Some(Export::Html(pages))),
             PageTool::ToText => return Ok(Some(Export::Text(pages))),
+            PageTool::ToOffice => return Ok(Some(Export::Office { pages, to: ask.office, read: ask.read_scans })),
             PageTool::Split | PageTool::Swap | PageTool::Insert => unreachable!("answered above"),
         }
         Ok(None)
@@ -404,7 +412,18 @@ impl PagifyApp {
         if what.wants_folder() {
             return dialog.set_title("Folder to write the files to").pick_folder();
         }
-        let (kind, ext) = if matches!(what, Export::Html(_)) { ("Web page", "html") } else { ("Text", "txt") };
+        let (kind, ext) = match what {
+            Export::Html(_) => ("Web page", "html"),
+            Export::Office { to, .. } => (
+                match to {
+                    For::Word | For::WordAsPage => "Word document",
+                    For::Excel => "Excel workbook",
+                    For::Slides => "PowerPoint presentation",
+                },
+                to.extension(),
+            ),
+            _ => ("Text", "txt"),
+        };
         let stem = current.file_stem().map_or("document".into(), |s| s.to_string_lossy().into_owned());
         let mut path = dialog.set_title("Export to").add_filter(kind, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file()?;
         if path.extension().is_none() {
@@ -524,6 +543,31 @@ impl PagifyApp {
                 }
                 PageTool::ToText => {
                     ui.weak("The words only, in one .txt file.");
+                }
+                PageTool::ToOffice => {
+                    let word = matches!(ask.office, For::Word | For::WordAsPage);
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(word, "Word").clicked() && !word {
+                            ask.office = For::Word;
+                        }
+                        ui.selectable_value(&mut ask.office, For::Excel, "Excel");
+                        ui.selectable_value(&mut ask.office, For::Slides, "PowerPoint");
+                    });
+                    ui.add_space(6.0);
+                    if word {
+                        ui.radio_value(&mut ask.office, For::Word, "Easy to edit: text and tables that flow");
+                        ui.radio_value(&mut ask.office, For::WordAsPage, "Same look: every text where it is on the page");
+                    }
+                    if matches!(ask.office, For::Word | For::Excel) {
+                        ui.checkbox(&mut ask.read_scans, "Read the words on scanned pages");
+                    }
+                    ui.add_space(6.0);
+                    ui.weak(match ask.office {
+                        For::Excel => "One sheet for each page, without its pictures. The PDF does not change.",
+                        For::Slides => "One slide for each page. The PDF does not change.",
+                        For::Word => "A page that is mostly drawing keeps its look instead. The PDF does not change.",
+                        For::WordAsPage => "The PDF does not change.",
+                    });
                 }
             }
             if let Some(problem) = &ask.problem {

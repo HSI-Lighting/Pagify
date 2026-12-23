@@ -27,6 +27,7 @@ pub mod guides;
 pub mod line_styles;
 pub mod markup;
 pub mod measure;
+pub mod office;
 pub mod organize;
 pub mod page_space;
 pub mod paragraph_align;

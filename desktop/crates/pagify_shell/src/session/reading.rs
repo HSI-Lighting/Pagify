@@ -230,6 +230,25 @@ impl Session {
         Ok(if f.is_identity() { ends } else { ends.into_iter().map(|p| f.point(p)).collect() })
     }
 
+    /// Every path a page draws, as shown — see
+    /// [`pdf_core::document::Document::page_shapes`].
+    pub fn page_shapes(&self, page: usize) -> Result<Vec<pdf_core::document::PageShape>> {
+        let mut shapes = registry::with_session(self.handle, |s| s.document.page_shapes(page))?;
+        let f = self.frame(page);
+        if !f.is_identity() {
+            shapes.iter_mut().flat_map(|s| s.contours.iter_mut().flatten()).for_each(|p| *p = f.point(*p));
+        }
+        Ok(shapes)
+    }
+
+    /// A page's characters as they are shown, each with its box — four numbers for
+    /// each UTF-16 unit of the text.
+    pub fn raw_characters(&self, page: usize) -> Result<pdf_core::document::PageCharacters> {
+        let mut raw = registry::with_session(self.handle, |s| s.document.page(page)?.characters())?;
+        self.frame(page).characters(&mut raw);
+        Ok(raw)
+    }
+
     /// [`Self::page_scale`], [`Self::annotations`], [`Self::internal_links`]
     /// and the characters [`Self::characters`] builds on, from one load of
     /// the page — see [`pdf_core::document::Document::page_reads`]. Each part
