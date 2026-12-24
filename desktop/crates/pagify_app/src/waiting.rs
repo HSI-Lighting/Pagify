@@ -87,6 +87,8 @@ pub(crate) struct Waiting {
     /// Since when there have been jobs.
     since: Option<Instant>,
     aside: Option<Aside>,
+    /// Files that need a password, to be asked for one after the other.
+    locked: VecDeque<String>,
     /// The pages being drawn, as `(document, page)`, since when; and how long each took the
     /// last time it was long enough to notice.
     drawing: HashMap<(u64, usize), Instant>,
@@ -202,10 +204,43 @@ impl PagifyApp {
         if !self.must_wait() {
             return self.open_with(path, None);
         }
+        self.wait_to_open(path);
+    }
+
+    fn wait_to_open(&mut self, path: &str) {
         // Double-clicked again while it waits.
         if !self.waiting.jobs.iter().any(|j| matches!(j, Job::Open(p) if p == path)) {
             self.wait_with(Job::Open(path.to_owned()));
         }
+    }
+
+    /// Open several files, each in a tab of its own, the first of them leftmost and looked at.
+    /// One a frame, so that the window goes on drawing.
+    pub(crate) fn open_all(&mut self, paths: Vec<std::path::PathBuf>) {
+        // The newest tab is the leftmost, so the last goes first.
+        for path in paths.iter().rev() {
+            let path = path.to_string_lossy();
+            if paths.len() > 1 && self.waiting.on {
+                self.wait_to_open(&path);
+            } else {
+                self.open(&path);
+            }
+        }
+    }
+
+    /// Whether a file that turns out to need a password must wait to ask for it: other files
+    /// are still to open, whose tabs would cover the question, or one is asking already.
+    /// Asked for later, by [`Self::do_what_waits`].
+    pub(crate) fn asks_for_its_password_later(&mut self, path: &str) -> bool {
+        let later = self.asking_for_a_password() || self.waiting.jobs.iter().any(|j| matches!(j, Job::Open(_)));
+        if later {
+            self.waiting.locked.push_back(path.to_owned());
+        }
+        later
+    }
+
+    fn asking_for_a_password(&self) -> bool {
+        self.tabs.iter().any(|t| matches!(t.secure_state.awaiting_password, Some(crate::Awaiting::Open(_))))
     }
 
     /// Run a command line, after the files that are still to open.
@@ -285,6 +320,11 @@ impl PagifyApp {
             let doc = aside.doc;
             self.waiting.aside = None;
             self.end_aside(doc, after);
+        }
+        if self.waiting.jobs.is_empty() && !self.asking_for_a_password() {
+            if let Some(path) = self.waiting.locked.pop_front() {
+                self.open(&path);
+            }
         }
         if self.waiting.jobs.is_empty() {
             return;
@@ -486,7 +526,9 @@ mod tests {
         // A minute: every other test wants the engine too.
         let end = std::time::Instant::now() + Duration::from_secs(60);
         while std::time::Instant::now() < end {
-            if h.state().waiting.jobs.is_empty() && h.state().waiting.aside.is_none() {
+            // A file waiting to ask for its password goes into the queue on a frame of its own.
+            let to_ask = !h.state().waiting.locked.is_empty() && !h.state().asking_for_a_password();
+            if h.state().waiting.jobs.is_empty() && h.state().waiting.aside.is_none() && !to_ask {
                 assert!(h.state().waiting.turn.is_none(), "still holding everybody else back");
                 return;
             }
@@ -536,6 +578,44 @@ mod tests {
         assert!(h.state_mut().pages(PageDeed::Paste));
         until_nothing_waits(&mut h);
         assert_eq!(pages(&h, 0), before);
+    }
+
+    /// Asked for from use: several files picked in the Open window open together. A tab each,
+    /// in the order picked; those that need a password ask once the others are open, one at a
+    /// time, on the tab looked at.
+    #[test]
+    fn several_files_open_at_once_and_ask_for_their_passwords_in_turn() {
+        let dir = std::env::temp_dir().join(format!("pagify-several-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let files: Vec<_> = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].iter().map(|n| dir.join(n)).collect();
+        std::fs::copy(fixture("two-column.pdf"), &files[0]).expect("copy");
+        std::fs::copy(fixture("pages-ladder.pdf"), &files[2]).expect("copy");
+        for locked in [&files[1], &files[3]] {
+            std::fs::copy(fixture("encrypted.pdf"), locked).expect("copy");
+        }
+
+        let mut h = ladder();
+        h.state_mut().open_all(files.clone());
+        let names = |h: &Harness| -> Vec<String> {
+            let name = |t: &crate::DocTab| t.doc.as_ref().map(|d| d.session.path().file_name().unwrap().to_string_lossy().into_owned());
+            h.state().tabs.iter().filter_map(name).collect()
+        };
+        assert_eq!(names(&h).len(), 1, "opened without a frame between");
+        until_nothing_waits(&mut h);
+        h.run_steps(3);
+        assert_eq!(names(&h), ["a.pdf", "c.pdf", "pages-ladder.pdf"]);
+        for asked in ["d.pdf", "b.pdf"] {
+            let app = h.state_mut();
+            assert!(app.awaiting_open().is_some_and(|p| p.ends_with(asked)), "{asked} is not asked about");
+            let path = app.awaiting_open().expect("asked");
+            app.answer_open_password(&path, "pagify");
+            h.run_steps(5);
+            until_nothing_waits(&mut h);
+            h.run_steps(3);
+        }
+        assert_eq!(names(&h), ["b.pdf", "d.pdf", "a.pdf", "c.pdf", "pages-ladder.pdf"]);
+        assert!(!h.state().asking_for_a_password());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reported from use on AutoCAD prints: turning a page and saving stood the window still for

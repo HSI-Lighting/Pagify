@@ -4141,7 +4141,7 @@ impl PagifyApp {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()
         });
         if !dropped.is_empty() && !self.take_dropped(&dropped) {
-            self.open(&dropped[0].to_string_lossy());
+            self.open_all(dropped);
         }
 
         // And a document Finder handed over, which arrives by Apple Event
@@ -4149,9 +4149,7 @@ impl PagifyApp {
         // because a document that wants a password has to be able to ask for
         // one, and an Apple Event handler is no place to hold that
         // conversation.
-        if let Some(path) = mac_open::taken().first() {
-            self.open(&path.to_string_lossy());
-        }
+        self.open_all(mac_open::taken());
     }
 
     /// The title bar and its document tabs, including the deferred switch,
@@ -10863,14 +10861,18 @@ impl PagifyApp {
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
 
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Open a PDF")
+            .set_title("Open PDFs")
             .add_filter("PDF", &["pdf"]);
         if let Some(start) = start {
             dialog = dialog.set_directory(start);
         }
 
-        match dialog.pick_file() {
-            Some(path) => self.open(&path.to_string_lossy()),
+        match dialog.pick_files() {
+            Some(mut paths) => {
+                // Windows gives the one clicked last first.
+                paths.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+                self.open_all(paths);
+            }
             None => self.say_info("nothing chosen."),
         }
     }

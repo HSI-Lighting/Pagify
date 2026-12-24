@@ -104,7 +104,17 @@ impl crate::PagifyApp {
     /// interface is a place to type things.
     pub(crate) fn open_with(&mut self, path: &str, password: Option<&str>) {
         let typing = self.outlined_font_bytes();
-        let opened = Session::open_with_password(path, password).and_then(|session| {
+        let mut session = Session::open_with_password(path, password);
+        // Something else has the file for a moment: a scanner, or whatever wrote it. Two of
+        // four drawings opened together were refused so (a session log, 2026-12-24).
+        for _ in 0..5 {
+            if !matches!(&session, Err(PdfError::Io(e)) if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            session = Session::open_with_password(path, password);
+        }
+        let opened = session.and_then(|session| {
             let count = session.page_count()?;
             let sizes = session.page_sizes()?;
             // The same fonts the outline matcher uses — the bundled ones plus
@@ -118,6 +128,9 @@ impl crate::PagifyApp {
         match opened {
             Err(PdfError::PasswordRequired) | Err(PdfError::IncorrectPassword) => {
                 let again = password.is_some();
+                if !again && self.asks_for_its_password_later(path) {
+                    return;
+                }
                 self.tab_mut().secure_state.awaiting_password = Some(Awaiting::Open(path.to_string()));
                 self.say_info(if again {
                     "that password was not accepted — type it again, or Escape to give up."
@@ -281,7 +294,10 @@ impl crate::PagifyApp {
                              (`sessionlog` says where it is).",
                         );
                     }
-                    other => self.say_error(format!("{other}")),
+                    other => {
+                        let name = std::path::Path::new(path).file_name().map_or(path.into(), |n| n.to_string_lossy());
+                        self.say_error(format!("{name}: {other}"));
+                    }
                 }
             }
         }
