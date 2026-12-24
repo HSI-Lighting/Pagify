@@ -3,10 +3,10 @@
 use super::form_build::{arranged, next_name, Arrange, Copies};
 use super::ui_tests::{click, fixture, harness_60fps, press_enter};
 use super::*;
-use crate::field_settings::label_beside;
+use pagify_shell::form_find::label_beside;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
-use pdf_core::pdf::form::{Field, FieldKind, Press, Setup, Widget};
+use pdf_core::pdf::form::{Field, FieldKind, FormEdit, Press, Setup};
 use pdf_core::pdf::form_script::{Format, Sum, Total};
 
 type H = Harness<'static, PagifyApp>;
@@ -353,10 +353,9 @@ fn boxes_are_lined_up_and_spread() {
 
 #[test]
 fn a_tooltip_is_the_words_beside_the_field() {
-    let w = |rect| Widget { page: 0, rect, on: None, order: 0 };
     let run = |s: &str, l: f32, t: f32, r: f32| (s.to_owned(), [l, t, r, t + 10.0]);
     let runs = [run("First", 20.0, 100.0, 42.0), run("name:", 45.0, 100.0, 70.0), run("Far away", 20.0, 200.0, 60.0), run("I agree", 122.0, 150.0, 150.0), run("Remarks", 100.0, 238.0, 140.0)];
-    let of = |kind, rect, others: &[[f32; 4]]| label_beside(kind, &w(rect), &runs, others);
+    let of = |kind, rect, others: &[[f32; 4]]| label_beside(kind, rect, &runs, others);
     assert_eq!(of(FieldKind::Text, [80.0, 98.0, 200.0, 112.0], &[]).as_deref(), Some("First name"));
     // Behind another field it is that one's.
     assert_eq!(of(FieldKind::Text, [210.0, 98.0, 300.0, 112.0], &[[80.0, 98.0, 200.0, 112.0]]), None);
@@ -382,4 +381,83 @@ fn a_field_on_a_turned_page_goes_where_it_is_drawn() {
         run(&mut h, "undo");
         assert!(near(shown(&h), [100.0, 260.0, 260.0, 284.0]), "{by}: {:?}", shown(&h));
     }
+}
+
+#[test]
+fn a_printed_form_becomes_one_to_fill_in_and_goes_back() {
+    let mut h = open("paper-form.pdf");
+    run(&mut h, "formrecognise");
+    assert_eq!(fields(&h).len(), 21, "{}", said(&h));
+    // Named after the words beside each, and like ones told apart.
+    assert_eq!(field(&h, "Comments 3").widgets[0].page, 0);
+    let passport = setup(&h, "Passport no");
+    assert!(passport.comb && passport.longest == Some(8) && passport.hint == "Passport no" && passport.edge.is_none());
+    assert_eq!(setup(&h, "Date").format, Format::Date("dd/mm/yyyy".into()));
+    assert_eq!((field(&h, "Gender").widgets.len(), field(&h, "Signature").kind), (2, FieldKind::Signature));
+    // Being worked on, and nothing more is found the second time.
+    assert!(h.state().building_is("editfields"));
+    run(&mut h, "formrecognise");
+    assert!(said(&h).contains("no more places") && fields(&h).len() == 21);
+    // Filled in by a click on it.
+    run(&mut h, "editfields");
+    click_page(&mut h, 200.0, 84.0);
+    h.input_mut().events.push(egui::Event::Text("Sara".into()));
+    h.run_steps(2);
+    press_enter(&mut h, NONE);
+    h.run_steps(4);
+    assert_eq!(field(&h, "Full name").value, ["Sara"], "{}", said(&h));
+    // Two steps back: the answer, then all of the fields.
+    run(&mut h, "undo");
+    run(&mut h, "undo");
+    assert!(fields(&h).is_empty());
+}
+
+#[test]
+fn a_page_with_nothing_to_fill_in_says_so() {
+    let mut h = open("mixed-sizes.pdf");
+    run(&mut h, "formrecognise");
+    assert!(fields(&h).is_empty() && !said(&h).contains("made on"), "{}", said(&h));
+    run(&mut h, "calcorder");
+    assert!(said(&h).contains("no field of this document is worked out"), "{}", said(&h));
+}
+
+#[test]
+fn totals_are_put_in_order_in_their_window() {
+    let mut h = open("mixed-sizes.pdf");
+    let sum = |name: &str, of: &[&str]| Setup { total: Some(Total::Of(Sum::Sum, of.iter().map(|n| n.to_string()).collect())), ..Setup::new(FieldKind::Text, name) };
+    let price = Setup { start: vec!["5".into()], ..Setup::new(FieldKind::Text, "Price") };
+    let all = [price, sum("Grand", &["Net", "Price"]), sum("Net", &["Price"])];
+    let edits = all.into_iter().enumerate().map(|(n, setup)| FormEdit::Add { setup, places: vec![(0, [60.0, 100.0 + 30.0 * n as f32, 200.0, 120.0 + 30.0 * n as f32])] });
+    let edits = edits.collect();
+    h.state_mut().rebuild(edits);
+    h.run_steps(4);
+    assert_eq!(field(&h, "Grand").value, ["5"]);
+    run(&mut h, "calcorder");
+    assert!(h.query_by_label_contains("Needs Net").is_some());
+    h.get_by_label("Down").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Needs Net").is_none());
+    h.get_by_label("Up").click();
+    h.run_steps(3);
+    h.get_by_label("Sort for me").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(5);
+    assert_eq!(field(&h, "Grand").value, ["10"], "{}", said(&h));
+    // Opened again it is as it was left, and Escape changes nothing.
+    run(&mut h, "calcorder");
+    let order: Vec<String> = h.state().tab().panels.form.order.as_ref().unwrap().totals.iter().map(|(n, _)| n.clone()).collect();
+    assert_eq!(order, ["Net", "Grand"]);
+    key(&mut h, egui::Key::Escape, NONE);
+    assert!(h.state().tab().panels.form.order.is_none());
+    run(&mut h, "undo");
+    assert_eq!(field(&h, "Grand").value, ["5"]);
+}
+
+#[test]
+fn totals_that_go_round_in_a_circle_are_still_all_there() {
+    let of = |name: &str, from: &str| (name.to_string(), Total::Of(Sum::Sum, vec![from.to_string()]));
+    let sorted = |all| crate::form_whole::sorted(all).into_iter().map(|(n, _)| n).collect::<String>();
+    assert_eq!(sorted(vec![of("a", "b"), of("b", "a"), of("c", "c")]).len(), 3);
+    assert_eq!(sorted(vec![of("a", "b"), of("b", "c"), of("c", "x")]), "cba");
 }

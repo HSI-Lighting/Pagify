@@ -1271,6 +1271,8 @@ impl Command {
                 use crate::pdf::form::FormEdit as E;
                 match **edit {
                     E::Add { .. } => "Add a field",
+                    E::AddAll { .. } => "Add fields",
+                    E::Totals { .. } => "Change the calculation order",
                     E::Set { .. } => "Change a field",
                     E::Place { .. } => "Move a field",
                     E::Remove { .. } => "Take off a field",

@@ -416,8 +416,8 @@ impl<'f, 'a> Reader<'f, 'a> {
         (!names.is_empty()).then(|| names.join("."))
     }
 
-    /// The fields worked out from others, in the order the form gives.
-    fn totals(&self, found: &[Found]) -> Vec<(usize, super::form_script::Sum, Vec<String>)> {
+    /// The fields that are worked out, in the order the form gives.
+    fn in_order(&self, found: &[Found]) -> Vec<(usize, Total)> {
         let order = as_array(self.file, self.form.get(b"CO")).unwrap_or_default();
         let place = |f: &Found| {
             let is = |o: &Object| o.as_reference().is_some_and(|(n, _)| n == f.number || f.widgets.iter().any(|w| w.number == n));
@@ -429,15 +429,19 @@ impl<'f, 'a> Reader<'f, 'a> {
             .filter_map(|(n, f)| {
                 let d = as_dict(self.file, Some(&Object::Reference(f.number, 0)))?;
                 let widget = f.widgets.first().map(|w| &w.dict).unwrap_or(&d);
-                match Total::of(&self.on(&[&d, widget], b"C"))? {
-                    Total::Of(sum, names) => Some((place(f), n, sum, names)),
-                    Total::Program => None,
-                }
+                Some((place(f), n, Total::of(&self.on(&[&d, widget], b"C"))?))
             })
             .collect();
         totals.sort_by_key(|t| (t.0, t.1));
-        totals.into_iter().map(|(_, n, sum, names)| (n, sum, names)).collect()
+        totals.into_iter().map(|(_, n, total)| (n, total)).collect()
     }
+}
+
+/// The fields that are worked out, and from what, in the order that is done.
+pub fn totals(file: &File<'_>) -> Result<Vec<(String, Total)>> {
+    let Some(reader) = Reader::new(file) else { return Ok(Vec::new()) };
+    let found = reader.fields()?;
+    Ok(reader.in_order(&found).into_iter().map(|(n, total)| (found[n].field.name.clone(), total)).collect())
 }
 
 /// Every field of a file as [`crate::document::Document::plain_bytes`] gives it, page by page.
@@ -482,7 +486,8 @@ pub fn fill(file: &File<'_>, values: &Answers, faces: &[String], follow: bool) -
             return Err(PdfError::InvalidArgument(format!("this form has no field called \u{201C}{called}\u{201D}")));
         }
     }
-    for (n, sum, names) in if follow { reader.totals(&found) } else { Vec::new() } {
+    for (n, total) in if follow { reader.in_order(&found) } else { Vec::new() } {
+        let Total::Of(sum, names) = total else { continue };
         let mut of = Vec::new();
         for called in &names {
             let inside = format!("{called}.");

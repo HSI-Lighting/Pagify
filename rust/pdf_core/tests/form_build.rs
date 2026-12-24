@@ -295,3 +295,35 @@ fn a_place_to_sign_is_not_a_signature_until_it_is_signed() {
     assert!(b.try_do(FormEdit::Remove { spots: vec![b.setup("Name", 0).0] }).unwrap_err().contains("signed"));
     assert!(b.doc.sign_document(&fixture_bytes("test-signer-sm2.p12"), "pagify", &about).is_err(), "signed twice");
 }
+
+#[test]
+fn totals_are_worked_out_in_the_order_they_are_put_in() {
+    let Some(()) = skip_without_pdfium() else { return };
+    let _one = serial();
+    let mut b = Built::on("mixed-sizes.pdf");
+    let sum = |name: &str, of: &[&str]| Setup { total: Some(Total::Of(Sum::Sum, words(of))), ..text(name) };
+    let at = |n: usize| vec![(0, [60.0, 100.0 + 30.0 * n as f32, 200.0, 120.0 + 30.0 * n as f32])];
+    // The grand total was made before the one it is worked out from.
+    let fields = vec![(text("A"), at(0)), (text("B"), at(1)), (sum("Grand", &["Both", "A"]), at(2)), (sum("Both", &["A", "B"]), at(3))];
+    b.go(FormEdit::AddAll { fields: fields.clone() });
+    let order = |b: &Built| {
+        let bytes = b.doc.plain_bytes().expect("bytes");
+        form::totals(&File::parse(&bytes).expect("parse")).expect("totals").into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&b), ["Grand", "Both"]);
+    b.fill(&[("A", "1"), ("B", "2")]);
+    assert_eq!((b.field("Both").value, b.field("Grand").value), (words(&["3"]), words(&["1"])));
+    b.go(FormEdit::Totals { names: words(&["Both", "Grand"]) });
+    b.fill(&[]);
+    assert_eq!((order(&b), b.field("Grand").value), (words(&["Both", "Grand"]), words(&["4"])));
+    // Any that is not named stays, after the others.
+    b.go(FormEdit::Totals { names: words(&["Grand"]) });
+    assert_eq!(order(&b), ["Grand", "Both"]);
+    check_with_qpdf(&b.saved(), "a form with its totals in another order");
+    // Fields put on together come off together, and no two of them can share a name.
+    for _ in 0..5 {
+        b.history.undo(&mut b.doc).expect("undo");
+    }
+    assert!(b.fields().is_empty());
+    assert!(b.try_do(FormEdit::AddAll { fields: vec![fields[0].clone(), fields[0].clone()] }).unwrap_err().contains("two of the new fields"));
+}

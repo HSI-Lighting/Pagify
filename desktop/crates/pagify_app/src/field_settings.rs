@@ -1,7 +1,8 @@
 //! What a field of a form is set to: the window for one field, tooltips taken from
 //! the words beside each field, and how the field tools behave.
 
-use pdf_core::pdf::form::{Field, FieldKind, FormEdit, Press, Setup, Spot, Widget};
+use pagify_shell::form_find::label_beside;
+use pdf_core::pdf::form::{Field, FieldKind, FormEdit, Press, Setup, Spot};
 use pdf_core::pdf::form_script::{Format, Number, Sum, Total};
 
 use crate::forms::FormState;
@@ -58,6 +59,11 @@ const DATES: [&str; 8] = ["dd/mm/yyyy", "mm/dd/yyyy", "yyyy-mm-dd", "dd.mm.yyyy"
 
 const SUMS: [(Sum, &str); 5] =
     [(Sum::Sum, "Sum of"), (Sum::Product, "Product of"), (Sum::Average, "Average of"), (Sum::Least, "Smallest of"), (Sum::Most, "Largest of")];
+
+/// `Sum of`, as the window has it.
+pub(crate) fn sum_called(sum: Sum) -> &'static str {
+    SUMS.iter().find(|(s, _)| *s == sum).map_or("", |(_, called)| called)
+}
 
 fn kind_called(s: &Setup) -> &'static str {
     match s.kind {
@@ -272,7 +278,7 @@ impl PagifyApp {
                     runs.into_iter().map(|r| (r.text, [r.rect.left, r.rect.top, r.rect.right, r.rect.bottom])).collect::<Vec<_>>()
                 });
                 let others: Vec<[f32; 4]> = state.fields.iter().flat_map(|f| &f.widgets).filter(|o| o.page == w.page && o.order != w.order).map(|w| w.rect).collect();
-                let label = label_beside(f.kind, w, runs, &others);
+                let label = label_beside(f.kind, w.rect, runs, &others);
                 found += usize::from(label.is_some());
                 (f.name.clone(), label.unwrap_or_else(|| f.name.clone()))
             })
@@ -701,65 +707,6 @@ fn press_rows(ui: &mut egui::Ui, now: &mut Setup, all: &[String], last: usize, e
         }
         _ => {}
     }
-}
-
-/// The words that say what a field is for: just left of it, for a box just right of it,
-/// or else just above.
-pub(crate) fn label_beside(kind: FieldKind, w: &Widget, runs: &[(String, [f32; 4])], others: &[[f32; 4]]) -> Option<String> {
-    let [l, t, r, b] = w.rect;
-    // On the line that the field's top, middle or bottom is on.
-    let level = |q: &[f32; 4]| (q[1] + q[3]) / 2.0 > t - 2.0 && (q[1] + q[3]) / 2.0 < b + 2.0;
-    let line = |mut from: f32, left: bool| -> Option<String> {
-        let mut near: Vec<&(String, [f32; 4])> = runs.iter().filter(|(s, q)| !s.trim().is_empty() && level(q) && if left { q[2] <= l + 3.0 } else { q[0] >= r - 3.0 }).collect();
-        near.sort_by(|a, b| if left { b.1[2].total_cmp(&a.1[2]) } else { a.1[0].total_cmp(&b.1[0]) });
-        // The first line only, of a field several lines high.
-        let first = near.first()?.1;
-        let mut parts: Vec<(&str, [f32; 4])> = Vec::new();
-        for (words, q) in near {
-            let high = (q[3] - q[1]).max(4.0);
-            let gap = if left { from - q[2] } else { q[0] - from };
-            let most = if parts.is_empty() { 150.0 } else { high * 1.6 };
-            let between = |o: &[f32; 4]| level(o) && if left { o[0] >= q[2] - 2.0 && o[2] <= from + 2.0 } else { o[2] <= q[0] + 2.0 && o[0] >= from - 2.0 };
-            if (q[1] - first[1]).abs() > high * 0.7 {
-                continue;
-            }
-            if gap > most || others.iter().any(between) {
-                break;
-            }
-            parts.push((words, *q));
-            from = if left { q[0] } else { q[2] };
-        }
-        if left {
-            parts.reverse();
-        }
-        said(&parts)
-    };
-    let above = || {
-        let over = |q: &[f32; 4]| q[3] <= t + 3.0 && q[3] > t - 18.0 && q[2] > l - 2.0 && q[0] < r + 2.0;
-        let mut near: Vec<(&str, [f32; 4])> = runs.iter().filter(|(s, q)| !s.trim().is_empty() && over(q)).map(|(s, q)| (s.as_str(), *q)).collect();
-        near.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-        said(&near)
-    };
-    match kind {
-        FieldKind::Check => line(r, false).or_else(|| line(l, true)).or_else(above),
-        _ => line(l, true).or_else(above),
-    }
-}
-
-/// Runs of words, left to right, as one.
-fn said(parts: &[(&str, [f32; 4])]) -> Option<String> {
-    let mut out = String::new();
-    let mut end = f32::MAX;
-    for (words, q) in parts {
-        if q[0] - end > (q[3] - q[1]) * 0.12 {
-            out.push(' ');
-        }
-        out.push_str(words);
-        end = q[2];
-    }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let out = out.trim_matches(|c: char| matches!(c, ':' | '*' | '_' | '.' | ' ' | '\u{FF1A}')).to_owned();
-    (!out.is_empty()).then_some(out)
 }
 
 /// The days of a month to click, under a date being filled in. The day chosen, as

@@ -226,6 +226,8 @@ impl Setup {
 pub enum FormEdit {
     /// Put a field on these pages. Of a name the form has, it is another place of that field.
     Add { setup: Setup, places: Vec<(usize, [f32; 4])> },
+    /// Many at once, each of a name of its own.
+    AddAll { fields: Vec<(Setup, Vec<(usize, [f32; 4])>)> },
     Set { at: Spot, setup: Setup },
     /// Move and resize.
     Place { places: Vec<(Spot, [f32; 4])> },
@@ -234,6 +236,8 @@ pub enum FormEdit {
     Hints { hints: Vec<(String, String)> },
     /// Tab goes through this page line by line.
     InOrder { page: usize },
+    /// The totals are worked out in this order, and any that is not named after them.
+    Totals { names: Vec<String> },
     /// The picture on a button; none takes it off.
     Picture { at: Spot, picture: Option<(u32, u32, Vec<u8>)> },
 }
@@ -243,8 +247,9 @@ impl FormEdit {
     pub fn pages(&self) -> Vec<usize> {
         let mut pages: Vec<usize> = match self {
             FormEdit::Add { places, .. } => places.iter().map(|(p, _)| *p).collect(),
+            FormEdit::AddAll { fields } => fields.iter().flat_map(|(_, places)| places).map(|(p, _)| *p).collect(),
             // A field may have places on other pages too.
-            FormEdit::Set { .. } | FormEdit::Hints { .. } => Vec::new(),
+            FormEdit::Set { .. } | FormEdit::Hints { .. } | FormEdit::Totals { .. } => Vec::new(),
             FormEdit::Place { places } => places.iter().map(|((p, _), _)| *p).collect(),
             FormEdit::Remove { spots } => spots.iter().map(|(p, _)| *p).collect(),
             FormEdit::InOrder { page } => vec![*page],
@@ -259,6 +264,7 @@ impl FormEdit {
     pub fn rects(&mut self) -> Vec<(usize, &mut [f32; 4])> {
         match self {
             FormEdit::Add { places, .. } => places.iter_mut().map(|(p, r)| (*p, r)).collect(),
+            FormEdit::AddAll { fields } => fields.iter_mut().flat_map(|(_, places)| places).map(|(p, r)| (*p, r)).collect(),
             FormEdit::Place { places } => places.iter_mut().map(|((p, _), r)| (*p, r)).collect(),
             _ => Vec::new(),
         }
@@ -667,64 +673,23 @@ pub fn edit(file: &File<'_>, edit: &FormEdit, faces: &[String]) -> Result<Edited
     let gone = || refused("that field is not there any more");
     let at = |spot: Spot| found.iter().find_map(|f| f.widgets.iter().find(|w| w.at == spot).map(|w| (f, w))).ok_or_else(gone);
     match edit {
-        FormEdit::Add { setup, places } => {
-            let setup = setup.clone().checked().map_err(refused)?;
-            let same = found.iter().find(|f| f.field.name == setup.name);
-            if same.is_some_and(|f| f.field.kind != setup.kind) {
-                return Err(refused(format!("the form has a field of another kind called \u{201C}{}\u{201D}", setup.name)));
-            }
-            if same.is_none() {
-                free_name(&found, &setup.name)?;
-            }
-            let field = match same {
-                Some(f) => work.apart(f),
-                None => {
-                    let kind = match setup.kind {
-                        FieldKind::Text => "Tx",
-                        FieldKind::Combo | FieldKind::List => "Ch",
-                        FieldKind::Signature => "Sig",
-                        _ => "Btn",
-                    };
-                    let field = Dict(vec![(b"FT".to_vec(), name(kind)), (b"T".to_vec(), text(&setup.name))]);
-                    let n = work.fresh(field);
-                    Work::push(&mut work.form, file, b"Fields", n);
-                    work.write_field(n, None, &setup, "");
-                    if let Some(value) = held(setup.kind, &setup.start) {
-                        work.at(n).set(b"V", value);
-                    }
-                    n
+        FormEdit::Add { setup, places } => add(&mut work, &mut pen, &found, setup, places)?,
+        FormEdit::AddAll { fields } => {
+            for (n, (setup, places)) in fields.iter().enumerate() {
+                if fields[..n].iter().any(|(other, _)| other.name.trim() == setup.name.trim()) {
+                    return Err(refused(format!("two of the new fields are called \u{201C}{}\u{201D}", setup.name)));
                 }
-            };
-            let value = same.map_or(setup.start.clone(), |f| f.field.value.clone());
-            let mut used: Vec<String> = same.iter().flat_map(|f| &f.widgets).filter_map(|w| w.on.as_ref()).map(|on| spelled(on)).collect();
-            for (page, rect) in places {
-                let mut setup = setup.clone();
-                if setup.kind == FieldKind::Radio && used.contains(&setup.on) {
-                    setup.on = (used.len() + 1..).map(|n| format!("Choice{n}")).find(|on| !used.contains(on)).unwrap_or_default();
-                }
-                used.push(setup.on.clone());
-                let (number, sheet) = work.page(*page)?;
-                let turned = inherited(file, &sheet, b"Rotate").and_then(|r| r.as_i64()).unwrap_or(0).rem_euclid(360);
-                let Object::Dict(mut d) = dict(vec![
-                    (b"Type", name("Annot")),
-                    (b"Subtype", name("Widget")),
-                    (b"Parent", refer(field)),
-                    (b"P", refer(number)),
-                    (b"Rect", work.rect(*page, *rect)?),
-                ]) else {
-                    unreachable!("made as one")
-                };
-                if turned != 0 {
-                    d.set(b"MK", dict(vec![(b"R", super::number(turned as f64))]));
-                }
-                work.write_place(&mut d, None, &setup)?;
-                redraw(&mut pen, &mut work.making, &setup.found(value.clone(), ""), &mut d, &setup.on)?;
-                let n = work.fresh(d);
-                Work::push(work.at(field), file, b"Kids", n);
-                let mut marks = work.marks(*page)?;
-                marks.push(refer(n));
-                work.set_marks(*page, marks)?;
+                add(&mut work, &mut pen, &found, setup, places)?;
             }
+        }
+        FormEdit::Totals { names } => {
+            let mut order: Vec<u32> = names.iter().filter_map(|n| found.iter().find(|f| f.field.name == *n)).map(|f| f.number).collect();
+            for (n, _) in reader.in_order(&found) {
+                if !order.contains(&found[n].number) {
+                    order.push(found[n].number);
+                }
+            }
+            work.form.set(b"CO", Object::Array(order.into_iter().map(refer).collect()));
         }
         FormEdit::Set { at: spot, setup: new } => {
             let (f, w) = at(*spot)?;
@@ -887,6 +852,69 @@ pub fn edit(file: &File<'_>, edit: &FormEdit, faces: &[String]) -> Result<Edited
         }
     }
     Ok(work.done())
+}
+
+/// Put a field on these pages, or more places of one that the form has.
+fn add(work: &mut Work<'_, '_>, pen: &mut Pen<'_, '_, '_>, found: &[Found], setup: &Setup, places: &[(usize, [f32; 4])]) -> Result<()> {
+    let file = work.file;
+    let setup = setup.clone().checked().map_err(refused)?;
+    let same = found.iter().find(|f| f.field.name == setup.name);
+    if same.is_some_and(|f| f.field.kind != setup.kind) {
+        return Err(refused(format!("the form has a field of another kind called \u{201C}{}\u{201D}", setup.name)));
+    }
+    if same.is_none() {
+        free_name(found, &setup.name)?;
+    }
+    let field = match same {
+        Some(f) => work.apart(f),
+        None => {
+            let kind = match setup.kind {
+                FieldKind::Text => "Tx",
+                FieldKind::Combo | FieldKind::List => "Ch",
+                FieldKind::Signature => "Sig",
+                _ => "Btn",
+            };
+            let field = Dict(vec![(b"FT".to_vec(), name(kind)), (b"T".to_vec(), text(&setup.name))]);
+            let n = work.fresh(field);
+            Work::push(&mut work.form, file, b"Fields", n);
+            work.write_field(n, None, &setup, "");
+            if let Some(value) = held(setup.kind, &setup.start) {
+                work.at(n).set(b"V", value);
+            }
+            n
+        }
+    };
+    let value = same.map_or(setup.start.clone(), |f| f.field.value.clone());
+    let mut used: Vec<String> = same.iter().flat_map(|f| &f.widgets).filter_map(|w| w.on.as_ref()).map(|on| spelled(on)).collect();
+    for (page, rect) in places {
+        let mut setup = setup.clone();
+        if setup.kind == FieldKind::Radio && used.contains(&setup.on) {
+            setup.on = (used.len() + 1..).map(|n| format!("Choice{n}")).find(|on| !used.contains(on)).unwrap_or_default();
+        }
+        used.push(setup.on.clone());
+        let (number, sheet) = work.page(*page)?;
+        let turned = inherited(file, &sheet, b"Rotate").and_then(|r| r.as_i64()).unwrap_or(0).rem_euclid(360);
+        let Object::Dict(mut d) = dict(vec![
+            (b"Type", name("Annot")),
+            (b"Subtype", name("Widget")),
+            (b"Parent", refer(field)),
+            (b"P", refer(number)),
+            (b"Rect", work.rect(*page, *rect)?),
+        ]) else {
+            unreachable!("made as one")
+        };
+        if turned != 0 {
+            d.set(b"MK", dict(vec![(b"R", super::number(turned as f64))]));
+        }
+        work.write_place(&mut d, None, &setup)?;
+        redraw(pen, &mut work.making, &setup.found(value.clone(), ""), &mut d, &setup.on)?;
+        let n = work.fresh(d);
+        Work::push(work.at(field), file, b"Kids", n);
+        let mut marks = work.marks(*page)?;
+        marks.push(refer(n));
+        work.set_marks(*page, marks)?;
+    }
+    Ok(())
 }
 
 /// Whether a new field can be called this.

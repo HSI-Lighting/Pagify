@@ -23,6 +23,7 @@ pub mod command_plan;
 pub mod commit;
 pub mod diagnose;
 pub mod editor;
+pub mod form_find;
 pub mod guides;
 pub mod line_styles;
 pub mod markup;

@@ -674,24 +674,24 @@ fn segs(mut words: Vec<Word>, upright: &[Line]) -> Vec<Seg> {
 }
 
 /// A level or upright line a page draws.
-#[derive(Debug, Clone, Copy)]
-struct Line {
-    at: f32,
-    from: f32,
-    to: f32,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Line {
+    pub(crate) at: f32,
+    pub(crate) from: f32,
+    pub(crate) to: f32,
     /// What it is drawn in; none for the edge of a filled area.
-    ink: Option<Rgb>,
+    pub(crate) ink: Option<Rgb>,
 }
 
 #[derive(Default)]
-struct Lines {
-    level: Vec<Line>,
-    upright: Vec<Line>,
+pub(crate) struct Lines {
+    pub(crate) level: Vec<Line>,
+    pub(crate) upright: Vec<Line>,
 }
 
 const NEAR: f32 = 2.0;
 
-fn bounds(shape: &PageShape) -> Option<Rect> {
+pub(crate) fn bounds(shape: &PageShape) -> Option<Rect> {
     let mut points = shape.contours.iter().flatten();
     let first = points.next()?;
     let start = Rect { left: first.x, top: first.y, right: first.x, bottom: first.y };
@@ -699,7 +699,7 @@ fn bounds(shape: &PageShape) -> Option<Rect> {
 }
 
 /// The page's shapes, as the lines that could be a table's and the areas that are drawings.
-fn sort_shapes(shapes: &[PageShape], width: f32, height: f32) -> (Lines, Vec<Rect>) {
+pub(crate) fn sort_shapes(shapes: &[PageShape], width: f32, height: f32) -> (Lines, Vec<Rect>) {
     let mut lines = Lines::default();
     let mut drawings = Vec::new();
     for shape in shapes {
@@ -780,12 +780,12 @@ fn tidy(mut lines: Vec<Line>) -> Vec<Line> {
 }
 
 /// The lines of one table, and what it covers.
-struct Grid {
-    xs: Vec<f32>,
-    ys: Vec<f32>,
-    level: Vec<Line>,
-    upright: Vec<Line>,
-    rect: Rect,
+pub(crate) struct Grid {
+    pub(crate) xs: Vec<f32>,
+    pub(crate) ys: Vec<f32>,
+    pub(crate) level: Vec<Line>,
+    pub(crate) upright: Vec<Line>,
+    pub(crate) rect: Rect,
 }
 
 fn root(of: &mut [usize], mut i: usize) -> usize {
@@ -797,7 +797,7 @@ fn root(of: &mut [usize], mut i: usize) -> usize {
 }
 
 /// Lines that cross or touch, taken together: each such set that closes round something.
-fn grids(lines: &Lines) -> Vec<Grid> {
+pub(crate) fn grids(lines: &Lines) -> Vec<Grid> {
     let n = lines.level.len();
     let mut of: Vec<usize> = (0..n + lines.upright.len()).collect();
     // ponytail: every level line against every upright one; a sheet with ten thousand of each is a drawing, and is left alone.
@@ -838,7 +838,7 @@ fn grids(lines: &Lines) -> Vec<Grid> {
 }
 
 /// The line that parts two cells, if there is one: `Some(ink)`.
-fn parted(lines: &[Line], at: f32, from: f32, to: f32) -> Option<Option<Rgb>> {
+pub(crate) fn parted(lines: &[Line], at: f32, from: f32, to: f32) -> Option<Option<Rgb>> {
     let middle = (from + to) / 2.0;
     let here = |l: &&Line| (l.at - at).abs() < NEAR && l.from <= middle && l.to >= middle;
     lines.iter().filter(here).map(|l| l.ink).max_by_key(|ink| ink.is_some())

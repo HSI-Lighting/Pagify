@@ -40,6 +40,7 @@ mod edit;
 mod attached;
 mod commenting;
 mod form_build;
+mod form_whole;
 mod field_settings;
 mod forms;
 mod comments_panel;
@@ -3655,6 +3656,7 @@ impl PagifyApp {
         self.draw_form_windows(&ctx);
         self.draw_settings_window(&ctx);
         self.draw_copies_window(&ctx);
+        self.draw_order_window(&ctx);
         self.draw_field_tool_settings(&ctx);
         self.draw_view_setting(&ctx);
         self.draw_read_mode(&ctx);

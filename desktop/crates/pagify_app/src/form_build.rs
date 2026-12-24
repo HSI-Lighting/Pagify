@@ -327,6 +327,7 @@ impl PagifyApp {
                 words.extend(setup.choices.iter().map(|(_, shown)| shown.as_str()));
                 totals |= setup.total.is_some();
             }
+            totals |= matches!(edit, FormEdit::Totals { .. });
         }
         let faces = self.faces_for(&words);
         let mut commands: Vec<Command> =

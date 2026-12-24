@@ -30,6 +30,8 @@ pub(crate) struct FormState {
     read_at: Option<u64>,
     reading: Option<(u64, mpsc::Receiver<Result<Read, String>>)>,
     pub(crate) entry: Option<Entry>,
+    pub(crate) finding: Option<crate::form_whole::Finding>,
+    pub(crate) order: Option<crate::form_whole::Order>,
     /// Said once that the form has a program of its own.
     said_programmed: bool,
     said_adobe_only: bool,
@@ -570,6 +572,8 @@ impl PagifyApp {
             FormTool::New(kind) => return self.build_fields(Some(kind)),
             FormTool::Tooltips => return self.add_tooltips(),
             FormTool::Settings => return self.ui_state.field_tools = true,
+            FormTool::Find => return self.find_fields(),
+            FormTool::Order => return self.open_order(),
             _ => {}
         }
         let ready = match tool {

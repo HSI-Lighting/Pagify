@@ -671,6 +671,10 @@ pub enum FormTool {
     Tooltips,
     /// How the field tools behave.
     Settings,
+    /// Make fields of the blanks of a printed form.
+    Find,
+    /// Which total is worked out first.
+    Order,
 }
 
 /// The kinds of field that can be put on a page.
@@ -960,10 +964,7 @@ const PLANNED: &[(&str, &str, &str)] = &[
     ("attach", "the editing phase", "the File Attachment tool"),
     ("autobookmarks", "the navigation phase", "the Auto Create Bookmarks tool"),
     ("autoscroll", "the viewing phase", "the AutoScroll tool"),
-    ("calcorder", "the forms phase", "the Calculation Order tool"),
     ("clipboard", "the capture phase", "the Clipboard tool"),
-    ("formdesigner", "the forms phase", "the Designer Assistant tool"),
-    ("formrecognise", "the forms phase", "the Run Form Field Recognition tool"),
     ("imageannotation", "the annotation phase", "the Image Annotation tool"),
     ("markredact", "the protection phase", "the Mark for Redaction tool"),
     ("media", "the editing phase", "the Audio & Video tool"),
@@ -1802,6 +1803,8 @@ fn parse_marks_and_misc(head: &str, rest: &[&str], tail: &str) -> Option<Result<
         "editfields" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Edit))),
         "tooltip" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Tooltips))),
         "toolsettings" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Settings))),
+        "formrecognise" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Find))),
+        "calcorder" => Ok(Verb::SmallTool(SmallTool::Form(FormTool::Order))),
         "fieldtext" | "fielddate" | "fieldcheckbox" | "fieldradio" | "fieldcombo" | "fieldlist" | "fieldbutton" | "fieldimage" | "fieldsignature" => {
             let kind = NewField::ALL.into_iter().find(|k| k.verb() == head)?;
             Ok(Verb::SmallTool(SmallTool::Form(FormTool::New(kind))))
