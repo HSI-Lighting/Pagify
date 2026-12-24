@@ -6,7 +6,7 @@
 //! document happens to occupy that slot now — which reuse would allow.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::command::CommandHistory;
@@ -42,13 +42,67 @@ fn sessions() -> &'static Mutex<HashMap<i64, DocumentSession>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// How many are waiting whom a long job should give way to — see [`Turn`].
+static WANTED: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static HURRIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Somebody at the window wants the engine. While one of these is held, [`wanted`] says so to a
+/// render that can stop, and [`give_way`] holds back the threads that have not started.
+///
+/// **Reported from use: a CAD page of 1.5 million shapes, 10 to 19 s to draw, froze the window
+/// for as long**, because whatever was clicked meanwhile waited for this one lock.
+pub struct Turn(());
+
+impl Turn {
+    pub fn ask() -> Self {
+        WANTED.fetch_add(1, Ordering::Relaxed);
+        Turn(())
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        WANTED.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether somebody at the window is waiting for the engine.
+pub fn wanted() -> bool {
+    WANTED.load(Ordering::Relaxed) > 0
+}
+
+/// Whether the lock could be had this instant.
+pub fn is_free() -> bool {
+    !matches!(sessions().try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
+/// For a background thread about to start something long: wait while the engine is [`wanted`].
+/// Not for ever, in case whoever asked is a window that no longer draws.
+pub fn give_way() {
+    let from = std::time::Instant::now();
+    while wanted() && from.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// This thread draws a window: from now on, whenever it has to wait for the lock it asks for
+/// its [`Turn`] too.
+pub fn hurry_this_thread() {
+    HURRIED.set(true);
+}
+
 /// A panic while a document was borrowed poisons the registry. Recovering the
 /// guard is the right call here: the alternative is that one malformed page
 /// bricks every document in the app until it is restarted.
 #[track_caller]
 fn lock() -> MutexGuard<'static, HashMap<i64, DocumentSession>> {
     let waited_from = std::time::Instant::now();
+    let turn = (HURRIED.get() && !is_free()).then(Turn::ask);
     let held = sessions().lock().unwrap_or_else(PoisonError::into_inner);
+    drop(turn);
     // **Who waited, written down — when asked to.** One lock covers every use of
     // PDFium, so a long wait on it is whatever else was using it at the time, and
     // "the window froze" cannot say which call it was. With `PAGIFY_TRACE_LOCK`
@@ -127,8 +181,10 @@ pub fn insert(document: Box<dyn Document>) -> i64 {
 /// open document until it completes. That is the right trade — PDFium's open is
 /// lazy, and the alternative is a page cache that occasionally serves pages from
 /// the wrong file.
+#[track_caller]
 pub fn insert_with(open: impl FnOnce() -> Result<Box<dyn Document>>) -> Result<i64> {
     let mut guard = lock();
+    let _held = Held::new();
     // Failing here drops the guard on the way out, so a failed open never leaves
     // the registry locked. Opening parses the file, which is where a crafted
     // one does its work, so it is contained like every other call.
@@ -150,10 +206,32 @@ pub fn with_session<T>(
     f: impl FnOnce(&mut DocumentSession) -> Result<T>,
 ) -> Result<T> {
     let mut guard = lock();
+    let held = Held::new();
     let session = guard
         .get_mut(&handle)
         .ok_or(PdfError::InvalidHandle(handle))?;
-    contained(|| f(session))
+    let outcome = contained(|| f(session));
+    drop(held);
+    outcome
+}
+
+/// The other half of what `PAGIFY_TRACE_LOCK` prints: who **held** the lock for 30 ms or
+/// more, which is what everybody else was waiting for.
+struct Held(std::time::Instant, &'static std::panic::Location<'static>);
+
+impl Held {
+    #[track_caller]
+    fn new() -> Self {
+        Held(std::time::Instant::now(), std::panic::Location::caller())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if self.0.elapsed() >= std::time::Duration::from_millis(30) && std::env::var_os("PAGIFY_TRACE_LOCK").is_some() {
+            eprintln!("held the PDFium lock {:?}: thread {:?}, at {}", self.0.elapsed(), std::thread::current().name(), self.1);
+        }
+    }
 }
 
 /// [`with_session`] that does not wait: `None` at once if something else holds the
@@ -357,6 +435,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(matches!(answered, Some(Ok(1))), "{answered:?}");
+        remove(handle);
+    }
+
+    /// A thread that draws a window says that it waits, so that a render can stop for it, and
+    /// takes that back once it has the lock.
+    #[test]
+    fn a_hurried_thread_asks_for_its_turn_while_it_waits() {
+        let handle = insert_fake(1);
+        let (taken, got) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            exclusive(|| {
+                taken.send(()).ok();
+                let from = std::time::Instant::now();
+                while !wanted() && from.elapsed() < std::time::Duration::from_secs(10) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                wanted()
+            })
+        });
+        got.recv().expect("the holder never took the lock");
+        std::thread::spawn(move || {
+            hurry_this_thread();
+            with_session(handle, |s| Ok(s.document.page_count())).expect("read");
+        })
+        .join()
+        .expect("the window's thread");
+        assert!(holder.join().expect("holder"), "nobody said the window was waiting");
+        assert!(!wanted(), "still asking once it had its turn");
         remove(handle);
     }
 

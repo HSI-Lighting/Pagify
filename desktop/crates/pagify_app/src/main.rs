@@ -75,6 +75,7 @@ mod quick_tools;
 mod suggest;
 mod ribbon;
 mod view;
+mod waiting;
 mod workspace;
 mod system_fonts;
 mod text_style_panel;
@@ -85,6 +86,7 @@ use std::path::PathBuf;
 
 use focus::Focus;
 use overlay::PageView;
+use waiting::PageDeed;
 use pagify_shell::block_input::{self, PageBlocks, PickPath, PickTrace};
 #[cfg(test)]
 use pagify_shell::block_input::looks_rotated;
@@ -267,7 +269,7 @@ fn main() -> eframe::Result<()> {
                 app.open(file);
             }
             for command in &startup {
-                app.submit(command);
+                app.submit_after_opening(command);
             }
             // The program is the `Hub`, which owns the windows — the one just
             // made is the first. See `hub`.
@@ -1428,6 +1430,8 @@ struct PagifyApp {
     recording_state: RecordingState,
     prefs_state: PrefsState,
     render_state: RenderState,
+    /// What waits for the engine to be free — see [`waiting`].
+    waiting: waiting::Waiting,
     ui_state: UiState,
     clipboard_state: ClipboardState,
     faces_state: FacesState,
@@ -3573,6 +3577,7 @@ impl PagifyApp {
         // happened — see `track_undo_recency`'s own doc for why polling only
         // when `undo` is pressed loses exactly that ordering.
         self.track_undo_recency();
+        self.do_what_waits(ctx);
 
         // An edit through a document's history empties its caches even where
         // nobody called `rendered_is_stale` — see `Doc::keep_up`. Every tab, so
@@ -3906,15 +3911,13 @@ impl PagifyApp {
         // for `copy_selection`'s own text-selection path below, not for
         // whatever happens to be sitting selected on the page.
         self.building_keys(&mut keys, focus.allows_clipboard_keys(command_id), focus.allows_document_keys());
-        if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_organize_selection() {
-            // Pages cut from the thumbnails: copied, then removed — the same
-            // pair Copy and Delete are, so a Paste puts them back anywhere.
-            self.delete_organize_selection();
+        if keys.cut && focus.allows_clipboard_keys(command_id) && self.pages(PageDeed::Cut) {
+            // handled — pages cut from the thumbnails.
         } else if keys.cut && focus.allows_clipboard_keys(command_id) && self.copy_object_selection() {
             // Cut is copy-then-delete through the same paths, so a placed
             // picture in a group is copied as itself and removed with the rest.
             self.delete_selection();
-        } else if keys.copy && focus.allows_clipboard_keys(command_id) && self.copy_organize_selection() {
+        } else if keys.copy && focus.allows_clipboard_keys(command_id) && self.pages(PageDeed::Copy) {
             // handled — pages were copied out of the thumbnail rail (or the
             // wider Organize grid — both share one selection, and
             // `copy_organize_selection` itself is a no-op when it's empty,
@@ -4069,8 +4072,8 @@ impl PagifyApp {
             // before — pages included — because the system clipboard is the one
             // place that knows which copy came last.
             let from_elsewhere = pasted.as_deref().is_some_and(os_clipboard::is_text);
-            if !from_elsewhere && self.current_page_clipboard().is_some() {
-                self.paste_organize_selection();
+            if !from_elsewhere && self.pages_to_paste() {
+                self.pages(PageDeed::Paste);
             } else if !self.start_paste_ghost(pasted) {
                 self.paste_object_selection();
             }
@@ -5333,6 +5336,7 @@ impl PagifyApp {
             }, },
             prefs_state: PrefsState { ortho: false, keep_tool: false, comments: drawing::CommentPrefs::load(), defaults: tools::Defaults::default(), draw_fill: false, snaps: SnapSet::defaults(), grid_pt: 0.0, exact_pages: if cfg!(test) { false } else { pagify_shell::preview::load_exact_pages() }, view: view_tools::ViewPrefs::load(), },
             render_state: RenderState { renders: None, facts: None, previews: None, async_render: !cfg!(test), render_stats: RenderStats::default(), },
+            waiting: waiting::Waiting::new(!cfg!(test)),
             ui_state: UiState { show_thumbs: true, organize_open: false, show_layers: false, command_open: false, errors_said: 0, print_wanted: false, quick_tools: if cfg!(test) { quick_tools::defaults() } else { quick_tools::path().map_or_else(quick_tools::defaults, |path| quick_tools::load_from(&path)) }, more_commands_open: false, suggestion_at: None, typed_from_page: false, suggestions_closed: false, suggestions_listed: 0, blank_paper: None, help: None, interleave: None, combine: None, compare: None, page_marks: None, shapes: false, aside: None, form_reset: false, field_tools: false, form_sheet: None, read_mode: false, view_setting: false, quiet_view: false, },
             clipboard_state: ClipboardState { fields: None, object_clipboard: None, paste_source: None, paste_count: 0, page_clipboard: None, paste_ghost: None, clipboard_dir: if cfg!(test) {
                 static APPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -10979,95 +10983,21 @@ impl PagifyApp {
     /// page: a reader who typed `textlayer` wants an answer either way, and one
     /// who is just turning pages wants to be told only when something is wrong.
     fn report_text_layer(&mut self, asked: bool) {
-        use pdf_core::document::PageTextKind;
-
         let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else {
             if asked {
                 self.say_error("nothing open.");
             }
             return;
         };
-        let page = self.tab().view_state.page;
+        match TextLayer::read(&session, self.tab().view_state.page, asked) {
+            Some(found) => self.say_text_layer(found, asked),
+            None if asked => self.say_error("could not read this page's text layer."),
+            None => {}
+        }
+    }
 
-        let Ok(verdict) = session.classify(page) else {
-            if asked {
-                self.say_error("could not read this page's text layer.");
-            }
-            return;
-        };
-
-        let (trouble, note) = match verdict.kind {
-            PageTextKind::Native => (false, "this page has selectable text.".to_string()),
-            // Two different pages arrive here, and they need different answers.
-            //
-            // Text over a picture is ordinary and worth no alarm. Text *beside
-            // text drawn as glyph outlines* means part of the page cannot be
-            // selected, searched or copied at all — and the reader has no way
-            // to tell, because what they see looks like the rest of the page.
-            // That one is volunteered rather than kept for anyone who asks.
-            PageTextKind::Hybrid if verdict.image_coverage >= 0.6 => (
-                false,
-                "this page has selectable text over an image — a scan that already \
-                 carries a text layer, or type over a picture."
-                    .to_string(),
-            ),
-            PageTextKind::Hybrid => (
-                true,
-                format!(
-                    "part of this page is drawn as shapes rather than text ({} runs), so \
-                     selecting and searching will miss it. Only the {} characters that are \
-                     real text can be found — `extracttext` reads the rest with OCR and \
-                     makes it selectable too.",
-                    verdict.glyph_paths, verdict.chars
-                ),
-            ),
-            PageTextKind::Scanned => (
-                true,
-                "this page has no text layer — it is a picture of text. Selection and \
-                 search will find nothing until `extracttext` reads it with OCR."
-                    .to_string(),
-            ),
-            PageTextKind::Unmappable => (
-                true,
-                format!(
-                    "this page has text, but {:.0}% of it has no Unicode mapping, so it \
-                     copies as nonsense. This wants encoding repair rather than \
-                     recognition.",
-                    verdict.unmappable_ratio() * 100.0
-                ),
-            ),
-            PageTextKind::Outlined => (
-                true,
-                format!(
-                    "this page has no text at all — {} shapes that look like letters. \
-                     Type converted to outlines, as print production does. `extracttext` \
-                     reads it with OCR and makes it selectable.",
-                    verdict.glyph_paths
-                ),
-            ),
-            PageTextKind::Empty => (true, "this page has nothing on it to select.".to_string()),
-        };
-
-        // Whether this page's text is likely to read out of order.
-        //
-        // Volunteered rather than acted on. The score cannot tell paint order
-        // from positioned layout — a CAD drawing scores higher than a
-        // deliberately scrambled page — so the useful thing to do with it is
-        // mention `reflow` and let someone looking at the page decide.
-        let reflow_hint = self.tab()
-            .doc
-            .as_ref()
-            .and_then(|d| d.session.with_engine(|s| s.document.page(page)?.glyphs()).ok())
-            .map(|glyphs| pdf_core::document::layout::trust(&glyphs))
-            .filter(|t| t.is_noteworthy())
-            .map(|t| {
-                format!(
-                    "this page's text may not read in order (disorder {:.2}) — `reflow` \
-                     rebuilds it from the layout if the copy comes out jumbled.",
-                    t.disorder()
-                )
-            });
-
+    fn say_text_layer(&mut self, found: TextLayer, asked: bool) {
+        let TextLayer { verdict, trouble, note, reflow_hint } = found;
         if asked {
             self.say_info(note);
             self.say_info(format!(
@@ -16719,6 +16649,96 @@ impl PagifyApp {
 
 }
 
+/// What kind of text a page has, and what to say about it.
+struct TextLayer {
+    verdict: pdf_core::document::PageClassification,
+    /// Whether it is worth saying unasked.
+    trouble: bool,
+    note: String,
+    reflow_hint: Option<String>,
+}
+
+impl TextLayer {
+    /// **Seconds on a CAD page.** `asked` as for [`PagifyApp::report_text_layer`].
+    fn read(session: &Session, page: usize, asked: bool) -> Option<Self> {
+        use pdf_core::document::PageTextKind;
+
+        let verdict = session.classify(page).ok()?;
+        let (trouble, note) = match verdict.kind {
+            PageTextKind::Native => (false, "this page has selectable text.".to_string()),
+            // Two different pages arrive here, and they need different answers.
+            //
+            // Text over a picture is ordinary and worth no alarm. Text *beside
+            // text drawn as glyph outlines* means part of the page cannot be
+            // selected, searched or copied at all — and the reader has no way
+            // to tell, because what they see looks like the rest of the page.
+            // That one is volunteered rather than kept for anyone who asks.
+            PageTextKind::Hybrid if verdict.image_coverage >= 0.6 => (
+                false,
+                "this page has selectable text over an image — a scan that already \
+                 carries a text layer, or type over a picture."
+                    .to_string(),
+            ),
+            PageTextKind::Hybrid => (
+                true,
+                format!(
+                    "part of this page is drawn as shapes rather than text ({} runs), so \
+                     selecting and searching will miss it. Only the {} characters that are \
+                     real text can be found — `extracttext` reads the rest with OCR and \
+                     makes it selectable too.",
+                    verdict.glyph_paths, verdict.chars
+                ),
+            ),
+            PageTextKind::Scanned => (
+                true,
+                "this page has no text layer — it is a picture of text. Selection and \
+                 search will find nothing until `extracttext` reads it with OCR."
+                    .to_string(),
+            ),
+            PageTextKind::Unmappable => (
+                true,
+                format!(
+                    "this page has text, but {:.0}% of it has no Unicode mapping, so it \
+                     copies as nonsense. This wants encoding repair rather than \
+                     recognition.",
+                    verdict.unmappable_ratio() * 100.0
+                ),
+            ),
+            PageTextKind::Outlined => (
+                true,
+                format!(
+                    "this page has no text at all — {} shapes that look like letters. \
+                     Type converted to outlines, as print production does. `extracttext` \
+                     reads it with OCR and makes it selectable.",
+                    verdict.glyph_paths
+                ),
+            ),
+            PageTextKind::Empty => (true, "this page has nothing on it to select.".to_string()),
+        };
+
+        // Whether this page's text is likely to read out of order.
+        //
+        // Volunteered rather than acted on. The score cannot tell paint order
+        // from positioned layout — a CAD drawing scores higher than a
+        // deliberately scrambled page — so the useful thing to do with it is
+        // mention `reflow` and let someone looking at the page decide.
+        // Only where it will be said: it is a second load of the page, 1.2 s of a CAD one.
+        let reflow_hint = (asked || !trouble)
+            .then(|| session.with_engine(|s| s.document.page(page)?.glyphs()).ok())
+            .flatten()
+            .map(|glyphs| pdf_core::document::layout::trust(&glyphs))
+            .filter(|t| t.is_noteworthy())
+            .map(|t| {
+                format!(
+                    "this page's text may not read in order (disorder {:.2}) — `reflow` \
+                     rebuilds it from the layout if the copy comes out jumbled.",
+                    t.disorder()
+                )
+            });
+        Some(TextLayer { verdict, trouble, note, reflow_hint })
+    }
+}
+
 impl Doc {
     /// A page's pixels as this document shows them.
     fn picture(&self, raster: &PageRaster) -> egui::ColorImage {
@@ -16825,6 +16845,8 @@ impl RenderWorker {
             .name("pagify-render".into())
             .spawn(move || {
                 let mut pending: Vec<RenderJob> = Vec::new();
+                // Renders given up in a row for somebody at the window.
+                let mut given_up = 0;
                 loop {
                     if pending.is_empty() {
                         match queue.recv() {
@@ -16832,6 +16854,7 @@ impl RenderWorker {
                             Err(_) => return,
                         }
                     }
+                    pdf_core::registry::give_way();
                     // Everything asked for while the last render ran, **after every
                     // render**, not once a batch: a batch ran to its end, so the page
                     // scrolled to waited behind every thumbnail already taken — on a
@@ -16855,7 +16878,7 @@ impl RenderWorker {
                                 job.rotation,
                                 Some(&mut || {
                                     pending.extend(queue.try_iter());
-                                    overtaken(&job, &pending)
+                                    overtaken(&job, &pending) || (given_up < GIVE_UP_AT_MOST && pdf_core::registry::wanted())
                                 }),
                             ),
                             (None, Some(crop)) => job.session.render_page_region(job.page, crop, scale).map(Some),
@@ -16871,6 +16894,7 @@ impl RenderWorker {
                         // this one is of no use; or something more urgent is, and this
                         // waits its turn again.
                         Ok(None) => {
+                            given_up += 1;
                             if !pending.iter().any(|p| same_picture(p, &job)) {
                                 pending.push(job);
                             }
@@ -16878,6 +16902,7 @@ impl RenderWorker {
                         }
                         Err(e) => Err(e),
                     };
+                    given_up = 0;
                     let image = raster.map(|r| page_to_image(&r)).map_err(|e| e.to_string());
                     let took = started.elapsed();
                     // A thumbnail asked for while the page was drawing counts too.
@@ -16911,6 +16936,10 @@ impl RenderWorker {
         Some(RenderWorker { jobs, done, in_flight: HashMap::new(), failed: Default::default() })
     }
 }
+
+/// How many times in a row a render gives up because the window wants the engine. The next one
+/// is seen through, or a page would never be drawn under something that keeps asking.
+const GIVE_UP_AT_MOST: usize = 5;
 
 /// The render worker's next job, taken out of `pending` (oldest ask first).
 /// Only the newest ask for a page and kind is worth the time it takes — a zoom

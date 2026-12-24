@@ -805,7 +805,7 @@ impl PagifyApp {
             }
         }
         for command in &request.commands {
-            self.submit(command);
+            self.submit_after_opening(command);
         }
         if asking {
             // Found again by the question itself: the new tabs went in at the

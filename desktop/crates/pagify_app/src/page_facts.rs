@@ -225,6 +225,7 @@ impl FactsWorker {
                     let Some(job) = pending.pop() else { continue };
                     // The same page asked again for an older state: not worth reading.
                     pending.retain(|p| !(p.doc == job.doc && p.page == job.page));
+                    pdf_core::registry::give_way();
                     let facts = PageFacts::read(&job.session, job.page, job.epoch, job.generation, job.line_ends);
                     if reply.send(FactsDone { doc: job.doc, facts, page: job.page }).is_err() {
                         return;

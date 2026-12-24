@@ -203,6 +203,11 @@ impl Session {
                 .unwrap_or_default())
         })
         .map(|read| read.unwrap_or_default())?;
+        // Nearly every page: and asking for its frame loads the page whole, 1.2 s of a CAD
+        // one on the UI thread, again after every edit.
+        if items.is_empty() {
+            return Some(items);
+        }
         // Never waits: a frame that is not known and cannot be read now means
         // the badges are not drawn this frame, as when the engine is busy.
         let f = self.try_frame(page_index)?;

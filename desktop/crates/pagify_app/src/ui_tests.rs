@@ -1759,6 +1759,68 @@ fn hover_scroll_zoom_frame_times_on_a_real_file() {
     println!("{} slow frames of {frames}; {:?}", slow.len(), h.state().render_state.render_stats);
 }
 
+/// **The freeze reported from use on AutoCAD prints (2026-12-24)**, as it was met: heavy
+/// files opened one after the other, then a page of one copied and pasted into a light one,
+/// each while the engine is still drawing. Prints every call and frame that held the window
+/// for 50 ms or more.
+///
+/// ```text
+/// PAGIFY_BENCH_PDFS="<heavy>;<heavy>;<light>" PAGIFY_TRACE_LOCK=1 cargo test --release \
+///   -p pagify_app heavy_pages_open_copy_and_paste -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement: set PAGIFY_BENCH_PDFS and run with --ignored --nocapture"]
+fn heavy_pages_open_copy_and_paste_frame_times() {
+    let Some(list) = std::env::var_os("PAGIFY_BENCH_PDFS") else { return };
+    let list = list.to_string_lossy().into_owned();
+    let files: Vec<&str> = list.split(';').collect();
+    let began = std::time::Instant::now();
+    fn timed(what: &str, began: std::time::Instant, f: impl FnOnce()) {
+        let t = std::time::Instant::now();
+        f();
+        if t.elapsed().as_millis() >= 50 {
+            println!("[{:6.2} s] HELD {:5} ms: {what}", began.elapsed().as_secs_f32(), t.elapsed().as_millis());
+        }
+    }
+    fn frames(h: &mut Harness<'static, PagifyApp>, what: &str, began: std::time::Instant, seconds: f32) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds);
+        while std::time::Instant::now() < until {
+            timed(what, began, || h.run_steps(1));
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+    }
+    let mut app = PagifyApp::new(None);
+    app.render_state.async_render = true;
+    app.waiting.on = true;
+    let mut h = harness_of(app);
+    h.run_steps(2);
+    for (n, file) in files.iter().enumerate() {
+        timed(&format!("open file {n}"), began, || h.state_mut().open(file));
+        frames(&mut h, &format!("frame after opening file {n}"), began, 3.0);
+    }
+    // The newest tab is the leftmost: the light file is tab 0, the first heavy one the last.
+    let last = h.state().tabs.len() - 1;
+    h.state_mut().active_tab = last;
+    frames(&mut h, "frame on the heavy tab", began, 1.0);
+    h.state_mut().tab_mut().organize.organize_selected = vec![0];
+    timed("copy", began, || {
+        h.state_mut().pages(PageDeed::Copy);
+    });
+    frames(&mut h, "frame after copy", began, 1.0);
+    h.state_mut().active_tab = 0;
+    frames(&mut h, "frame on the light tab", began, 1.0);
+    timed("paste", began, || {
+        h.state_mut().pages(PageDeed::Paste);
+    });
+    frames(&mut h, "frame after paste", began, 25.0);
+    let pasted = h.state().tab().doc.as_ref().expect("doc").page_count;
+    println!("pages after paste: {pasted}; {:?}", h.state().render_state.render_stats);
+    for tab in &h.state().tabs {
+        let doc = tab.doc.as_ref().expect("doc");
+        println!("{} has pictures of pages {:?}", doc.session.path().display(), doc.caches.exact.keys().map(|k| k.0).collect::<Vec<_>>());
+    }
+}
+
 /// Which pictures of a page are thrown away: all but the nearest few.
 #[test]
 fn only_the_scales_nearest_the_current_one_are_kept() {

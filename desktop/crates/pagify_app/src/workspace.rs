@@ -95,10 +95,6 @@ impl crate::PagifyApp {
         std::process::exit(0);
     }
 
-    pub(crate) fn open(&mut self, path: &str) {
-        self.open_with(path, None)
-    }
-
     /// Open, asking for a password if the file turns out to need one.
     ///
     /// A refusal is not the right answer here. A great many working documents
@@ -246,7 +242,7 @@ impl crate::PagifyApp {
                 // Said once, on opening, and only when there is something wrong
                 // — otherwise selection silently doing nothing is left for the
                 // reader to work out.
-                self.report_text_layer(false);
+                self.check_text_layer();
                 self.tab_mut().view_state.scroll_pt = 0.0;
                 self.tab_mut().tool = None;
                 // A fresh document's own bookmarks, not whatever the last

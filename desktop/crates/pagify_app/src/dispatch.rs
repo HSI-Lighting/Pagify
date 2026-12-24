@@ -4,6 +4,7 @@
 //! `dispatch.rs`.
 
 use crate::hub;
+use crate::waiting::PageDeed;
 use crate::{
     signature_is_a_warning, signature_line, Awaiting, Closing, DrawKind, FindReplace, SignatureList,
     SignaturePad, SnippetList, Tab, Tool,
@@ -531,7 +532,7 @@ impl crate::PagifyApp {
                 });
             }
             Effect::CopyText => {
-                if !self.copy_organize_selection() && !self.copy_object_selection() {
+                if !self.pages(PageDeed::Copy) && !self.copy_object_selection() {
                     self.tab_mut().view_state.copy_wanted = true;
                 }
             }
@@ -542,8 +543,8 @@ impl crate::PagifyApp {
                 if let Some(outside) = outside {
                     let content = self.outside_content(outside);
                     self.pick_up(content);
-                } else if self.current_page_clipboard().is_some() {
-                    self.paste_organize_selection();
+                } else if self.pages_to_paste() {
+                    self.pages(PageDeed::Paste);
                 } else {
                     self.paste_object_selection();
                 }

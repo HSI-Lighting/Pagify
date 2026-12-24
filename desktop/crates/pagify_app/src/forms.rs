@@ -147,6 +147,7 @@ impl PagifyApp {
         self.settle_building();
         let now = self.undo_generation();
         let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else { return };
+        let away = self.waiting.on;
         let state = &mut self.tab_mut().panels.form;
         let mut adobe_only = false;
         if let Some((of, reading)) = &state.reading {
@@ -182,13 +183,15 @@ impl PagifyApp {
             let _ = tx.send(read_form(&session));
             ctx.request_repaint();
         };
-        if cfg!(test) {
+        // Here, in the tests that look at it straight after.
+        let here = cfg!(test) && !away;
+        if here {
             read();
         } else {
             std::thread::spawn(read);
         }
         state.reading = Some((now, reading));
-        if cfg!(test) {
+        if here {
             self.refresh_form(&egui::Context::default());
         }
     }
