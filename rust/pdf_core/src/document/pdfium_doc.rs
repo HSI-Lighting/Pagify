@@ -276,6 +276,10 @@ pub struct PdfiumDocument {
     /// appended edit reads from `written` has changed). `touch_annotation`
     /// is the lighter call that keeps the two apart.
     exact_content: bool,
+    /// How every page is turned, where that is known without PDFium: it loads
+    /// the whole page to answer. `None` until asked; `Some(None)` once a change
+    /// may have made what was known wrong.
+    turns: std::sync::Mutex<Option<Option<Vec<u8>>>>,
     /// Whether marks have been placed or taken off that `written` does not
     /// show. Its content is still good to append to, but only through PDFium's
     /// incremental save, which carries them; the bytes alone would lose them.
@@ -458,6 +462,36 @@ impl PdfiumDocument {
         self.dirty = true;
         self.exact_pending = false;
         self.exact_content = false;
+        self.know_turns(None);
+    }
+
+    fn know_turns(&self, turns: Option<Vec<u8>>) {
+        if let Ok(mut known) = self.turns.lock() {
+            *known = Some(turns.filter(|t| t.len() == self.page_count));
+        }
+    }
+
+    /// The file this was opened from, where it can be read as it stands.
+    fn file_as_opened(&self) -> Option<Vec<u8>> {
+        match &self.source {
+            DocumentSource::Path(path) if !self.already_secured && !self.repaired_on_open => std::fs::read(path).ok(),
+            _ => None,
+        }
+    }
+
+    /// Whether PDFium would be long loading `pages` next to writing the whole
+    /// file out and opening it again. A scan's page is a line of drawing and
+    /// loads at once however large the file is; a drawing's loads at about half
+    /// a second a megabyte, and a megabyte of file is written in a sixtieth.
+    // ponytail: judged from the file as opened, so a drawing behind a password or
+    // handed over as bytes is turned PDFium's slow way; estimate from
+    // `readable_bytes` if that is ever reported.
+    fn slow_to_load(&self, pages: &[usize]) -> bool {
+        self.file_as_opened().is_some_and(|bytes| {
+            crate::pdf::File::parse(&bytes)
+                .and_then(|file| crate::pdf::turn::drawing_bytes(&file, pages))
+                .is_ok_and(|drawing| drawing.saturating_mul(30) > bytes.len())
+        })
     }
 
     /// Record a change to a page's annotations only — a save is owed, but
@@ -558,6 +592,7 @@ impl PdfiumDocument {
         permissions: Option<crate::pdf::encrypt::Permissions>,
     ) -> Result<()> {
         let exact = base.exact.then(|| rewritten.clone());
+        let turns = crate::pdf::File::parse(&rewritten).and_then(|f| crate::pdf::turn::turns(&f)).ok();
         let reopened = Self::open_bytes(rewritten, None)?;
         self.document = reopened.document;
         self.page_count = reopened.page_count;
@@ -566,6 +601,7 @@ impl PdfiumDocument {
         }
         self.rearm_security(was_secured, plus, permissions);
         self.touch();
+        self.know_turns(turns);
         if let Some(exact) = exact {
             self.written = Some(exact);
             self.exact_pending = true;
@@ -840,6 +876,7 @@ impl PdfiumDocument {
             written: None,
             exact_pending: false,
             exact_content: true,
+            turns: Default::default(),
             marks_pending: false,
             repaired_on_open: false,
             typing_fonts: Vec::new(),
@@ -4679,6 +4716,28 @@ impl DocumentMut for PdfiumDocument {
         Ok(())
     }
 
+    fn turn_pages(&mut self, pages: &[usize], quarters: i32) -> Result<()> {
+        for &index in pages {
+            self.validate_page_index(index)?;
+        }
+        let (was_secured, plus, permissions) = (self.already_secured, self.secure_plus, self.permissions());
+        let base = if self.exact_bytes().is_some() || self.slow_to_load(pages) { self.edit_base().ok() } else { None };
+        let rewritten = base.and_then(|base| {
+            let file = crate::pdf::File::parse(&base.bytes).ok()?;
+            let replacements = crate::pdf::turn::turn(&file, self.page_count, pages, quarters).ok()?;
+            let rewritten = Self::write_edit(&base, &file, &replacements, &[]).ok()?;
+            Some((base, rewritten))
+        });
+        if let Some((base, rewritten)) = rewritten {
+            return self.adopt_edit(&base, rewritten, was_secured, plus, permissions);
+        }
+        for &index in pages {
+            let to = (i32::from(self.page_rotation(index)?) + quarters).rem_euclid(4);
+            self.set_page_rotation(index, to as u8)?;
+        }
+        Ok(())
+    }
+
     fn set_page_rotation(&mut self, index: usize, quarter_turns: u8) -> Result<()> {
         self.validate_page_index(index)?;
         let page_index = i32::try_from(index).map_err(|_| {
@@ -6764,6 +6823,17 @@ impl DocumentMut for PdfiumDocument {
 
     fn page_rotation(&self, index: usize) -> Result<u8> {
         self.validate_page_index(index)?;
+        let asked = self.turns.lock().map_or(true, |known| known.is_some());
+        if !asked {
+            // Nothing has been changed yet, so the file on disk is the document.
+            let read = |bytes: Vec<u8>| crate::pdf::turn::turns(&crate::pdf::File::parse(&bytes).ok()?).ok();
+            self.know_turns(self.file_as_opened().and_then(read));
+        }
+        if let Ok(Some(Some(turns))) = self.turns.lock().as_deref() {
+            if let Some(turn) = turns.get(index) {
+                return Ok(*turn);
+            }
+        }
         let page_index = i32::try_from(index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {index} is out of range"))
         })?;

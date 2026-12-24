@@ -124,6 +124,7 @@ impl Command {
             | Command::DeletePage { .. }
             | Command::InsertBlankPage { .. }
             | Command::SetPageRotation { .. }
+            | Command::TurnPages { .. }
             | Command::SetPageCrop { .. }
             | Command::SetPageSize { .. }
             | Command::ResizePages { .. }

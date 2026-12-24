@@ -15411,22 +15411,15 @@ impl PagifyApp {
         // among portrait sheets — and setting them all to one value straightens
         // some and turns others sideways.
         //
-        // Aside: PDFium reads the whole page to turn it, seconds on a heavy drawing.
+        // Aside: a heavy drawing takes a moment to write out.
         let what = if pages.len() == 1 { format!("Turning page {}", pages[0] + 1) } else { format!("Turning {} pages", pages.len()) };
         self.aside(what, move |session| {
-            let mut done = 0usize;
-            for page in &pages {
-                let from = session.page_rotation(*page).unwrap_or(0) as i32;
-                // Wrapped into 0–3, for negative quarter-turns too: `-1` is a
-                // quarter anticlockwise, not an error.
-                let to = (((from + quarters) % 4) + 4) % 4;
-                let turn = pdf_core::command::Command::SetPageRotation { index: *page, quarter_turns: to as u8 };
-                done += session.execute(turn).is_ok() as usize;
-            }
+            let count = pages.len();
+            let done = session.execute(pdf_core::command::Command::TurnPages { pages, quarters });
             Box::new(move |app| match done {
-                0 => app.say_error("nothing was rotated."),
-                1 => app.after_page_change("1 page rotated.".into()),
-                _ => app.after_page_change(format!("{done} pages rotated.")),
+                Err(e) => app.say_error(format!("nothing was rotated: {e}")),
+                Ok(_) if count == 1 => app.after_page_change("1 page rotated.".into()),
+                Ok(_) => app.after_page_change(format!("{count} pages rotated.")),
             })
         });
     }

@@ -1377,6 +1377,17 @@ pub trait DocumentMut {
     /// unrotated to begin with and silently wrong otherwise.
     fn page_rotation(&self, index: usize) -> Result<u8>;
 
+    /// Turn each of `pages` by `quarters` from the way it is now: clockwise, or
+    /// anticlockwise below nought. In one go, because a document may have to be
+    /// written out to do it.
+    fn turn_pages(&mut self, pages: &[usize], quarters: i32) -> Result<()> {
+        for &index in pages {
+            let to = (i32::from(self.page_rotation(index)?) + quarters).rem_euclid(4);
+            self.set_page_rotation(index, to as u8)?;
+        }
+        Ok(())
+    }
+
     /// The page's crop box, in page points with the origin at the **top left**
     /// — the same convention every other rectangle in this crate uses.
     ///

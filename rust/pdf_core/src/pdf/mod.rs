@@ -47,6 +47,7 @@ pub(crate) mod article;
 pub(crate) mod comment;
 pub mod measure;
 pub(crate) mod resize;
+pub(crate) mod turn;
 pub mod page_marks;
 pub mod review;
 pub mod secure_plus;

@@ -90,6 +90,12 @@ pub enum Command {
         index: usize,
         quarter_turns: u8,
     },
+    /// Turn pages from the way each one is now, so a landscape sheet among
+    /// portrait ones keeps its difference. One rewrite, and one undo.
+    TurnPages {
+        pages: Vec<usize>,
+        quarters: i32,
+    },
     /// Trim what a page shows, without discarding what is outside it.
     ///
     /// The crop box is a window onto the sheet, not a knife: the content beyond
@@ -608,6 +614,10 @@ pub enum UndoRecord {
         index: usize,
         quarter_turns: u8,
     },
+    TurnPages {
+        pages: Vec<usize>,
+        quarters: i32,
+    },
     SetPageCrop {
         index: usize,
         crop: crate::document::Rect,
@@ -809,6 +819,10 @@ impl Command {
                     index: *index,
                     quarter_turns: previous,
                 })
+            }
+            Command::TurnPages { pages, quarters } => {
+                doc.turn_pages(pages, *quarters)?;
+                Ok(UndoRecord::TurnPages { pages: pages.clone(), quarters: -quarters })
             }
             Command::SetPageCrop { index, crop } => {
                 // Read before the change, or undo restores what the command
@@ -1182,6 +1196,7 @@ impl Command {
                 format!("Edit text on page {}", page_index + 1)
             }
             Command::SetPageSize { index, .. } => format!("Resize page {}", index + 1),
+            Command::TurnPages { pages, .. } => format!("Rotate {} pages", pages.len()),
             Command::ResizePages { pages, .. } => format!("Resize {} pages", pages.len()),
             Command::MoveObject { page_index, .. } => format!("Move on page {}", page_index + 1),
             Command::MoveObjects { page_index, objects, .. } => {
@@ -1309,7 +1324,7 @@ impl Command {
             // Pieces come off the page: the raster from before is wrong.
             Command::ReplaceTextLines { page_index, .. } => vec![*page_index],
             Command::SetPageSize { index, .. } => vec![*index],
-            Command::ResizePages { pages, .. } => pages.clone(),
+            Command::TurnPages { pages, .. } | Command::ResizePages { pages, .. } => pages.clone(),
             // A mark changes one page and renumbers nothing, so the rest of the
             // cache survives — which matters, because marks are made far more
             // often than pages are moved.
@@ -1444,6 +1459,7 @@ impl UndoRecord {
                 index,
                 quarter_turns,
             } => doc.set_page_rotation(index, quarter_turns),
+            UndoRecord::TurnPages { pages, quarters } => doc.turn_pages(&pages, quarters),
             UndoRecord::SetPageCrop { index, crop } => doc.set_page_crop(index, crop),
             UndoRecord::SetTextRun { page_index, object, text, style } => {
                 doc.set_text_run_styled(page_index, object, &text, &style).map(|_| ())
