@@ -1309,7 +1309,7 @@ fn a_ruled_line_between_two_rows_stops_the_paragraph_there() {
         text: "Power Input:".to_string(),
         rect: pdf_core::document::Rect { left: 50.0, right: 150.0, top: 100.0, bottom: 112.0 },
         origin: pdf_core::document::Point { x: 50.0, y: 110.0 },
-        size: 10.0,
+        size: 10.0, axis: (1.0, 0.0), height: 10.0,
         color: pdf_core::document::Color { r: 0, g: 0, b: 0, a: 255 },
     };
     let value = pdf_core::document::TextRun {
@@ -1319,7 +1319,7 @@ fn a_ruled_line_between_two_rows_stops_the_paragraph_there() {
         // geometry alone calls this the next line of the same paragraph.
         rect: pdf_core::document::Rect { left: 50.0, right: 150.0, top: 116.0, bottom: 128.0 },
         origin: pdf_core::document::Point { x: 50.0, y: 126.0 },
-        size: 10.0,
+        size: 10.0, axis: (1.0, 0.0), height: 10.0,
         color: pdf_core::document::Color { r: 0, g: 0, b: 0, a: 255 },
     };
     let runs = vec![label.clone(), value.clone()];

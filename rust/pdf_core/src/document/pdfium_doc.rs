@@ -1453,7 +1453,7 @@ impl Document for PdfiumDocument {
         if wanted.is_empty() {
             return Ok(HashMap::new());
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let base = self.edit_base()?;
         let file = crate::pdf::File::parse(&base.bytes)?;
         let page = self.page_object(&file, page_index)?;
@@ -2024,12 +2024,15 @@ impl Document for PdfiumDocument {
                 Some((x, y)) => Point { x, y },
                 None => Point { x: left, y: bottom },
             };
+            let (axis, height) = direction_and_height(&text_object);
             runs.push(crate::document::TextRun {
                 object: index,
                 text: words,
                 rect: Rect { left, top, right, bottom },
                 origin,
                 size: effective_size(&text_object, page_turns(&page)),
+                axis,
+                height,
                 color: colour,
             });
         }
@@ -2418,7 +2421,7 @@ impl Document for PdfiumDocument {
             }
 
             if let Some(run) = self.text_run_at(page_index, object)? {
-                let height = self.page_size(page_index)?.height_pt;
+                let height = self.unturned_height(page_index)?;
                 let fonts = self.page_fonts(&file, &page);
                 let codes_in = |p: &content::Placed| -> usize {
                     let width = p
@@ -2551,7 +2554,7 @@ impl Document for PdfiumDocument {
         let operations = content::parse(&stream)?;
         let placed = content::placed(&operations);
         let states = content::states(&operations);
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
 
         let fonts = self.page_fonts(&file, &page);
         let codes_in = |p: &content::Placed| -> usize {
@@ -3046,7 +3049,7 @@ impl Document for PdfiumDocument {
             return Ok(());
         }
         // The anchor arrives top-left down; page space is bottom-left up.
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let (ax, ay) = (anchor.x, height - anchor.y);
         // Scale about the anchor: p' = (p − a)·S + a.
         let page_matrix = [sx, 0.0, 0.0, sy, ax * (1.0 - sx), ay * (1.0 - sy)];
@@ -3069,7 +3072,7 @@ impl Document for PdfiumDocument {
         }
         // The pivot arrives top-left down; page space is bottom-left up, where a
         // turn clockwise as seen is a negative angle.
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let (px, py) = (pivot.x, height - pivot.y);
         let (s, c) = (-degrees).to_radians().sin_cos();
         // p' = R(p − pivot) + pivot.
@@ -3195,7 +3198,7 @@ impl Document for PdfiumDocument {
 
         let pictures = self.images_on(page_index)?;
         let runs = self.text_runs(page_index)?;
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
 
         let was_secured = self.already_secured;
         let plus = self.secure_plus;
@@ -4319,6 +4322,7 @@ impl PdfiumDocument {
                 None => Point { x: left, y: bottom },
             };
 
+            let (axis, height) = direction_and_height(&text_object);
             runs.push(crate::document::TextRun {
                 object: index,
                 text: words,
@@ -4330,6 +4334,8 @@ impl PdfiumDocument {
                 // matter: `1 Tf` with the real size baked into the matrix,
                 // which `unscaled_font_size` alone would report as "1pt".
                 size: effective_size(&text_object, page_turns(&page)),
+                axis,
+                height,
                 color: colour,
             });
         }
@@ -4425,6 +4431,24 @@ fn effective_size(text: &pdfium_render::prelude::PdfPageTextObject, page_turns: 
         }
         Err(_) => scaled,
     }
+}
+
+/// Which way a text object reads, as [`crate::document::RunStyle::axis`] says it, and
+/// how tall it is set **across that direction**: `Tf` times the matrix's stretch
+/// that way. For text that is level in the page's own frame that is what
+/// `scaled_font_size` says; for any other, it is the size a reader would give it.
+fn direction_and_height(text: &pdfium_render::prelude::PdfPageTextObject) -> ((f32, f32), f32) {
+    let scaled = text.scaled_font_size().value;
+    let Ok(m) = text.matrix() else { return ((1.0, 0.0), scaled) };
+    let along = m.a().hypot(m.b());
+    if along < 1e-6 {
+        return ((1.0, 0.0), scaled);
+    }
+    let axis = (m.a() / along, 0.0 - m.b() / along);
+    if axis.0 > 0.0 && axis.1.abs() < 1e-3 {
+        return (axis, scaled);
+    }
+    (axis, (text.unscaled_font_size().value * (m.a() * m.d() - m.b() * m.c()) / along).abs())
 }
 
 /// A page's own `/Rotate`, in quarter turns clockwise.
@@ -5004,7 +5028,11 @@ impl DocumentMut for PdfiumDocument {
         // be the same number, or undo puts back something nobody asked for.
         let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
         unsafe { bindings.FPDFPageObj_GetMatrix(handle, &mut m) };
-        let vertical_scale = if m.d.abs() > 1e-6 { m.d } else { 1.0 };
+        // Text that is not level is stretched across its own direction, not down the page.
+        let along = m.a.hypot(m.b);
+        let level = m.a > 0.0 && m.b.abs() < 1e-3 * along;
+        let vertical_scale = if level || along < 1e-6 { m.d } else { ((m.a * m.d - m.b * m.c) / along).abs() };
+        let vertical_scale = if vertical_scale.abs() > 1e-6 { vertical_scale } else { 1.0 };
         let was = {
             let (x, y) = space.to_top_left(m.e, m.f);
             let mut size = 0.0f32;
@@ -5954,7 +5982,7 @@ impl DocumentMut for PdfiumDocument {
         if (from.x - to.x).hypot(from.y - to.y) < 0.5 {
             return Err(PdfError::InvalidArgument("that line has no length".into()));
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let painted = fill_line(from, to, height);
         self.append_to_page(page_index, &painted)
     }
@@ -5964,7 +5992,7 @@ impl DocumentMut for PdfiumDocument {
         if area.right <= area.left || area.bottom <= area.top {
             return Err(PdfError::InvalidArgument("that area has no size".into()));
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let painted = fill_box(area, height);
         self.append_to_page(page_index, &painted)
     }
@@ -6486,7 +6514,7 @@ impl DocumentMut for PdfiumDocument {
         if total == 0 {
             return Ok(0);
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
 
         // One append for the whole page rather than one per signature: each
         // append writes the document out and parses it again, which on a large
@@ -6672,7 +6700,7 @@ impl DocumentMut for PdfiumDocument {
         if size <= 0.0 {
             return Err(PdfError::InvalidArgument("that mark has no size".into()));
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let painted = fill_mark(mark, at, size, height);
         self.append_to_page(page_index, &painted)
     }
@@ -6765,7 +6793,7 @@ impl DocumentMut for PdfiumDocument {
         if area.right <= area.left || area.bottom <= area.top {
             return Err(PdfError::InvalidArgument("that area has no size".into()));
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let painted = mark(area, height, colour);
         self.append_to_page(page_index, &painted)
     }
@@ -7262,7 +7290,7 @@ impl DocumentMut for PdfiumDocument {
         } else {
             None
         };
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let mut edits: Vec<(std::ops::Range<usize>, Vec<u8>)> = Vec::new();
         for object in &marked {
             let cut = match order.get(object) {
@@ -7993,6 +8021,7 @@ impl PdfiumDocument {
             None => Point { x: left, y: bottom },
         };
 
+        let (axis, height) = direction_and_height(&text_object);
         Ok(Some(crate::document::TextRun {
             object,
             text: words,
@@ -8006,6 +8035,8 @@ impl PdfiumDocument {
             // bare one made that ratio 1 and a requested 9 pt a `9 Tf` under a
             // 9x matrix.
             size: effective_size(&text_object, page_turns(page)),
+            axis,
+            height,
             color: colour,
         }))
     }
@@ -8433,6 +8464,15 @@ fn glyph_stem_milli_em(bindings: &dyn PdfiumLibraryBindings, font: FPDF_FONT) ->
 }
 
 impl PdfiumDocument {
+    /// The page's height **as its content lays it out**, which every place handed to this
+    /// document is measured down from. [`Document::page_size`] is the page as it is shown:
+    /// on one turned a quarter by its own `/Rotate` that height is the width here, and
+    /// words looked for by it are looked for somewhere else.
+    fn unturned_height(&self, page_index: usize) -> Result<f32> {
+        let size = self.page_size(page_index)?;
+        Ok(if self.page_rotation(page_index)? % 2 == 1 { size.width_pt } else { size.height_pt })
+    }
+
     /// The text object at `object` on `page_index`, with the page handle that
     /// keeps it alive.
     ///
@@ -8640,7 +8680,7 @@ impl PdfiumDocument {
         if covered.is_empty() {
             return Err(PdfError::InvalidArgument("no text in that area".into()));
         }
-        let height = self.page_size(request.page_index)?.height_pt;
+        let height = self.unturned_height(request.page_index)?;
 
         let bytes = self
             .document
@@ -8852,7 +8892,7 @@ fn font_to_unicode(
             drawn: image_operators(operations, &names),
             pictures,
             painted: path_operators(operations),
-            height: self.page_size(page_index)?.height_pt,
+            height: self.unturned_height(page_index)?,
             shapes: shape_number.len(),
             shape_number,
             text_objects: self.text_objects_in_order(page_index).unwrap_or_default(),
@@ -9489,7 +9529,7 @@ fn font_to_unicode(
         use crate::pdf::content;
 
         let runs = self.text_runs(page_index)?;
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let bytes = self
             .document
             .save_to_bytes()
@@ -9650,7 +9690,7 @@ fn font_to_unicode(
         use crate::pdf::content;
 
         let object = run.object;
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
 
         // How many codes each show-text operator draws, which is what says
         // where this run's own operators stop — see `run_operators`.
@@ -9834,7 +9874,7 @@ fn font_to_unicode(
     ) -> Result<Vec<(std::ops::Range<usize>, Vec<u8>)>> {
         use crate::pdf::content;
 
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let fonts = self.page_fonts(file, page);
         let codes_in = |p: &content::Placed| -> usize {
             let width = p
@@ -10092,7 +10132,7 @@ fn font_to_unicode(
         };
 
         let census = self.object_census(page_index)?;
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let mut spans: Vec<Option<(usize, usize)>> = vec![None; census.len()];
 
         // Words, each by its own run.
@@ -10593,7 +10633,7 @@ fn font_to_unicode(
 
         if let Some(run) = self.text_run_at(page_index, object)? {
             let run = &run;
-            let height = self.page_size(page_index)?.height_pt;
+            let height = self.unturned_height(page_index)?;
             let fonts = self.page_fonts(file, page);
             let codes_in = |p: &content::Placed| -> usize {
                 let width = p
@@ -10743,7 +10783,7 @@ fn font_to_unicode(
         if objects.is_empty() {
             return Ok(out);
         }
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         let base = self.edit_base()?;
         let bytes = &base.bytes;
         let file = crate::pdf::File::parse(bytes)?;
@@ -10797,7 +10837,7 @@ fn font_to_unicode(
         let placed = content::placed(&operations);
 
         // The run's font resource, found as `exact_run_texts` finds it.
-        let height = self.page_size(page_index).ok()?.height_pt;
+        let height = self.unturned_height(page_index).ok()?;
         let run = self.text_runs_some(page_index, &HashSet::from([object])).ok()?.into_iter().next()?;
         let text_objects = self.text_objects_in_order(page_index).unwrap_or_default();
         let order = text_objects.binary_search(&object).ok().map(|which| (which, text_objects.len()));
@@ -10918,7 +10958,7 @@ fn font_to_unicode(
         // show-text operators, if the stream bears that out — see below.
         let order = self.text_order(page_index, object);
         let previous = run.text.clone();
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
         self.substituted = None;
 
         // Readable by *this* crate, which an encrypted document is not until
@@ -11089,16 +11129,16 @@ fn font_to_unicode(
         // bytes are already encoded in whatever font is drawing them.
         let drawing = swap.as_ref().map(|s| s.resource.clone()).unwrap_or_else(|| name.clone());
         // **`new_size`, like every size this crate hands a caller, is the
-        // effective size — `run.size`, not `found.size`.** `found.size` is
+        // effective size — `run.height`, not `found.size`.** `found.size` is
         // the raw `Tf` value this content-stream parse itself found, which
-        // is the one thing `Tf` can actually hold; `run.size` is the same
+        // is the one thing `Tf` can actually hold; `run.height` is the same
         // run read through `text_runs`, which folds in whatever stretch the
         // text matrix carries (see `set_text_run_styled`'s own `vertical_
-        // scale` doc). `run.size / found.size` is that stretch, recovered
+        // scale` doc). `run.height / found.size` is that stretch, recovered
         // without a second matrix read, and dividing the caller's request by
         // it is what turns "draw this run at 25pt" back into the raw number
         // `Tf` needs to actually produce 25pt.
-        let vertical_scale = if found.size.abs() > 1e-6 { run.size / found.size } else { 1.0 };
+        let vertical_scale = if found.size.abs() > 1e-6 { run.height / found.size } else { 1.0 };
         // Zero or negative asks nothing sensible of `Tf` and is treated the
         // same as "unchanged" — the same guard the slower, PDFium-driven
         // path already applies to a requested size.
@@ -11172,7 +11212,7 @@ fn font_to_unicode(
         // The effective size, matching every other size this crate hands a
         // caller — not `found.size`, the raw `Tf` value, for the same reason
         // `was.size` above is not the slower path's own raw read either.
-        Ok((previous, run.size))
+        Ok((previous, run.height))
     }
 
     /// Several runs on the same page, written in one pass — the batched
@@ -11259,7 +11299,7 @@ fn font_to_unicode(
         let t = std::time::Instant::now();
 
         self.substituted = None;
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
 
         let was_secured = self.already_secured;
         let plus = self.secure_plus;
@@ -11437,7 +11477,7 @@ fn font_to_unicode(
                 }
                 let at = found.origin.operation;
                 let state = states.get(at).ok_or(PdfError::Unsupported("that text's state cannot be read"))?;
-                let vertical_scale = if found.size.abs() > 1e-6 { run.size / found.size } else { 1.0 };
+                let vertical_scale = if found.size.abs() > 1e-6 { run.height / found.size } else { 1.0 };
                 let scale = if found.scale.abs() > 1e-6 { found.scale } else { 1.0 };
                 // Points on the page back to the units `Tf` takes.
                 let to_tf = |points: f32| if vertical_scale.abs() > 1e-6 { points / vertical_scale } else { points };
@@ -11643,7 +11683,7 @@ fn font_to_unicode(
                 });
                 results.push((
                     previous,
-                    crate::document::TextStyle { size: Some(run.size), ..Default::default() },
+                    crate::document::TextStyle { size: Some(run.height), ..Default::default() },
                 ));
                 continue;
             }
@@ -11653,7 +11693,7 @@ fn font_to_unicode(
                 self.choose_font(&file, bytes, &page, fonts_ref, &own, &wanted, requested_face, &mut batch)?;
 
             let drawing = swap.as_ref().map(|s| s.resource.clone()).unwrap_or_else(|| name.clone());
-            let vertical_scale = if found.size.abs() > 1e-6 { run.size / found.size } else { 1.0 };
+            let vertical_scale = if found.size.abs() > 1e-6 { run.height / found.size } else { 1.0 };
             let size = new_size
                 .filter(|s| *s > 0.0)
                 .map(|wanted| if vertical_scale.abs() > 1e-6 { wanted / vertical_scale } else { wanted })
@@ -11747,7 +11787,7 @@ fn font_to_unicode(
             }
             results.push((
                 previous,
-                crate::document::TextStyle { size: Some(run.size), ..Default::default() },
+                crate::document::TextStyle { size: Some(run.height), ..Default::default() },
             ));
         }
 
@@ -12222,7 +12262,7 @@ fn font_to_unicode(
             .cloned()
             .ok_or_else(|| PdfError::InvalidArgument("that is not a text run".into()))?;
         let previous = run.color;
-        let height = self.page_size(page_index)?.height_pt;
+        let height = self.unturned_height(page_index)?;
 
         let was_secured = self.already_secured;
         let plus = self.secure_plus;
@@ -20939,7 +20979,7 @@ mod order_tests {
             text: "words".into(),
             rect: Rect { left: x, top: y - 8.0, right: x + 40.0, bottom: y },
             origin: Point { x, y: y - 1.0 },
-            size: 10.0,
+            size: 10.0, axis: (1.0, 0.0), height: 10.0,
             color: Color { r: 0, g: 0, b: 0, a: 255 },
         }
     }
@@ -21298,7 +21338,7 @@ mod line_removal_tests {
             text: String::new(),
             rect,
             origin: Point { x: rect.left, y: rect.bottom },
-            size: 8.0,
+            size: 8.0, axis: (1.0, 0.0), height: 8.0,
             color: Color { r: 0, g: 0, b: 0, a: alpha },
         }
     }

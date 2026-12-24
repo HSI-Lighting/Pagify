@@ -100,6 +100,8 @@ fn inputs(page: &Page) -> Inputs {
             rect: o.rect,
             origin: Point { x: origin_x(o.rect.left, o.size, &o.text), y: o.baseline },
             size: o.size,
+            axis: (1.0, 0.0),
+            height: o.size,
             color: Color { r: o.rgb[0], g: o.rgb[1], b: o.rgb[2], a: 255 },
         });
         styles.insert(o.object, RunStyle { font: o.font, stem_milli_em: o.stem, axis: if o.rotated { (0.0, 1.0) } else { (1.0, 0.0) } });

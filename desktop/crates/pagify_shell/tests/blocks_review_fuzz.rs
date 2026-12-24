@@ -130,6 +130,8 @@ pub fn hostile_run(r: &mut Rng, id: usize, mode: u32) -> TextRun {
         text: TEXTS[r.int(TEXTS.len())].to_string(),
         rect: Rect { left: x, top: y, right: x + w, bottom: y + h },
         origin: Point { x: if mode == 0 { x } else { hostile_f32(r, 0.0, 600.0) }, y: if mode == 0 { y + h * 0.8 } else { hostile_f32(r, 0.0, 800.0) } },
+        axis: (1.0, 0.0),
+        height: 8.0,
         size: if mode == 0 { r.range(3.0, 20.0) as f32 } else { hostile_f32(r, -5.0, 40.0) },
         color: Color { r: r.int(256) as u8, g: r.int(256) as u8, b: r.int(256) as u8, a: if r.chance(0.1) { 0 } else { 255 } },
     }
@@ -306,7 +308,7 @@ impl GenPage {
             text: text.to_string(),
             rect,
             origin: Point { x: (x - lead) as f32, y: baseline as f32 },
-            size: size as f32,
+            size: size as f32, axis: (1.0, 0.0), height: size as f32,
             color: Color { r: look.rgb[0], g: look.rgb[1], b: look.rgb[2], a: 255 },
         });
         let (font, stem, face) = FONTS[look.font as usize % FONTS.len()];
@@ -649,12 +651,12 @@ pub fn weird_objects(pg: &mut GenPage, r: &mut Rng, o: &PageOpts) {
     let size = o.body;
     if r.chance(0.5) {
         let id = pg.id();
-        pg.runs.push(TextRun { object: id, text: "54mm".into(), rect: Rect { left: 20.0, top: 300.0, right: 26.0, bottom: 330.0 }, origin: Point { x: 26.0, y: 330.0 }, size: 0.0, color: Color { r: 0, g: 0, b: 0, a: 255 } });
+        pg.runs.push(TextRun { object: id, text: "54mm".into(), rect: Rect { left: 20.0, top: 300.0, right: 26.0, bottom: 330.0 }, origin: Point { x: 26.0, y: 330.0 }, size: 0.0, axis: (1.0, 0.0), height: 0.0, color: Color { r: 0, g: 0, b: 0, a: 255 } });
         pg.styles.insert(id, RunStyle { font: 1, stem_milli_em: Some(74), axis: (0.0, -1.0) });
     }
     if r.chance(0.4) {
         let id = pg.id();
-        pg.runs.push(TextRun { object: id, text: "invisible ocr layer".into(), rect: Rect { left: 100.0, top: 400.0, right: 180.0, bottom: 410.0 }, origin: Point { x: 100.0, y: 408.0 }, size: size as f32, color: Color { r: 0, g: 0, b: 0, a: 0 } });
+        pg.runs.push(TextRun { object: id, text: "invisible ocr layer".into(), rect: Rect { left: 100.0, top: 400.0, right: 180.0, bottom: 410.0 }, origin: Point { x: 100.0, y: 408.0 }, size: size as f32, axis: (1.0, 0.0), height: size as f32, color: Color { r: 0, g: 0, b: 0, a: 0 } });
     }
     if r.chance(0.4) && !pg.runs.is_empty() {
         let pick = r.int(pg.runs.len());
@@ -669,7 +671,7 @@ pub fn weird_objects(pg: &mut GenPage, r: &mut Rng, o: &PageOpts) {
     }
     if r.chance(0.3) {
         let id = pg.id();
-        pg.runs.push(TextRun { object: id, text: " ".into(), rect: Rect { left: 200.0, top: 500.0, right: 200.0, bottom: 508.0 }, origin: Point { x: 200.0, y: 507.0 }, size: size as f32, color: Color { r: 0, g: 0, b: 0, a: 255 } });
+        pg.runs.push(TextRun { object: id, text: " ".into(), rect: Rect { left: 200.0, top: 500.0, right: 200.0, bottom: 508.0 }, origin: Point { x: 200.0, y: 507.0 }, size: size as f32, axis: (1.0, 0.0), height: size as f32, color: Color { r: 0, g: 0, b: 0, a: 255 } });
     }
 }
 
@@ -1933,7 +1935,7 @@ use std::collections::HashMap;
 
 fn run(object: usize, text: &str, left: f32, base: f32) -> TextRun {
     let w = 4.5 * text.chars().count().max(1) as f32;
-    TextRun { object, text: text.to_string(), rect: Rect { left, top: base - 6.0, right: left + w, bottom: base + 1.5 }, origin: Point { x: left, y: base }, size: 8.0, color: Color { r: 0, g: 0, b: 0, a: 255 } }
+    TextRun { object, text: text.to_string(), rect: Rect { left, top: base - 6.0, right: left + w, bottom: base + 1.5 }, origin: Point { x: left, y: base }, size: 8.0, axis: (1.0, 0.0), height: 8.0, color: Color { r: 0, g: 0, b: 0, a: 255 } }
 }
 
 /// Objects of one line laid end to end (gap `gap` pt), ids from `first`.
@@ -2081,7 +2083,7 @@ fn v4_text_sentence_end_marks_are_ascii_only() {
 
 fn sized(object: usize, text: &str, left: f32, base: f32, size: f32) -> TextRun {
     let w = 0.5 * size * text.chars().count().max(1) as f32;
-    TextRun { object, text: text.to_string(), rect: Rect { left, top: base - 0.8 * size, right: left + w, bottom: base + 0.22 * size }, origin: Point { x: left - 0.05 * size, y: base }, size, color: Color { r: 0, g: 0, b: 0, a: 255 } }
+    TextRun { object, text: text.to_string(), rect: Rect { left, top: base - 0.8 * size, right: left + w, bottom: base + 0.22 * size }, origin: Point { x: left - 0.05 * size, y: base }, size, axis: (1.0, 0.0), height: size, color: Color { r: 0, g: 0, b: 0, a: 255 } }
 }
 
 #[test]
@@ -2483,7 +2485,7 @@ fn pg_measure(name: &str, pg: GenPage, guard: bool) -> Row {
 }
 
 fn plain_run(id: usize, text: &str, x: f32, base: f32, size: f32) -> TextRun {
-    TextRun { object: id, text: text.to_string(), rect: Rect { left: x, top: base - 0.8 * size, right: x + 0.55 * size * text.chars().count() as f32, bottom: base + 0.22 * size }, origin: Point { x: x - 0.05 * size, y: base }, size, color: Color { r: 0, g: 0, b: 0, a: 255 } }
+    TextRun { object: id, text: text.to_string(), rect: Rect { left: x, top: base - 0.8 * size, right: x + 0.55 * size * text.chars().count() as f32, bottom: base + 0.22 * size }, origin: Point { x: x - 0.05 * size, y: base }, size, axis: (1.0, 0.0), height: size, color: Color { r: 0, g: 0, b: 0, a: 255 } }
 }
 
 fn style_for(runs: &[TextRun]) -> HashMap<usize, RunStyle> {

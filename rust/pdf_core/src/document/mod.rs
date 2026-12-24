@@ -2925,6 +2925,11 @@ pub struct TextRun {
     /// with a screenshot. Carried here so a caller cannot have to guess.
     pub origin: Point,
     pub size: f32,
+    /// The way the words read, as [`RunStyle::axis`] says it: `(1.0, 0.0)` is level.
+    pub axis: (f32, f32),
+    /// How tall the words are set, whichever way they read. `size` where they are
+    /// level; for words on their side `size` is 0, which is what tells them apart.
+    pub height: f32,
     /// The colour it is drawn in.
     pub color: Color,
 }

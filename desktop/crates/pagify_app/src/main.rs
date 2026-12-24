@@ -23,6 +23,7 @@ mod snap;
 mod caches;
 mod dispatch;
 mod in_place;
+mod leaning;
 mod mac_open;
 mod nudge;
 mod update;
@@ -552,6 +553,8 @@ struct Doc {
     /// Everything about this document's pages that is cheaper to keep than
     /// to ask the engine for again — see [`caches::DocCaches`].
     caches: caches::DocCaches,
+    /// The document as the words being edited are level in it — see [`leaning`].
+    level: Option<Box<leaning::LevelView>>,
     /// Its pictures are made for Night Mode.
     night: bool,
 }
@@ -1857,6 +1860,9 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
 #[derive(Clone)]
 struct EditingRun {
     page: usize,
+    /// The way the words read on the page as it is shown, when that is not level. Every
+    /// place and size below is then told in the view in which they are ([`leaning`]).
+    axis: Option<leaning::Axis>,
     /// The first object of the first line that has one — `lines[0].0[0]`
     /// unless that line is drawn entirely as shapes and has no object. Kept
     /// alongside `lines` rather than derived from it at every use, since
@@ -14059,7 +14065,19 @@ impl PagifyApp {
         rect: pdf_core::document::Rect,
         text_color: pdf_core::document::Color,
     ) -> pdf_core::document::Color {
-        Self::background_at(self.page_raster_for_sampling(page).as_deref(), rect, text_color)
+        Self::background_at(self.page_raster_for_sampling(page).as_deref(), self.rect_as_shown(page, rect), text_color)
+    }
+
+    /// `rect` on the page as it is shown: itself, but for words edited in a view in
+    /// which they are level.
+    fn rect_as_shown(&self, page: usize, rect: pdf_core::document::Rect) -> pdf_core::document::Rect {
+        self.tab().doc.as_ref().map_or(rect, |d| d.session.shown_rect(page, rect))
+    }
+
+    /// Whether the open page's letters say nothing here: it is too heavy to read them, or
+    /// they lean, and an upright box round a leaning letter is not where it ends.
+    fn no_letters(&self, page: usize) -> bool {
+        self.tab().doc.as_ref().is_some_and(|d| d.session.is_leaning()) || self.page_weight(page).filter(page_is_heavy).is_some()
     }
 
     /// Whether a click landed on type the page *draws* as shapes: a path the
@@ -14134,6 +14152,7 @@ impl PagifyApp {
 
         self.tab_mut().edit.editing_run = Some(EditingRun {
             page,
+            axis: None,
             // No page object owns these words; they are shapes.
             object: usize::MAX,
             look_object: usize::MAX,
@@ -14379,6 +14398,11 @@ impl PagifyApp {
     /// would not go on, new lines that could not be added — moved the history, and
     /// its editor is **not** brought back: those words are on the page now.
     fn apply_editing_page(&mut self) -> bool {
+        let Some((page, axis)) = self.tab().edit.editing_run.as_ref().map(|e| (e.page, e.axis)) else { return false };
+        self.on_level(page, axis, Self::apply_level_editor)
+    }
+
+    fn apply_level_editor(&mut self) -> bool {
         let Some(mut edit) = self.tab_mut().edit.editing_run.take() else { return false };
         // A box dragged by its left edge has moved the run with it: the new
         // start is part of what is applied. From where the run started, not
@@ -16106,6 +16130,9 @@ impl PagifyApp {
     /// Where the words in `rect` show their ink on `page`: the left edge of the first mark and
     /// the right edge of the last, in page points.
     fn line_ink(&mut self, page: usize, rect: &pdf_core::document::Rect) -> Option<(f32, f32)> {
+        if self.tab().doc.as_ref().is_some_and(|d| d.session.is_leaning()) {
+            return Some((rect.left.min(rect.right), rect.left.max(rect.right)));
+        }
         let area = (rect.left, rect.top, rect.right, rect.bottom);
         let characters = self.characters(page)?;
         Some((characters.ink_left_in(area)?, characters.ink_right_in(area)?))
@@ -16122,6 +16149,10 @@ impl PagifyApp {
                 Some(edit) => edit.lines.iter().map(|(_, r)| (r.left, r.top, r.right, r.bottom)).collect(),
                 None => return Vec::new(),
             };
+        if self.tab().doc.as_ref().is_some_and(|d| d.session.is_leaning()) {
+            // Their own box ends where they do.
+            return areas.into_iter().map(|area| Some(area.0.max(area.2))).collect();
+        }
         if self.page_weight(page).filter(page_is_heavy).is_some() {
             return Vec::new();
         }
@@ -16144,7 +16175,7 @@ impl PagifyApp {
                     .collect(),
                 None => return Vec::new(),
             };
-        if self.page_weight(page).filter(page_is_heavy).is_some() {
+        if self.no_letters(page) {
             return Vec::new();
         }
         let Some(characters) = self.characters(page) else { return Vec::new() };
@@ -17305,6 +17336,25 @@ impl PagifyApp {
     /// where what is being replaced sits. A field somewhere else would mean
     /// holding the page in your head while you type.
     fn draw_run_editor(&mut self, ui: &mut egui::Ui, page: usize, view: PageView, textless: Option<&egui::TextureHandle>) {
+        if let Some(axis) = self.editing_axis(page) {
+            return self.draw_leaning_editor(ui, page, view, axis, textless);
+        }
+        let page_width = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(page)).map(|(width, _)| width);
+        self.draw_run_editor_in(ui, page, view, textless, page_width, None);
+    }
+
+    /// [`Self::draw_run_editor`], where the words are level: `view` is where their page
+    /// is, `page_width` how far a line may grow, and `turned` how what is drawn here is
+    /// put on the page, when it is not where it is drawn.
+    fn draw_run_editor_in(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: usize,
+        view: PageView,
+        textless: Option<&egui::TextureHandle>,
+        page_width: Option<f32>,
+        turned: Option<&leaning::Turned>,
+    ) {
         let (rotation, epoch, now) = (
             self.tab().view_state.rotation as u8,
             self.tab().doc.as_ref().map_or(0, |d| d.render_epoch),
@@ -17323,8 +17373,8 @@ impl PagifyApp {
         let cover = self.editor_cover(page);
         let ink_rights = self.line_ink_rights(page);
         let line_letters = self.line_letters(page);
-        let page_width = self.tab().doc.as_ref().and_then(|d| d.strip.size_of(page)).map(|(width, _)| width);
 
+        let session = self.tab().doc.as_ref().map(|d| d.session.clone());
         let Some(edit) = self.tab_mut().edit.editing_run.as_mut() else { return };
         if edit.page != page {
             return;
@@ -17774,6 +17824,9 @@ impl PagifyApp {
             if let (Some(picture), Some((galley, at)), true) =
                 (textless, edit.shown.as_ref(), in_place_now && cover.is_none() && edit.changed())
             {
+                let at = view.to_page(*at);
+                let at = pdf_core::document::Point { x: at.x as f32, y: at.y as f32 };
+                let at = session.as_ref().map_or(at, |s| s.shown_point(page, at));
                 settle = Some(in_place::Settling {
                     page,
                     epoch,
@@ -17781,7 +17834,8 @@ impl PagifyApp {
                     rotation,
                     picture: picture.clone(),
                     galley: galley.clone(),
-                    at_pt: ((at.x - view.origin.x) / view.scale, (at.y - view.origin.y) / view.scale),
+                    at_pt: (at.x, at.y),
+                    radians: turned.map_or(0.0, |t| t.radians()),
                     ink,
                     since: now,
                 });
@@ -19689,6 +19743,9 @@ mod wrap_hyphen_tests;
 /// looks the page already has, and (later in the file's life) writes the looks back.
 #[cfg(test)]
 mod edit_text_style_tests;
+
+#[cfg(test)]
+mod leaning_tests;
 
 /// The editor's blank glyphs: a letter the document's embedded subset maps but
 /// never drew must come out in the program's own face, not as nothing.

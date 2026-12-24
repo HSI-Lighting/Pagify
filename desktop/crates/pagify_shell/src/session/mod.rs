@@ -434,6 +434,8 @@ pub struct Session {
     generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Each page's frame, once read: see [`Session::frame`].
     frames: std::sync::Mutex<std::collections::HashMap<usize, pdf_core::document::frame::Frame>>,
+    /// The session this one is a second view of — see [`Session::level_for`].
+    level: Option<turned::Level>,
 }
 
 impl Session {
@@ -475,6 +477,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.level.is_some() {
+            return;
+        }
         registry::remove(self.handle);
     }
 }

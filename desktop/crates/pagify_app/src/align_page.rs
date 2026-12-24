@@ -297,6 +297,9 @@ impl PagifyApp {
                 e.lines.iter().flat_map(|(o, _)| o.iter().copied()).chain(e.twins.iter().flatten().copied()).collect();
             (e.page, e.rect, objects)
         };
+        // As the page shows it, which for words on their side is not how they are edited.
+        let axis = self.editing_axis(page);
+        let rect = self.on_level(page, axis, |app| app.rect_as_shown(page, rect));
         let size = self.page_size_of(page)?;
         let shown = self.characters(page).and_then(|c| c.ink_in((rect.left, rect.top, rect.right, rect.bottom))).unwrap_or(rect);
         let (dx, dy) = delta(shown, size, how);

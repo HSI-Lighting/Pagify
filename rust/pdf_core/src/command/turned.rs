@@ -165,7 +165,7 @@ fn carry_glyphs(glyphs: &mut [Glyph], f: Frame, back: bool) {
         g.y = p.y;
         // Angles in the app turn clockwise, as the page does: a glyph that
         // reads level on the turned page is rotated the other way on the sheet.
-        g.radians += if back { -f.quarter_radians() } else { f.quarter_radians() };
+        g.radians += if back { -f.radians() } else { f.radians() };
     }
 }
 

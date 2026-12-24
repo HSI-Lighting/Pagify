@@ -286,6 +286,8 @@ pub(crate) struct Settling {
     pub(crate) galley: Arc<egui::Galley>,
     /// Where the galley's corner is, in page points from the page's corner.
     pub(crate) at_pt: (f32, f32),
+    /// How far it is turned about that corner, clockwise.
+    pub(crate) radians: f32,
     pub(crate) ink: Color32,
     /// When it was last refreshed, `ctx.input(|i| i.time)`: it is let go of after [`SETTLE_SECS`].
     pub(crate) since: f64,

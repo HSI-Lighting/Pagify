@@ -166,7 +166,7 @@ mod tests {
             text: text.to_string(),
             rect: Rect { left, top: baseline - 6.0, right: left + w, bottom: baseline + 1.5 },
             origin: Point { x: left, y: baseline },
-            size: 8.0,
+            size: 8.0, axis: (1.0, 0.0), height: 8.0,
             color: Color { r: 10, g: 20, b: 30, a: 255 },
         }
     }
@@ -1475,6 +1475,7 @@ mod tests {
         let mut r = with_rect(tr(object, text, 0.0, 0.0), rect.0, rect.1, rect.2, rect.3);
         r.origin = Point { x: rect.0 - 0.4, y: baseline };
         r.size = size;
+        r.height = size;
         r
     }
 

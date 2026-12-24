@@ -99,27 +99,46 @@ impl crate::PagifyApp {
                 PickRun::Run(pb, run, unit) => (pb, run, unit),
                 PickRun::NoText(said) => return Ok(said),
             };
-        let unreadable = run.text.trim().is_empty();
-
-        // **Reported from use, with a screenshot: clicking near a rotated
-        // dimension label ("54mm", turned on its side next to a technical
-        // drawing) opened an editor that made no sense — a box a few points
-        // wide claiming to hold a whole word, one letter to a line.**
-        // `pdf_core::document::TextRun` carries no rotation angle at all, so
-        // this cannot be read directly; `looks_rotated` infers it from the
-        // box's own shape instead. Refused outright rather than opened
-        // wrong: every box, wrap and font-size computation from here down
-        // assumes the text reads left to right along the rect's own width,
-        // and a run turned on its side breaks that assumption at the root,
-        // not at any one place worth patching around.
-        if looks_rotated(&run.rect, run.text.trim().chars().count()) {
-            trace.path = PickPath::RefusedRotated;
-            return Err(
-                "that text is rotated on the page — editing rotated text is not \
-                 supported yet."
-                    .into(),
-            );
+        // **Words that are not level are picked, and edited, in a view of the page in
+        // which they are** (see `leaning`): everything from here down lays text out
+        // along the rect's own width. Read afresh in that view, paragraphs and all,
+        // unless the page is too heavy to read twice or the words lean at an angle,
+        // where only their own box is exact: then the clicked words alone.
+        if !crate::leaning::is_level(run.axis) && !self.tab().doc.as_ref().is_some_and(|d| d.session.is_level_view()) {
+            let axis = run.axis;
+            let picked = self.on_level(page, Some(axis), |app| {
+                let Some(session) = app.tab().doc.as_ref().map(|d| d.session.clone()) else { return Err("nothing open.".into()) };
+                if heavy.is_some() || session.is_leaning() {
+                    return app.open_run(page, None, session.level_run(page, run), None, heavy, trace);
+                }
+                let level = session.level_point(page, pdf_core::document::Point { x, y });
+                app.pick_text_run_traced(page, AppPoint::new(level.x as f64, level.y as f64), trace)
+            });
+            if let Some(edit) = self.tab_mut().edit.editing_run.as_mut().filter(|e| picked.is_ok() && e.page == page) {
+                edit.axis = Some(axis);
+            }
+            return picked;
         }
+        // Letters set one under another, each upright: no line to lay out.
+        if !crate::leaning::is_level(run.axis) || looks_rotated(&run.rect, run.text.trim().chars().count()) {
+            trace.path = PickPath::RefusedRotated;
+            return Err("those words are not on a straight line, so they cannot be edited here.".into());
+        }
+        self.open_run(page, pb, run, unit, heavy, trace)
+    }
+
+    /// Open what [`Self::pick_text_run_traced`] found under the click: the paragraph
+    /// `run` is in, or the run alone.
+    fn open_run(
+        &mut self,
+        page: usize,
+        pb: Option<std::rc::Rc<PageBlocks>>,
+        run: pdf_core::document::TextRun,
+        unit: Option<usize>,
+        heavy: Option<pdf_core::document::PageScale>,
+        trace: &mut PickTrace,
+    ) -> Result<String, String> {
+        let unreadable = run.text.trim().is_empty();
         // Persian, Arabic and Hebrew words cannot be written back yet (§56 of the
         // architecture document): refused before a box opens that draws them as
         // boxes and backwards, and an Apply that fails three confusing ways.
@@ -243,6 +262,7 @@ impl crate::PagifyApp {
         let opened = pagify_shell::line_styles::open_looks(&[vec![piece]], &readable_text, &dominant);
         self.tab_mut().edit.editing_run = Some(EditingRun {
             page,
+            axis: None,
             object: run.object,
             look_object: run.object,
             original: readable_text.clone(),
@@ -799,6 +819,7 @@ impl crate::PagifyApp {
         let align_was = pagify_shell::paragraph_align::detect(&inks, size, justify);
         let edit = EditingRun {
             page,
+            axis: None,
             object: seed_object,
             look_object,
             original: combined.clone(),
@@ -814,7 +835,7 @@ impl crate::PagifyApp {
             style: style.clone(),
             was: style,
             current_face: face_names.get(&look_object).cloned(),
-            background: Self::background_at(page_raster, union, color),
+            background: Self::background_at(page_raster, self.rect_as_shown(page, union), color),
             drawn: false,
             focused: false,
             box_resize: RunBox::default(),

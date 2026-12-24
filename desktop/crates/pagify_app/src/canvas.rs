@@ -526,6 +526,16 @@ impl crate::PagifyApp {
                 };
                 (outline, style)
             })
+            // Words that are not level belong to no paragraph as the page is shown, and
+            // a click opens them all the same.
+            .chain(blocks.runs.values().filter(|run| !crate::leaning::is_level(run.axis) && !run.text.trim().is_empty()).map(|run| {
+                let corner = |x: f32, y: f32| view.to_screen(AppPoint::new(x as f64, y as f64));
+                let r = &run.rect;
+                let on = |at: f32, a: f32, b: f32| (a.min(b)..=a.max(b)).contains(&at);
+                let lit = !editing && on(under.x as f32, r.left, r.right) && on(under.y as f32, r.top, r.bottom);
+                let outline = egui::Rect::from_two_pos(corner(r.left, r.top), corner(r.right, r.bottom)).expand(AIR_PT * view.scale);
+                (outline, if lit { BoxStyle::Lit } else { BoxStyle::Plain })
+            }))
             .collect()
     }
 
@@ -1159,7 +1169,8 @@ impl crate::PagifyApp {
                             let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                             ui.painter().image(look.picture.id(), rect, whole, egui::Color32::WHITE);
                             let at = origin + egui::vec2(look.at_pt.0, look.at_pt.1) * zoom;
-                            ui.painter().with_clip_rect(rect).galley(at, look.galley.clone(), look.ink);
+                            let words = egui::epaint::TextShape::new(at, look.galley.clone(), look.ink).with_angle(look.radians);
+                            ui.painter().with_clip_rect(rect).add(words);
                         } else if let Some((texture, exact)) = &picture {
                             let drawn = if *exact {
                                 let ppp = ctx.pixels_per_point();

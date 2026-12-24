@@ -348,7 +348,7 @@ fn the_look_is_the_font_most_of_the_text_is_set_in_even_when_every_font_has_the_
         text: text.to_string(),
         rect: Rect { left: 100.0, top, right: 100.0 + 5.0 * text.len() as f32, bottom: top + 10.0 },
         origin: pdf_core::document::Point { x: 100.0, y: top + 8.0 },
-        size: 8.0,
+        size: 8.0, axis: (1.0, 0.0), height: 8.0,
         color: pdf_core::document::Color { r: 0, g: 0, b: 0, a: 255 },
     };
     let runs = vec![run(0, "Head", 100.0), run(1, "the body of the paragraph", 112.0), run(2, "more body", 124.0)];
@@ -457,7 +457,7 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 
 /// **Every click leaves exactly one `pick` line in the session log, on
 /// whichever way it goes** — a paragraph, one run, a joined group, a word
-/// drawn as outlines, rotated text refused, nothing there — and the line
+/// drawn as outlines, rotated text, nothing there — and the line
 /// holds ids, counts, geometry and times, never a word of the page.
 #[test]
 fn every_click_writes_exactly_one_content_free_pick_line_to_the_session_log() {
@@ -544,7 +544,7 @@ fn every_click_writes_exactly_one_content_free_pick_line_to_the_session_log() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 
-    // -- rotated text, refused (needs the real file) ---------------------------
+    // -- rotated text, opened on its side (needs the real file) ---------------------------
     if !std::path::Path::new(CAMINO).is_file() {
         eprintln!("skipping the rotated-text case: CAMINO is not on this machine");
         return;
@@ -563,8 +563,9 @@ fn every_click_writes_exactly_one_content_free_pick_line_to_the_session_log() {
         return;
     };
     let (outcome, line) = click_logged(&mut camino, &log, page, centre(&run.rect));
-    assert!(outcome.expect_err("refused").contains("rotated"), "{line}");
-    assert_eq!(field(&line, "path"), "refused-rotated", "{line}");
+    assert!(outcome.is_ok(), "{outcome:?} {line}");
+    let edit = camino.tab().edit.editing_run.as_ref().expect("open");
+    assert!(edit.axis.is_some() && edit.buffer.contains(run.text.trim()), "{:?} is not {:?}", edit.buffer, run.text);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

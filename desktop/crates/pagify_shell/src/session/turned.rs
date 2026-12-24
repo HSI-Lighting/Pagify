@@ -8,8 +8,91 @@
 //! A page that is not turned has `Frame::NONE` and goes through untouched.
 use super::*;
 use pdf_core::document::frame::Frame;
+use pdf_core::document::{Point, Rect};
+
+/// What makes a session a view in which some words of a page are level.
+pub(crate) struct Level {
+    /// Holds the document open, and knows the page as it is shown.
+    of: std::sync::Arc<Session>,
+    page: usize,
+    axis: (f32, f32),
+}
 
 impl Session {
+    /// **The same document, seen so that words reading along `axis` on `page` are
+    /// level**: everything read through it comes back in that frame, and every
+    /// command given to it is carried back from it. What edits a line of text knows
+    /// only level text; words on their side, or on a page that was turned, are
+    /// edited through one of these.
+    pub fn level_for(self: &std::sync::Arc<Self>, page: usize, axis: (f32, f32)) -> Session {
+        Session {
+            handle: self.handle,
+            path: std::sync::Mutex::new(self.path()),
+            generation: self.generation.clone(),
+            frames: Default::default(),
+            level: Some(Level { of: self.clone(), page, axis }),
+        }
+    }
+
+    /// Whether this is such a view.
+    pub fn is_level_view(&self) -> bool {
+        self.level.is_some()
+    }
+
+    /// Whether this is such a view at an angle that is not a quarter turn: boxes of
+    /// anything but the level words themselves are then only roughly where they say.
+    pub fn is_leaning(&self) -> bool {
+        self.level.as_ref().is_some_and(|l| l.axis.0.abs() > 1e-3 && l.axis.1.abs() > 1e-3)
+    }
+
+    /// A point of this view, on the page as it is shown.
+    pub fn shown_point(&self, page: usize, p: Point) -> Point {
+        match &self.level {
+            Some(level) if level.page == page => level.of.frame(page).point(self.frame(page).point_back(p)),
+            _ => p,
+        }
+    }
+
+    /// The upright box, on the page as it is shown, round a box of this view.
+    pub fn shown_rect(&self, page: usize, r: Rect) -> Rect {
+        match &self.level {
+            Some(level) if level.page == page => level.of.frame(page).rect(self.frame(page).rect_back(r)),
+            _ => r,
+        }
+    }
+
+    /// The other way: a point of the page as it is shown, in this view.
+    pub fn level_point(&self, page: usize, p: Point) -> Point {
+        match &self.level {
+            Some(level) if level.page == page => self.frame(page).point(level.of.frame(page).point_back(p)),
+            _ => p,
+        }
+    }
+
+    /// Words read from the page as it is shown, as this view has them, without
+    /// reading the page again.
+    pub fn level_run(&self, page: usize, mut run: pdf_core::document::TextRun) -> pdf_core::document::TextRun {
+        let Some(level) = self.level.as_ref().filter(|l| l.page == page) else { return run };
+        let shown = level.of.frame(page);
+        run.rect = shown.rect_back(run.rect);
+        run.origin = shown.point_back(run.origin);
+        run.axis = shown.vector_back(run.axis);
+        self.frame(page).text_run(&mut run);
+        // The page's own frame leaves everything as it is, and here the words are level.
+        run.size = run.height;
+        run
+    }
+
+    fn level_frame(&self, page: usize) -> Option<Frame> {
+        let level = self.level.as_ref()?;
+        let shown = level.of.frame(page);
+        if level.page != page {
+            return Some(shown);
+        }
+        let size = self.page_size(page).ok()?;
+        Some(shown.levelled(level.axis, size.width_pt, size.height_pt))
+    }
+
     /// A page's frame, read once and kept until something that could change it
     /// (a page turned, cut, resized, moved, added or removed, or an undo of any
     /// of those) runs.
@@ -19,6 +102,10 @@ impl Session {
     /// kept, so a later call tries again.
     pub(crate) fn frame(&self, page: usize) -> Frame {
         if let Some(frame) = self.known_frame(page) {
+            return frame;
+        }
+        if let Some(frame) = self.level_frame(page) {
+            self.keep_frame(page, frame);
             return frame;
         }
         match registry::with_session(self.handle, |s| read_frame(s, page)) {
@@ -36,6 +123,9 @@ impl Session {
         if let Some(frame) = self.known_frame(page) {
             return Some(frame);
         }
+        if self.level.is_some() {
+            return Some(self.frame(page));
+        }
         match registry::try_with_session(self.handle, |s| read_frame(s, page))? {
             Ok(frame) => {
                 self.keep_frame(page, frame);
@@ -46,6 +136,9 @@ impl Session {
     }
 
     pub(crate) fn forget_frames(&self) {
+        if let Some(level) = &self.level {
+            level.of.forget_frames();
+        }
         if let Ok(mut frames) = self.frames.lock() {
             frames.clear();
         }

@@ -39,7 +39,7 @@ impl Session {
         })?;
 
         let generation = registry::with_session(handle, |s| Ok(s.history.generation_counter()))?;
-        Ok(Session { handle, path: std::sync::Mutex::new(path), generation, frames: Default::default() })
+        Ok(Session { handle, path: std::sync::Mutex::new(path), generation, frames: Default::default(), level: None })
     }
 
     /// The document as it is now, opened again on its own, in memory: for work
@@ -60,7 +60,7 @@ impl Session {
             Ok(Box::new(PdfiumDocument::open_bytes(bytes, None)?) as Box<dyn Document>)
         })?;
         let generation = registry::with_session(handle, |s| Ok(s.history.generation_counter()))?;
-        Ok(Session { handle, path: std::sync::Mutex::new(path), generation, frames: Default::default() })
+        Ok(Session { handle, path: std::sync::Mutex::new(path), generation, frames: Default::default(), level: None })
     }
 
     pub fn path(&self) -> PathBuf {

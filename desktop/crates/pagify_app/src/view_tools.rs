@@ -185,6 +185,7 @@ impl DocTab {
                 page_count: doc.page_count,
                 labels: doc.labels.clone(),
                 caches,
+                level: None,
                 night: doc.night,
             },
             view,

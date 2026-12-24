@@ -124,7 +124,7 @@ fn a_box_char_maps_to_its_piece_through_a_mended_hyphen() {
         text: text.to_string(),
         rect: Rect { left: 100.0, top, right: 100.0 + 5.0 * text.len() as f32, bottom: top + 10.0 },
         origin: Point { x: 100.0, y: top + 8.0 },
-        size: 8.0,
+        size: 8.0, axis: (1.0, 0.0), height: 8.0,
         color: Color { r: 0, g: 0, b: 0, a: 255 },
     };
     let runs = vec![run(40, "sup\u{2}", 100.0), run(41, "port", 112.0)];

@@ -733,8 +733,13 @@ impl Tool {
             Tool::PickText => match points.first().copied() {
                 Some(at) => {
                     let said = app.pick_text_run(page, at);
+                    let axis = app.editing_axis(page);
+                    let level = app.on_level(page, axis, |app| {
+                        let p = pdf_core::document::Point { x: at.x as f32, y: at.y as f32 };
+                        app.tab().doc.as_ref().map(|d| d.session.level_point(page, p))
+                    });
                     if let Some(edit) = app.tab_mut().edit.editing_run.as_mut().filter(|e| e.page == page && !e.focused) {
-                        edit.caret_at = Some(at);
+                        edit.caret_at = level.map(|p| AppPoint::new(p.x as f64, p.y as f64));
                     }
                     said
                 }

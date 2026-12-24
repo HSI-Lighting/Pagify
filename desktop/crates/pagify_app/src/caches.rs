@@ -546,7 +546,7 @@ impl crate::PagifyApp {
                     text: String::new(),
                     rect,
                     origin: pdf_core::document::Point { x: rect.left, y: rect.bottom },
-                    size: 0.0,
+                    size: 0.0, axis: (1.0, 0.0), height: 0.0,
                     color: pdf_core::document::Color { r: 0, g: 0, b: 0, a: 255 },
                 })
                 .collect()
