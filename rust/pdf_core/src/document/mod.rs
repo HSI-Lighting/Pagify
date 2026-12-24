@@ -1206,6 +1206,11 @@ pub trait Document: Send + Sync {
         Ok(0)
     }
 
+    /// Whether the page read last may stay loaded for the next read of it, and let it go when
+    /// not. Off for a document nobody asked it of. Asked by the registry, whose lock and whose
+    /// one way to a change ([`Self::as_document_mut`]) are what make it safe.
+    fn keep_read_page(&mut self, _keep: bool) {}
+
     /// `Some` only for implementations that can mutate and save the file.
     ///
     /// Every mutation reaches a document through here and then through a

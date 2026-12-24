@@ -151,6 +151,7 @@ impl PagifyApp {
     /// Wait for what is being done aside, and finish it at the window.
     fn finish_aside(&mut self) {
         let Some(aside) = self.waiting.aside.take() else { return };
+        crate::busy_sign::doing(aside.what.clone());
         let after = aside.over.recv();
         self.end_aside(aside.doc, after.ok());
     }
@@ -334,6 +335,7 @@ impl PagifyApp {
             return;
         }
         if let Some(job) = self.waiting.jobs.pop_front() {
+            crate::busy_sign::doing(job.says());
             self.do_job(job);
         }
         if self.waiting.jobs.is_empty() {
@@ -432,10 +434,7 @@ impl PagifyApp {
                     let filled = match (left, usual) {
                         (Some(_), Some(usual)) => 0.0..=gone.as_secs_f32() / usual.as_secs_f32().max(0.001),
                         // Not known how far: a piece that runs along it.
-                        _ => {
-                            let at = gone.as_secs_f32() / 1.6 % 1.0 * 1.3;
-                            (at - 0.3).max(0.0)..=at.min(1.0)
-                        }
+                        _ => crate::busy_sign::running_piece(gone),
                     };
                     let x = |part: f32| egui::lerp(bar.x_range(), part);
                     let piece = egui::Rect::from_x_y_ranges(x(*filled.start())..=x(*filled.end()), bar.y_range());

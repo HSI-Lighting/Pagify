@@ -1050,6 +1050,7 @@ impl eframe::App for Hub {
     /// which is why what other launches handed over is taken here (see
     /// `instance`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::busy_sign::frame_begins();
         self.note_focus(ctx);
         let (claimed, noticed) = self.handover.take();
         for claimed in claimed {
@@ -1060,9 +1061,12 @@ impl eframe::App for Hub {
         if noticed {
             self.log_handover_results();
         }
+        // Not every one of these is followed by a `ui`.
+        crate::busy_sign::frame_ends(self.windows.first().and_then(|w| w.hwnd));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        crate::busy_sign::frame_begins();
         let ctx = ui.ctx().clone();
         self.mark_hints(&ctx);
         // The first window's `HWND` is known from the start, focused or not — a
@@ -1126,6 +1130,7 @@ impl eframe::App for Hub {
         if self.settle(&ctx) {
             PagifyApp::exit_program(self.pending_update.as_deref());
         }
+        crate::busy_sign::frame_ends(self.windows.first().and_then(|w| w.hwnd));
     }
 }
 

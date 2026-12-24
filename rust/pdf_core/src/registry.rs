@@ -207,12 +207,21 @@ pub fn with_session<T>(
 ) -> Result<T> {
     let mut guard = lock();
     let held = Held::new();
+    keep_a_page_of(&mut guard, handle);
     let session = guard
         .get_mut(&handle)
         .ok_or(PdfError::InvalidHandle(handle))?;
     let outcome = contained(|| f(session));
     drop(held);
     outcome
+}
+
+/// The document about to be used may keep the page it reads loaded, and no other may: a page
+/// of a heavy drawing takes hundreds of megabytes, so there is one at a time.
+fn keep_a_page_of(sessions: &mut HashMap<i64, DocumentSession>, handle: i64) {
+    for (other, session) in sessions {
+        session.document.keep_read_page(*other == handle);
+    }
 }
 
 /// The other half of what `PAGIFY_TRACE_LOCK` prints: who **held** the lock for 30 ms or
@@ -249,6 +258,7 @@ pub fn try_with_session<T>(
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
     };
+    keep_a_page_of(&mut guard, handle);
     let Some(session) = guard.get_mut(&handle) else {
         return Some(Err(PdfError::InvalidHandle(handle)));
     };

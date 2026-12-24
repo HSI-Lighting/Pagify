@@ -76,6 +76,7 @@ mod quick_tools;
 mod suggest;
 mod ribbon;
 mod view;
+mod busy_sign;
 mod waiting;
 mod workspace;
 mod system_fonts;
@@ -251,6 +252,7 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
+    busy_sign::watch();
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "Pagify",
@@ -7692,6 +7694,7 @@ impl PagifyApp {
     pub(crate) fn run_group_command(&mut self, commands: Vec<pdf_core::command::Command>) -> Result<(), String> {
         let Some(doc) = &self.tab_mut().doc else { return Err("nothing open.".into()) };
         let (what, started) = (commands.first().map(|c| c.description()).unwrap_or_default(), std::time::Instant::now());
+        busy_sign::doing(what.clone());
         let done = doc.session.execute(pdf_core::command::Command::Batch { commands });
         // Timed, so a slow group edit shows in the log rather than only as a
         // frozen window (0.1.79: "moving is still very slow").
@@ -13058,6 +13061,7 @@ impl PagifyApp {
     /// [`Self::pick_text_run_traced`] — a paragraph, one run, a joined group, a
     /// drawn word, a refusal, nothing there — is logged the same way.
     fn pick_text_run(&mut self, page: usize, at: AppPoint) -> Result<String, String> {
+        busy_sign::doing("Opening the text");
         let started = std::time::Instant::now();
         let mut trace = PickTrace::new(page, (at.x as f32, at.y as f32));
         let mut outcome = self.pick_text_run_traced(page, at, &mut trace);
@@ -14399,6 +14403,7 @@ impl PagifyApp {
     /// its editor is **not** brought back: those words are on the page now.
     fn apply_editing_page(&mut self) -> bool {
         let Some((page, axis)) = self.tab().edit.editing_run.as_ref().map(|e| (e.page, e.axis)) else { return false };
+        busy_sign::doing("Writing the text");
         self.on_level(page, axis, Self::apply_level_editor)
     }
 

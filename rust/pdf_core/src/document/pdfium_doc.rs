@@ -185,6 +185,9 @@ struct Wanted {
 type CachedVault = std::result::Result<Option<Vault>, String>;
 
 pub struct PdfiumDocument {
+    /// The page last read, still loaded: see [`Self::read_page`]. Before `document`, so
+    /// that it is closed before it.
+    kept: std::sync::Mutex<Kept>,
     document: PdfDocument<'static>,
     source: DocumentSource,
     page_count: usize,
@@ -410,7 +413,187 @@ struct EditBase {
 unsafe impl Send for PdfiumDocument {}
 unsafe impl Sync for PdfiumDocument {}
 
+/// See [`PdfiumDocument::read_page`].
+#[derive(Default)]
+struct Kept {
+    /// Off unless the registry says so, and from the moment the document is to be changed.
+    on: bool,
+    page: Option<(i32, std::sync::Arc<PdfPage<'static>>)>,
+}
+
+/// A loaded page to read from, and never to change: others may be handed the same one.
+struct ReadPage {
+    /// Never closed through this: the handle is `page`'s, which closes it once.
+    raw: std::mem::ManuallyDrop<RawPage>,
+    page: std::sync::Arc<PdfPage<'static>>,
+}
+
+impl std::ops::Deref for ReadPage {
+    type Target = RawPage;
+    fn deref(&self) -> &RawPage {
+        &self.raw
+    }
+}
+
 impl PdfiumDocument {
+    fn remove_objects_read_once(&mut self, page_index: usize, objects: &[usize]) -> Result<()> {
+        use crate::pdf::content;
+
+        if objects.is_empty() {
+            return Ok(());
+        }
+
+        let was_secured = self.already_secured;
+        let plus = self.secure_plus;
+        let permissions = self.permissions();
+        let base = self.edit_base()?;
+        let bytes = &base.bytes;
+        let file = crate::pdf::File::parse(bytes)?;
+        let page = self.page_object(&file, page_index)?;
+        let (stream, _streams) = self.page_content(&file, &page)?;
+        let operations = content::parse_for_objects(&stream)?;
+        let placed = content::placed(&operations);
+
+        let spans = self.span_tables(page_index, &file, &page, &operations, &placed)?;
+        let fonts = self.page_fonts(&file, &page);
+        let codes_in = |p: &content::Placed| -> usize {
+            let width = p
+                .font
+                .as_ref()
+                .zip(fonts.as_ref())
+                .and_then(|(name, dict)| code_width(&file, dict, name))
+                .unwrap_or(1)
+                .max(1);
+            content::pieces(&operations[p.origin.operation])
+                .iter()
+                .map(|piece| match piece {
+                    content::Piece::Codes(bytes) => bytes.len() / width,
+                    content::Piece::Kern(_) => 0,
+                })
+                .sum()
+        };
+
+        let mut byte_ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(objects.len());
+
+        for &object in objects {
+            let span = self.operator_span(page_index, object, &spans, &codes_in)?;
+
+            let from = operations[span.start].span.start;
+            let to = operations[span.end - 1].span.end;
+            byte_ranges.push(from..to);
+        }
+
+        let edits: Vec<(std::ops::Range<usize>, Vec<u8>)> =
+            byte_ranges.into_iter().map(|r| (r, Vec::new())).collect();
+        let edited = content::splice(&stream, &edits);
+
+        let (replacements, extra) = self.own_content_replacements(&file, page_index, &page, &edited)?;
+        let rewritten = Self::write_edit(&base, &file, &replacements, &extra)?;
+        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)
+    }
+
+    /// Move an object by writing around its own operators, or `false` where that declines it.
+    fn move_in_stream(&mut self, page_index: usize, page_number: i32, object: usize, by: Point) -> Result<bool> {
+        // **One load of the page for what decides how the object moves**:
+        // whether it is a picture, the run of words it is, and the order of the
+        // page's words a run's move is planned with. Each was a load of its
+        // own, and on a CAD page of 720,000 lines a load is 0.8 s: a word moved
+        // there took 7 s, most of it loading the page again
+        // (`tests/edit_cost.rs`). Read before anything is written, and let go
+        // of before the edit reopens the document.
+        let (picture, run, text_objects) = {
+            let raw = self.read_page(page_number)?;
+            let page = raw.page.clone();
+            let picture = Self::is_listed_picture(&raw, object)?;
+            let run = if picture { None } else { self.text_run_on(&page, object)? };
+            let text_objects = if run.is_some() { Self::text_objects_in_order_on(&raw).ok() } else { None };
+            (picture, run, text_objects)
+        };
+
+        // **A picture moves without PDFium's help.** Its drawing is one
+        // operator, and wrapping that operator cannot reach anything else — so
+        // there is no re-emission to guard against. See
+        // `move_picture_in_stream`; anything it cannot follow falls through to
+        // the guarded path below.
+        if picture {
+            match self.move_picture_in_stream(page_index, object, by) {
+                Ok(()) => return Ok(true),
+                Err(PdfError::Unsupported(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+
+        // **And so does a run of words.** Shifting the text matrix its
+        // operators draw under moves them and reaches nothing else, so this
+        // needs no re-emission either — see `move_run_in_stream` for the two
+        // operators it inserts and the cases it declines. What it declines
+        // falls through to the guarded path below, which still works and still
+        // refuses on a page it would rewrite.
+        //
+        // **`text_run_at`, not `text_runs().iter().any(...)`.** The full scan
+        // was exactly the cost `text_run_at` exists to avoid — asking "is
+        // this object a run of text" the expensive way, then answering the
+        // real question the cheap way right after, on a page with a few
+        // hundred runs paid for the whole list twice for no reason. Measured
+        // on a real page: this gate alone was ~800ms of what looked like a
+        // "move" taking a few seconds.
+        if let Some(run) = run {
+            match self.move_run_in_stream_with(page_index, by, run, text_objects) {
+                Ok(()) => return Ok(true),
+                Err(PdfError::Unsupported(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+
+        // **And so does a drawn shape.** Its operators are pure graphics, so
+        // `q`/`Q` around them is legal and reaches nothing else — see
+        // `move_path_in_stream`.
+        if self.path_ordinal(page_index, object)?.is_some() {
+            match self.move_path_in_stream(page_index, object, by) {
+                Ok(()) => return Ok(true),
+                Err(PdfError::Unsupported(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(false)
+    }
+
+    /// `edit`, whose reads of the page come before it writes, with the page loaded once for them.
+    /// It must write through [`Self::adopt_edit`], which lets the page go first, or not at all.
+    fn reading_once<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.keep_read_page(true);
+        let done = edit(self);
+        self.keep_read_page(false);
+        done
+    }
+
+    /// The page loaded, **once for all the reads of it that follow one another**.
+    ///
+    /// Reported from use on an AutoCAD print: "the app froze when i clicked the text". PDFium
+    /// parses a page's whole content on every load, 1.1 s for that one, and a click loaded it
+    /// three times to open one word and Apply three more to write it.
+    ///
+    /// Good only while nothing changes. Every change comes through
+    /// [`Document::as_document_mut`], which lets the page go and stops any being kept until
+    /// the registry hands the document out for its next call.
+    fn read_page(&self, number: i32) -> Result<ReadPage> {
+        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let page = match &kept.page {
+            Some((held, page)) if *held == number => page.clone(),
+            _ => {
+                kept.page = None;
+                let page = self.document.pages().get(number).map_err(|e| PdfError::Pdfium(e.to_string()))?;
+                let page = std::sync::Arc::new(page);
+                if kept.on {
+                    kept.page = Some((number, page.clone()));
+                }
+                page
+            }
+        };
+        let raw = std::mem::ManuallyDrop::new(RawPage { handle: page.page_handle() });
+        Ok(ReadPage { raw, page })
+    }
+
     /// How many imported-from documents this one is keeping alive.
     ///
     /// **For the regression test of the `Parent`-reference crash only**, not
@@ -591,6 +774,7 @@ impl PdfiumDocument {
         plus: bool,
         permissions: Option<crate::pdf::encrypt::Permissions>,
     ) -> Result<()> {
+        self.keep_read_page(false);
         let exact = base.exact.then(|| rewritten.clone());
         let turns = crate::pdf::File::parse(&rewritten).and_then(|f| crate::pdf::turn::turns(&f)).ok();
         let reopened = Self::open_bytes(rewritten, None)?;
@@ -858,6 +1042,7 @@ impl PdfiumDocument {
 
         let page_count = document.pages().len() as usize;
         Ok(PdfiumDocument {
+            kept: Default::default(),
             document,
             source,
             page_count,
@@ -991,6 +1176,14 @@ impl PdfiumDocument {
 }
 
 impl Document for PdfiumDocument {
+    fn keep_read_page(&mut self, keep: bool) {
+        let kept = self.kept.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.on = keep;
+        if !keep {
+            kept.page = None;
+        }
+    }
+
     fn backend_handle(&self) -> Option<usize> {
         Some(self.document.handle() as usize)
     }
@@ -1001,7 +1194,7 @@ impl Document for PdfiumDocument {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
 
-        let page = RawPage::open(self.document.handle(), page_number)?;
+        let page = self.read_page(page_number)?;
         let bindings = pdfium()?.bindings();
         let mut found = Vec::new();
 
@@ -1261,6 +1454,8 @@ impl Document for PdfiumDocument {
     }
 
     fn as_document_mut(&mut self) -> Option<&mut dyn DocumentMut> {
+        // What is read from here on may be read between two changes.
+        self.keep_read_page(false);
         Some(self)
     }
 
@@ -1296,7 +1491,7 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let bindings = pdfium()?.bindings();
         let mut found = Vec::new();
         // Groups wait their turn with how deep they are: a file can nest one in itself.
@@ -1346,7 +1541,7 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let space = raw.space()?;
         let bindings = pdfium()?.bindings();
 
@@ -1468,7 +1663,7 @@ impl Document for PdfiumDocument {
         } else {
             let page_number = i32::try_from(page_index)
                 .map_err(|_| PdfError::InvalidArgument(format!("page index {page_index} is out of range")))?;
-            Some(RawPage::open(self.document.handle(), page_number)?.space()?)
+            Some(self.read_page(page_number)?.space()?)
         };
         let text_objects = self.text_objects_in_order(page_index).unwrap_or_default();
         let codes_in = |p: &content::Placed| codes_drawn(&file, fonts.as_ref(), &operations, p);
@@ -1643,7 +1838,7 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let bindings = pdfium()?.bindings();
         let count = unsafe { bindings.FPDFPage_CountObjects(raw.handle) };
 
@@ -1699,7 +1894,7 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let bindings = pdfium()?.bindings();
         let count = unsafe { bindings.FPDFPage_CountObjects(raw.handle) };
 
@@ -1755,7 +1950,7 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        Self::page_scale_on(&RawPage::open(self.document.handle(), page_number)?)
+        Self::page_scale_on(&*self.read_page(page_number)?)
     }
 
     fn line_ends(&self, page_index: usize) -> Result<Vec<Point>> {
@@ -1767,7 +1962,7 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let space = raw.space()?;
         let bindings = pdfium()?.bindings();
         /// As deep into forms as [`Self::drawn_walk`] goes.
@@ -1853,24 +2048,19 @@ impl Document for PdfiumDocument {
         Ok(out)
     }
 
-    /// One load of the page for all four, the raw reads through the handle
-    /// of the `PdfPage` the other two need. Nothing outlives the call, so no
-    /// later edit can find a page read before it.
+    /// One load of the page for all four, whether or not it is kept after.
     fn page_reads(&self, page_index: usize) -> crate::document::PageReads {
         let page = self
             .validate_page_index(page_index)
             .ok()
             .and_then(|_| i32::try_from(page_index).ok())
-            .and_then(|number| self.document.pages().get(number).ok());
-        let Some(page) = page else { return crate::document::reads_apart(self, page_index) };
-        // Never closed: the handle is the `PdfPage`'s, which closes it once.
-        let raw = std::mem::ManuallyDrop::new(RawPage { handle: page.page_handle() });
-        let page = PdfiumPage { page };
+            .and_then(|number| self.read_page(number).ok());
+        let Some(raw) = page else { return crate::document::reads_apart(self, page_index) };
         crate::document::PageReads {
             scale: Self::page_scale_on(&raw),
             annotations: self.annotations_on(&raw),
-            links: Self::internal_links_on(&raw, &page.page),
-            characters: page.characters(),
+            links: Self::internal_links_on(&raw, &raw.page),
+            characters: characters_of(&raw.page),
         }
     }
 
@@ -1906,21 +2096,13 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let page = self
-            .document
-            .pages()
-            .get(page_number)
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
-        let space = {
-            let raw = RawPage::open(self.document.handle(), page_number)?;
-            raw.space()?
-        };
+        let page = self.read_page(page_number)?.page;
+        let raw = self.read_page(page_number)?;
+        let space = raw.space()?;
 
         let mut out = Vec::new();
-        for (index, object) in page.objects().iter().enumerate() {
-            if object.as_text_object().is_none() {
-                continue;
-            }
+        for (index, _) in text_objects_on(&raw)? {
+            let Some(object) = object_at(&page, index) else { continue };
             // Same area filter as `text_runs()` — nothing to have clicked on
             // otherwise.
             let Ok(bounds) = object.bounds() else { continue };
@@ -1959,11 +2141,7 @@ impl Document for PdfiumDocument {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
 
-        let page = self
-            .document
-            .pages()
-            .get(page_number)
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+        let page = self.read_page(page_number)?.page;
 
         self.text_run_on(&page, object)
     }
@@ -1983,34 +2161,19 @@ impl Document for PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let page = self
-            .document
-            .pages()
-            .get(page_number)
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+        let page = self.read_page(page_number)?.page;
 
-        let (space, origins) = {
-            let raw = RawPage::open(self.document.handle(), page_number)?;
-            let space = raw.space()?;
-            let bindings = pdfium()?.bindings();
-            let count = unsafe { bindings.FPDFPage_CountObjects(raw.handle) };
-            let mut origins = Vec::with_capacity(count.max(0) as usize);
-            for index in 0..count.max(0) {
-                let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
-                let handle = unsafe { bindings.FPDFPage_GetObject(raw.handle, index) };
-                let read = !handle.is_null()
-                    && unsafe { bindings.FPDFPageObj_GetMatrix(handle, &mut m) } != 0;
-                origins.push(read.then(|| space.to_top_left(m.e, m.f)));
-            }
-            (space, origins)
-        };
+        let raw = self.read_page(page_number)?;
+        let space = raw.space()?;
         let text_page = page.text().map_err(|e| PdfError::Pdfium(e.to_string()))?;
 
         let mut runs = Vec::new();
-        for (index, object) in page.objects().iter().enumerate() {
-            if !wanted.contains(&index) {
-                continue;
-            }
+        // The ones asked for, not every object of the page to find them among: a plan has a
+        // million and a half.
+        let mut wanted: Vec<usize> = wanted.iter().copied().collect();
+        wanted.sort_unstable();
+        for index in wanted {
+            let Some(object) = object_at(&page, index) else { continue };
             let Some(text_object) = object.as_text_object() else { continue };
             let words = text_page.for_object(text_object);
             let Ok(bounds) = object.bounds() else { continue };
@@ -2020,7 +2183,7 @@ impl Document for PdfiumDocument {
                 .fill_color()
                 .map(|c| Color { r: c.red(), g: c.green(), b: c.blue(), a: c.alpha() })
                 .unwrap_or(Color { r: 0, g: 0, b: 0, a: 255 });
-            let origin = match origins.get(index).copied().flatten() {
+            let origin = match drawn_from(&raw, &space, index) {
                 Some((x, y)) => Point { x, y },
                 None => Point { x: left, y: bottom },
             };
@@ -2051,7 +2214,7 @@ impl Document for PdfiumDocument {
             count: self.page_count,
         })?;
 
-        self.annotations_on(&RawPage::open(self.document.handle(), page_number)?)
+        self.annotations_on(&*self.read_page(page_number)?)
     }
 
     fn internal_links(&self, page_index: usize) -> Result<Vec<InternalLink>> {
@@ -2060,11 +2223,7 @@ impl Document for PdfiumDocument {
             index: page_index,
             count: self.page_count,
         })?;
-        let page = self
-            .document
-            .pages()
-            .get(number)
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+        let page = self.read_page(number)?.page;
         // The page's own handle for its boxes: this used to load it a second
         // time, which on a heavy page is a second parse of everything it draws.
         let raw = std::mem::ManuallyDrop::new(RawPage { handle: page.page_handle() });
@@ -2201,66 +2360,8 @@ impl Document for PdfiumDocument {
             PdfError::InvalidArgument(format!("object {object} is out of range"))
         })?;
 
-        // **One load of the page for what decides how the object moves**:
-        // whether it is a picture, the run of words it is, and the order of the
-        // page's words a run's move is planned with. Each was a load of its
-        // own, and on a CAD page of 720,000 lines a load is 0.8 s: a word moved
-        // there took 7 s, most of it loading the page again
-        // (`tests/edit_cost.rs`). Read before anything is written, and let go
-        // of before the edit reopens the document.
-        let (picture, run, text_objects) = {
-            let page = self.document.pages().get(page_number).map_err(|e| PdfError::Pdfium(e.to_string()))?;
-            let raw = std::mem::ManuallyDrop::new(RawPage { handle: page.page_handle() });
-            let picture = Self::is_listed_picture(&raw, object)?;
-            let run = if picture { None } else { self.text_run_on(&page, object)? };
-            let text_objects = if run.is_some() { Self::text_objects_in_order_on(&raw).ok() } else { None };
-            (picture, run, text_objects)
-        };
-
-        // **A picture moves without PDFium's help.** Its drawing is one
-        // operator, and wrapping that operator cannot reach anything else — so
-        // there is no re-emission to guard against. See
-        // `move_picture_in_stream`; anything it cannot follow falls through to
-        // the guarded path below.
-        if picture {
-            match self.move_picture_in_stream(page_index, object, by) {
-                Ok(()) => return Ok(()),
-                Err(PdfError::Unsupported(_)) => {}
-                Err(other) => return Err(other),
-            }
-        }
-
-        // **And so does a run of words.** Shifting the text matrix its
-        // operators draw under moves them and reaches nothing else, so this
-        // needs no re-emission either — see `move_run_in_stream` for the two
-        // operators it inserts and the cases it declines. What it declines
-        // falls through to the guarded path below, which still works and still
-        // refuses on a page it would rewrite.
-        //
-        // **`text_run_at`, not `text_runs().iter().any(...)`.** The full scan
-        // was exactly the cost `text_run_at` exists to avoid — asking "is
-        // this object a run of text" the expensive way, then answering the
-        // real question the cheap way right after, on a page with a few
-        // hundred runs paid for the whole list twice for no reason. Measured
-        // on a real page: this gate alone was ~800ms of what looked like a
-        // "move" taking a few seconds.
-        if let Some(run) = run {
-            match self.move_run_in_stream_with(page_index, by, run, text_objects) {
-                Ok(()) => return Ok(()),
-                Err(PdfError::Unsupported(_)) => {}
-                Err(other) => return Err(other),
-            }
-        }
-
-        // **And so does a drawn shape.** Its operators are pure graphics, so
-        // `q`/`Q` around them is legal and reaches nothing else — see
-        // `move_path_in_stream`.
-        if self.path_ordinal(page_index, object)?.is_some() {
-            match self.move_path_in_stream(page_index, object, by) {
-                Ok(()) => return Ok(()),
-                Err(PdfError::Unsupported(_)) => {}
-                Err(other) => return Err(other),
-            }
+        if self.reading_once(|doc| doc.move_in_stream(page_index, page_number, object, by))? {
+            return Ok(());
         }
 
         // **What the page says now, and a way back to it.**
@@ -2470,59 +2571,7 @@ impl Document for PdfiumDocument {
     /// object. One `content::splice` call removes every span at once, and
     /// one write-back commits the result.
     fn remove_objects(&mut self, page_index: usize, objects: &[usize]) -> Result<()> {
-        use crate::pdf::content;
-
-        if objects.is_empty() {
-            return Ok(());
-        }
-
-        let was_secured = self.already_secured;
-        let plus = self.secure_plus;
-        let permissions = self.permissions();
-        let base = self.edit_base()?;
-        let bytes = &base.bytes;
-        let file = crate::pdf::File::parse(bytes)?;
-        let page = self.page_object(&file, page_index)?;
-        let (stream, _streams) = self.page_content(&file, &page)?;
-        let operations = content::parse(&stream)?;
-        let placed = content::placed(&operations);
-
-        let spans = self.span_tables(page_index, &file, &page, &operations, &placed)?;
-        let fonts = self.page_fonts(&file, &page);
-        let codes_in = |p: &content::Placed| -> usize {
-            let width = p
-                .font
-                .as_ref()
-                .zip(fonts.as_ref())
-                .and_then(|(name, dict)| code_width(&file, dict, name))
-                .unwrap_or(1)
-                .max(1);
-            content::pieces(&operations[p.origin.operation])
-                .iter()
-                .map(|piece| match piece {
-                    content::Piece::Codes(bytes) => bytes.len() / width,
-                    content::Piece::Kern(_) => 0,
-                })
-                .sum()
-        };
-
-        let mut byte_ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(objects.len());
-
-        for &object in objects {
-            let span = self.operator_span(page_index, object, &spans, &codes_in)?;
-
-            let from = operations[span.start].span.start;
-            let to = operations[span.end - 1].span.end;
-            byte_ranges.push(from..to);
-        }
-
-        let edits: Vec<(std::ops::Range<usize>, Vec<u8>)> =
-            byte_ranges.into_iter().map(|r| (r, Vec::new())).collect();
-        let edited = content::splice(&stream, &edits);
-
-        let (replacements, extra) = self.own_content_replacements(&file, page_index, &page, &edited)?;
-        let rewritten = Self::write_edit(&base, &file, &replacements, &extra)?;
-        self.adopt_edit(&base, rewritten, was_secured, plus, permissions)
+        self.reading_once(|doc| doc.remove_objects_read_once(page_index, objects))
     }
 
     /// See [`crate::document::Document::split_run_into_characters`].
@@ -2759,7 +2808,7 @@ impl Document for PdfiumDocument {
             index: page_index,
             count: self.page_count,
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let space = raw.space()?;
         let bindings = pdfium()?.bindings();
         // Open once for the whole walk: `FPDFTextObj_GetText` needs one, and
@@ -3512,7 +3561,7 @@ impl Document for PdfiumDocument {
             index: page_index,
             count: self.page_count,
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let space = raw.space()?;
         let bindings = pdfium()?.bindings();
         let index = i32::try_from(object).map_err(|_| {
@@ -3551,11 +3600,7 @@ impl Document for PdfiumDocument {
             index: page_index,
             count: self.page_count,
         })?;
-        let page = self
-            .document
-            .pages()
-            .get(pdfium_index)
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+        let page = self.read_page(pdfium_index)?.page;
         let space = PageSpace::for_page(&page, page.height().value);
 
         let Some(page_object) = page.objects().iter().nth(object) else {
@@ -3590,7 +3635,7 @@ impl Document for PdfiumDocument {
             count: self.page_count,
         })?;
 
-        let page = RawPage::open(self.document.handle(), page_number)?;
+        let page = self.read_page(page_number)?;
         let space = page.space()?;
         let bindings = pdfium()?.bindings();
         let count = unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) };
@@ -3637,7 +3682,7 @@ impl Document for PdfiumDocument {
             count: self.page_count,
         })?;
 
-        let page = RawPage::open(self.document.handle(), page_number)?;
+        let page = self.read_page(page_number)?;
         let space = page.space()?;
         let bindings = pdfium()?.bindings();
         let count = unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) };
@@ -3702,7 +3747,7 @@ impl Document for PdfiumDocument {
             count: self.page_count,
         })?;
 
-        let page = RawPage::open(self.document.handle(), page_number)?;
+        let page = self.read_page(page_number)?;
         let space = page.space()?;
         let bindings = pdfium()?.bindings();
         let count = unsafe { bindings.FPDFPage_GetAnnotCount(page.handle) };
@@ -3744,7 +3789,7 @@ impl Document for PdfiumDocument {
             count: self.page_count,
         })?;
 
-        let page = RawPage::open(self.document.handle(), index)?;
+        let page = self.read_page(index)?;
         let count = unsafe { pdfium()?.bindings().FPDFPage_GetAnnotCount(page.handle) };
         Ok(count.max(0) as usize)
     }
@@ -3859,6 +3904,49 @@ impl PdfiumPage<'_> {
         }
         .map_err(|e| PdfError::Pdfium(e.to_string()))
     }
+}
+
+fn characters_of(page: &PdfPage<'_>) -> Result<PageCharacters> {
+    // The crop again, for the same reason as the runs: PDFium reports text
+    // geometry in MediaBox space while rendering from the CropBox.
+    let space = PageSpace::for_page(page, page.height().value);
+    let text = page
+        .text()
+        .map_err(|e| PdfError::Pdfium(e.to_string()))?;
+
+    let characters = text.chars();
+    let expected = characters.len() as usize;
+    let mut out = PageCharacters {
+        text: String::with_capacity(expected),
+        boxes: Vec::with_capacity(expected * 4),
+    };
+
+    for character in characters.iter() {
+        let Some(glyph) = character.unicode_char() else {
+            // A character PDFium cannot map to Unicode has nothing to copy
+            // and nothing to point at. Skipping it keeps the text and the
+            // boxes aligned, which is the only thing this type promises.
+            continue;
+        };
+
+        // Loose bounds rather than tight: a selection should cover the line's
+        // full height, so consecutive characters join into an unbroken band
+        // rather than a row of glyph-shaped bites.
+        let Ok(bounds) = character.loose_bounds() else {
+            continue;
+        };
+        let (left, top) = space.to_top_left(bounds.left().value, bounds.top().value);
+        let (right, bottom) = space.to_top_left(bounds.right().value, bounds.bottom().value);
+
+        out.text.push(glyph);
+        // Once per UTF-16 code unit, so a character outside the basic plane
+        // does not slide every box after it by one on the Kotlin side.
+        for _ in 0..glyph.len_utf16() {
+            out.boxes.extend_from_slice(&[left, top, right, bottom]);
+        }
+    }
+
+    Ok(out)
 }
 
 impl<'a> Page for PdfiumPage<'a> {
@@ -4151,47 +4239,7 @@ impl<'a> Page for PdfiumPage<'a> {
     }
 
     fn characters(&self) -> Result<PageCharacters> {
-        // The crop again, for the same reason as the runs: PDFium reports text
-        // geometry in MediaBox space while rendering from the CropBox.
-        let space = PageSpace::for_page(&self.page, self.page.height().value);
-        let text = self
-            .page
-            .text()
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
-
-        let characters = text.chars();
-        let expected = characters.len() as usize;
-        let mut out = PageCharacters {
-            text: String::with_capacity(expected),
-            boxes: Vec::with_capacity(expected * 4),
-        };
-
-        for character in characters.iter() {
-            let Some(glyph) = character.unicode_char() else {
-                // A character PDFium cannot map to Unicode has nothing to copy
-                // and nothing to point at. Skipping it keeps the text and the
-                // boxes aligned, which is the only thing this type promises.
-                continue;
-            };
-
-            // Loose bounds rather than tight: a selection should cover the line's
-            // full height, so consecutive characters join into an unbroken band
-            // rather than a row of glyph-shaped bites.
-            let Ok(bounds) = character.loose_bounds() else {
-                continue;
-            };
-            let (left, top) = space.to_top_left(bounds.left().value, bounds.top().value);
-            let (right, bottom) = space.to_top_left(bounds.right().value, bounds.bottom().value);
-
-            out.text.push(glyph);
-            // Once per UTF-16 code unit, so a character outside the basic plane
-            // does not slide every box after it by one on the Kotlin side.
-            for _ in 0..glyph.len_utf16() {
-                out.boxes.extend_from_slice(&[left, top, right, bottom]);
-            }
-        }
-
-        Ok(out)
+        characters_of(&self.page)
     }
 }
 
@@ -4221,38 +4269,12 @@ impl PdfiumDocument {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
 
-        let page = self
-            .document
-            .pages()
-            .get(page_number)
-            .map_err(|e| PdfError::Pdfium(e.to_string()))?;
-        // **The origins first, and the handle closed before the walk begins.**
-        //
-        // The matrix that says where a run is drawn from is only reachable
-        // through a raw page handle, and this function already holds one of
-        // PDFium's through `pages().get`. Two live handles on one page is the
-        // arrangement this file warns about elsewhere in as many words — see
-        // `set_text_run_styled` — so they are not held at once: everything the
-        // raw handle knows is read here and it is dropped.
-        let (space, origins, mut read_in_one_pass) = {
-            let raw = RawPage::open(self.document.handle(), page_number)?;
+        let page = self.read_page(page_number)?.page;
+        let (space, raw, text_objects, mut read_in_one_pass) = {
+            let raw = self.read_page(page_number)?;
             let space = raw.space()?;
             let bindings = pdfium()?.bindings();
-            let count = unsafe { bindings.FPDFPage_CountObjects(raw.handle) };
-            let mut origins = Vec::with_capacity(count.max(0) as usize);
-            let mut text_objects: Vec<(usize, FPDF_PAGEOBJECT)> = Vec::new();
-            for index in 0..count.max(0) {
-                let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
-                let handle = unsafe { bindings.FPDFPage_GetObject(raw.handle, index) };
-                let read = !handle.is_null()
-                    && unsafe { bindings.FPDFPageObj_GetMatrix(handle, &mut m) } != 0;
-                origins.push(read.then(|| space.to_top_left(m.e, m.f)));
-                if !handle.is_null()
-                    && unsafe { bindings.FPDFPageObj_GetType(handle) } == FPDF_PAGEOBJ_TEXT as i32
-                {
-                    text_objects.push((index as usize, handle));
-                }
-            }
+            let text_objects = text_objects_on(&raw)?;
             // **A large page's words are read in one pass over its characters,
             // not one pass per object** — see [`LINEAR_TEXT_READ_FROM`]. `None`
             // for a page that is not large, and for one whose characters could
@@ -4260,7 +4282,7 @@ impl PdfiumDocument {
             let words = (text_objects.len() > LINEAR_TEXT_READ_FROM)
                 .then(|| words_by_characters(bindings, raw.handle, &text_objects))
                 .flatten();
-            (space, origins, words)
+            (space, raw, text_objects, words)
         };
         // The text page is what turns a run's bytes into characters — the same
         // machinery extraction uses, so a run reads the way the rest of the
@@ -4271,7 +4293,8 @@ impl PdfiumDocument {
         };
 
         let mut runs = Vec::new();
-        for (index, object) in page.objects().iter().enumerate() {
+        for (index, _) in text_objects {
+            let Some(object) = object_at(&page, index) else { continue };
             let Some(text_object) = object.as_text_object() else { continue };
             // **Read through the text layer loaded above, once for the page.**
             // `text_object.text()` loads a text layer of its own on every
@@ -4315,7 +4338,7 @@ impl PdfiumDocument {
 
             // Where the text is drawn from, which is the matrix's translation
             // — the baseline, not the top of the box above it.
-            let origin = match origins.get(index).copied().flatten() {
+            let origin = match drawn_from(&raw, &space, index) {
                 Some((x, y)) => Point { x, y },
                 // Better a point on the run than no run at all; the box's
                 // bottom-left is the closest thing to a baseline there is.
@@ -4356,7 +4379,7 @@ impl PdfiumDocument {
         let page_number = i32::try_from(page_index).map_err(|_| {
             PdfError::InvalidArgument(format!("page index {page_index} is out of range"))
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let bindings = pdfium()?.bindings();
         let count = unsafe { bindings.FPDFPage_CountObjects(raw.handle) };
         let mut text_objects: Vec<(usize, FPDF_PAGEOBJECT)> = Vec::new();
@@ -4398,6 +4421,32 @@ impl PdfiumDocument {
 /// proved. At 1,500 objects the per-object read costs about 66 ms; the datasheet's
 /// pages (883, 1,488 and 1,394 objects) stay on PDFium's own call.
 const LINEAR_TEXT_READ_FROM: usize = 1500;
+
+/// The text objects of a page with their numbers, the shapes passed over with one call each.
+fn text_objects_on(raw: &RawPage) -> Result<Vec<(usize, FPDF_PAGEOBJECT)>> {
+    objects_of_kind(raw, FPDF_PAGEOBJ_TEXT as i32)
+}
+
+fn objects_of_kind(raw: &RawPage, kind: i32) -> Result<Vec<(usize, FPDF_PAGEOBJECT)>> {
+    let bindings = pdfium()?.bindings();
+    let count = unsafe { bindings.FPDFPage_CountObjects(raw.handle) }.max(0);
+    let objects = (0..count).map(|index| (index as usize, unsafe { bindings.FPDFPage_GetObject(raw.handle, index) }));
+    let is_it = |h: FPDF_PAGEOBJECT| !h.is_null() && unsafe { bindings.FPDFPageObj_GetType(h) } == kind;
+    Ok(objects.filter(|(_, handle)| is_it(*handle)).collect())
+}
+
+fn object_at<'a>(page: &'a PdfPage<'a>, index: usize) -> Option<pdfium_render::prelude::PdfPageObject<'a>> {
+    page.objects().get(index).ok()
+}
+
+/// Where an object is drawn from: its matrix's translation, as shown.
+fn drawn_from(raw: &RawPage, space: &PageSpace, index: usize) -> Option<(f32, f32)> {
+    let bindings = pdfium().ok()?.bindings();
+    let mut m = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+    let handle = unsafe { bindings.FPDFPage_GetObject(raw.handle, i32::try_from(index).ok()?) };
+    let read = !handle.is_null() && unsafe { bindings.FPDFPageObj_GetMatrix(handle, &mut m) } != 0;
+    read.then(|| space.to_top_left(m.e, m.f))
+}
 
 /// A text object's size as drawn: `Tf` times the matrix's vertical scale.
 ///
@@ -8879,13 +8928,6 @@ fn font_to_unicode(
     ) -> Result<SpanTables<'a>> {
         let pictures = self.images_on(page_index)?;
         let names = self.image_names(file, page)?;
-        let mut shape_number = std::collections::HashMap::new();
-        for (index, drawn) in self.object_census(page_index)?.iter().enumerate() {
-            if drawn.kind as u32 == pdfium_render::prelude::FPDF_PAGEOBJ_PATH {
-                let next = shape_number.len();
-                shape_number.insert(index, next);
-            }
-        }
         Ok(SpanTables {
             operations,
             placed,
@@ -8893,8 +8935,7 @@ fn font_to_unicode(
             pictures,
             painted: path_operators(operations),
             height: self.unturned_height(page_index)?,
-            shapes: shape_number.len(),
-            shape_number,
+            shapes: self.shapes_in_order(page_index)?,
             text_objects: self.text_objects_in_order(page_index).unwrap_or_default(),
         })
     }
@@ -9655,7 +9696,7 @@ fn font_to_unicode(
         let file = crate::pdf::File::parse(&bytes)?;
         let page = self.page_object(&file, page_index)?;
         let (stream, _streams) = self.page_content(&file, &page)?;
-        let operations = content::parse(&stream)?;
+        let operations = content::parse_for_objects(&stream)?;
         let placed = content::placed(&operations);
         let states = content::states(&operations);
 
@@ -9844,7 +9885,7 @@ fn font_to_unicode(
         let file = crate::pdf::File::parse(&bytes)?;
         let page = self.page_object(&file, page_index)?;
         let (stream, _streams) = self.page_content(&file, &page)?;
-        let operations = content::parse(&stream)?;
+        let operations = content::parse_for_objects(&stream)?;
         let placed = content::placed(&operations);
         let states = content::states(&operations);
 
@@ -9942,7 +9983,7 @@ fn font_to_unicode(
             index: page_index,
             count: self.page_count,
         })?;
-        let raw = RawPage::open(self.document.handle(), page_number)?;
+        let raw = self.read_page(page_number)?;
         let space = raw.space()?;
         let bindings = pdfium()?.bindings();
 
@@ -10003,20 +10044,20 @@ fn font_to_unicode(
     /// Where a page object sits among that page's **paths**, and how many there
     /// are — the ordinal `path_operators` is indexed by.
     fn path_ordinal(&self, page_index: usize, object: usize) -> Result<Option<(usize, usize)>> {
-        use pdfium_render::prelude::FPDF_PAGEOBJ_PATH;
+        let shapes = self.shapes_in_order(page_index)?;
+        Ok(shapes.binary_search(&object).ok().map(|which| (which, shapes.len())))
+    }
 
-        let census = self.object_census(page_index)?;
-        let mut which = None;
-        let mut seen = 0usize;
-        for (index, drawn) in census.iter().enumerate() {
-            if drawn.kind as u32 == FPDF_PAGEOBJ_PATH {
-                if index == object {
-                    which = Some(seen);
-                }
-                seen += 1;
-            }
-        }
-        Ok(which.map(|w| (w, seen)))
+    /// The page objects that are shapes, in the order the page paints them.
+    fn shapes_in_order(&self, page_index: usize) -> Result<Vec<usize>> {
+        let page_number = i32::try_from(page_index).map_err(|_| PdfError::PageOutOfRange {
+            index: page_index,
+            count: self.page_count,
+        })?;
+        Ok(objects_of_kind(&*self.read_page(page_number)?, pdfium_render::prelude::FPDF_PAGEOBJ_PATH as i32)?
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect())
     }
 
     /// The page objects that are text, in the order PDFium lists them — which is
@@ -10030,7 +10071,7 @@ fn font_to_unicode(
             index: page_index,
             count: self.page_count,
         })?;
-        Self::text_objects_in_order_on(&RawPage::open(self.document.handle(), page_number)?)
+        Self::text_objects_in_order_on(&*self.read_page(page_number)?)
     }
 
     /// [`Self::text_objects_in_order`] on a page already loaded.
@@ -10386,7 +10427,7 @@ fn font_to_unicode(
         let file = crate::pdf::File::parse(&bytes).ok()?;
         let page = self.page_object(&file, page_index).ok()?;
         let (stream, _) = self.page_content(&file, &page).ok()?;
-        let operations = content::parse(&stream).ok()?;
+        let operations = content::parse_for_words(&stream).ok()?;
         let states = content::states(&operations);
         let names = self.image_names(&file, &page).ok()?;
         let drawn = image_operators(&operations, &names);
@@ -10688,6 +10729,10 @@ fn font_to_unicode(
     /// makes the page see `M`. A move is `M` = a translation; a resize about a
     /// point is a scale conjugated by that point.
     fn transform_in_stream(&mut self, page_index: usize, object: usize, page_matrix: [f32; 6]) -> Result<()> {
+        self.reading_once(|doc| doc.transform_in_stream_read_once(page_index, object, page_matrix))
+    }
+
+    fn transform_in_stream_read_once(&mut self, page_index: usize, object: usize, page_matrix: [f32; 6]) -> Result<()> {
         use crate::pdf::content;
 
         let was_secured = self.already_secured;
@@ -10698,7 +10743,7 @@ fn font_to_unicode(
         let file = crate::pdf::File::parse(&bytes)?;
         let page = self.page_object(&file, page_index)?;
         let (stream, _streams) = self.page_content(&file, &page)?;
-        let operations = content::parse(&stream)?;
+        let operations = content::parse_for_objects(&stream)?;
         let states = content::states(&operations);
         let placed = content::placed(&operations);
 
@@ -10948,15 +10993,17 @@ fn font_to_unicode(
         // `l` or `-` under half a point wide is not something to click, but it
         // is a text object with a place in the page's order like any other,
         // and a line with one on it must not be refused for it.
-        let run = self
-            .text_runs_some(page_index, &std::collections::HashSet::from([object]))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| PdfError::InvalidArgument("that is not a text run".into()))?;
+        self.keep_read_page(true);
+        let run = self.text_runs_some(page_index, &std::collections::HashSet::from([object]));
         // Where this object falls among the page's text objects, counting every
         // one: the operator that drew it is the same number among the stream's
         // show-text operators, if the stream bears that out — see below.
         let order = self.text_order(page_index, object);
+        self.keep_read_page(false);
+        let run = run?
+            .into_iter()
+            .next()
+            .ok_or_else(|| PdfError::InvalidArgument("that is not a text run".into()))?;
         let previous = run.text.clone();
         let height = self.unturned_height(page_index)?;
         self.substituted = None;
@@ -10973,7 +11020,7 @@ fn font_to_unicode(
         let (stream, _streams) = self.page_content(&file, &page)?;
         let fonts = self.page_fonts(&file, &page);
 
-        let operations = content::parse(&stream)?;
+        let operations = content::parse_for_words(&stream)?;
         let placed = content::placed(&operations);
 
         // **The baseline origin, not the box's corner** — see `run_operators`'s
@@ -11314,7 +11361,7 @@ fn font_to_unicode(
         let (stream, _streams) = self.page_content(&file, &page)?;
         let fonts = self.page_fonts(&file, &page);
 
-        let operations = content::parse(&stream)?;
+        let operations = content::parse_for_words(&stream)?;
         let placed = content::placed(&operations);
         // The state each operator draws in (horizontal scaling is read from it),
         // walked only when a line is to be stretched, a piece restyled in place, or the
@@ -11360,17 +11407,17 @@ fn font_to_unicode(
         });
         let wanted: std::collections::HashSet<usize> =
             edits.iter().map(|e| e.0).chain(removals.iter().copied()).chain(liked).collect();
-        let resolved: HashMap<usize, crate::document::TextRun> = self
-            .text_runs_some(page_index, &wanted)?
-            .into_iter()
-            .map(|run| (run.object, run))
-            .collect();
+        self.keep_read_page(true);
+        let resolved = self.text_runs_some(page_index, &wanted);
         // Every text object of the page, once for the whole batch, in the order
         // the page draws them. Where a requested object falls among them is the
         // number of the show-text operator that drew it, if the stream bears
         // that out — see `placed_by_order`. Not a `text_order` per edit: each of
         // those opens the page.
         let text_objects = self.text_objects_in_order(page_index).unwrap_or_default();
+        self.keep_read_page(false);
+        let resolved: HashMap<usize, crate::document::TextRun> =
+            resolved?.into_iter().map(|run| (run.object, run)).collect();
         let resolve_total = t_resolve.elapsed();
         // Every run on the page, read the first time a line needs counting to
         // be found (below) and kept for the rest of the batch.
@@ -12273,7 +12320,7 @@ fn font_to_unicode(
         let page = self.page_object(&file, page_index)?;
         let (stream, _streams) = self.page_content(&file, &page)?;
 
-        let operations = content::parse(&stream)?;
+        let operations = content::parse_for_words(&stream)?;
         let placed = content::placed(&operations);
 
         // The same lookup `set_run_in_stream` uses — by count where the stream
@@ -14688,8 +14735,8 @@ struct PageFacts<'d> {
     doc: &'d PdfiumDocument,
     page_index: usize,
     pictures: std::cell::OnceCell<Vec<crate::document::PageImage>>,
-    /// Object → which shape it is, and how many shapes there are.
-    shapes: std::cell::OnceCell<(HashMap<usize, usize>, usize)>,
+    /// The objects that are shapes, in order.
+    shapes: std::cell::OnceCell<Vec<usize>>,
     text_objects: std::cell::OnceCell<Vec<usize>>,
 }
 
@@ -14714,18 +14761,10 @@ impl<'d> PageFacts<'d> {
     /// `(which shape, how many shapes)`, as [`PdfiumDocument::path_ordinal`].
     fn path_ordinal(&self, object: usize) -> Result<Option<(usize, usize)>> {
         if self.shapes.get().is_none() {
-            let mut which = HashMap::new();
-            for (index, drawn) in self.doc.object_census(self.page_index)?.iter().enumerate() {
-                if drawn.kind as u32 == pdfium_render::prelude::FPDF_PAGEOBJ_PATH {
-                    let next = which.len();
-                    which.insert(index, next);
-                }
-            }
-            let count = which.len();
-            let _ = self.shapes.set((which, count));
+            let _ = self.shapes.set(self.doc.shapes_in_order(self.page_index)?);
         }
-        let (which, count) = self.shapes.get().expect("just set");
-        Ok(which.get(&object).map(|w| (*w, *count)))
+        let shapes = self.shapes.get().expect("just set");
+        Ok(shapes.binary_search(&object).ok().map(|which| (which, shapes.len())))
     }
 
     /// `(which text object, how many)`, as [`PdfiumDocument::text_order`].
@@ -17502,12 +17541,11 @@ struct SpanTables<'a> {
     /// The operations that paint each shape, and whether each also sets a clip.
     painted: Vec<(std::ops::Range<usize>, bool)>,
     height: f32,
-    /// For each object that is a shape: which shape it is, in the order the page
+    /// The objects that are shapes, in the order the page
     /// paints them. **Read once.** [`PdfiumDocument::path_ordinal`] walks every
     /// object on the page to answer for one, which for the hundreds a large
     /// redaction removes was seconds.
-    shape_number: std::collections::HashMap<usize, usize>,
-    shapes: usize,
+    shapes: Vec<usize>,
     /// The page's text objects, in drawing order — see [`PdfiumDocument::text_order`].
     text_objects: Vec<usize>,
 }
@@ -17515,7 +17553,7 @@ struct SpanTables<'a> {
 impl SpanTables<'_> {
     /// `(which shape, how many shapes)`, as [`PdfiumDocument::path_ordinal`].
     fn path_ordinal(&self, object: usize) -> Option<(usize, usize)> {
-        self.shape_number.get(&object).map(|which| (*which, self.shapes))
+        self.shapes.binary_search(&object).ok().map(|which| (which, self.shapes.len()))
     }
 
     /// `(which text object, how many)`, as [`PdfiumDocument::text_order`].

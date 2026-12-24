@@ -556,3 +556,43 @@ fn one_object_asked_to_move_two_ways_is_refused_and_nothing_moves() {
     assert!(CommandHistory::new(8).execute(Command::MoveObjectsEach { page_index: 0, moves }, &mut doc).is_err());
     assert_moved(&before, &top_level(&doc), &[], Point { x: 0.0, y: 0.0 });
 }
+
+/// **A page is loaded once for all the reads between two changes** (a heavy drawing takes a
+/// second to load, and one click loaded it three times), so what is read after a change has to
+/// be the changed page and not the one kept from before it.
+#[test]
+fn a_page_kept_between_reads_is_let_go_by_every_change() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    use pdf_core::{engine, registry};
+
+    let handle = registry::insert(Box::new(busy_page()));
+    let look = || {
+        let read = |d: &dyn Document| (d.drawn_objects(0).expect("drawn"), d.text_runs(0).expect("runs"));
+        // Twice, so that the second is from the kept page; then from one loaded for the asking.
+        let kept = registry::with_session(handle, |s| Ok([read(&*s.document), read(&*s.document)])).expect("read");
+        let fresh = registry::with_session(handle, |s| {
+            s.document.keep_read_page(false);
+            Ok(read(&*s.document))
+        });
+        let fresh = format!("{:?}", fresh.expect("read"));
+        assert_eq!(format!("{:?}", kept[0]), fresh);
+        assert_eq!(format!("{:?}", kept[1]), fresh);
+        fresh
+    };
+    let first = look();
+    let by = Point { x: 12.0, y: 7.0 };
+    // A shape, a word and the picture, moved and then taken off; each undone.
+    for object in [3, 31, 35] {
+        for change in [
+            Command::MoveObjects { page_index: 0, objects: vec![object], by },
+            Command::RemoveObjects { page_index: 0, objects: vec![object] },
+        ] {
+            registry::with_session(handle, |s| engine::execute(s, change)).expect("change");
+            assert_ne!(look(), first, "object {object}: the page reads as it did before the change");
+            registry::with_session(handle, engine::undo).expect("undo");
+            look();
+        }
+    }
+    assert!(registry::remove(handle));
+}

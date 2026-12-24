@@ -279,3 +279,49 @@ fn the_words_of_a_real_drawing_are_edited_whichever_way_they_read() {
         }
     }
 }
+
+/// **What selecting and changing things costs on a real drawing.** `PAGIFY_TRY` names the
+/// files, with `;` between them.
+#[test]
+#[ignore = "needs a drawing; prints what each step took"]
+fn what_selecting_on_a_real_drawing_costs() {
+    for path in std::env::var("PAGIFY_TRY").expect("PAGIFY_TRY").split(';') {
+        let mut app = PagifyApp::new(Some(path));
+        println!("{path}");
+        let step = |name: &str, app: &mut PagifyApp, run: &mut dyn FnMut(&mut PagifyApp) -> String| {
+            let started = std::time::Instant::now();
+            let said = run(app);
+            println!("  {name}: {:?} {}", started.elapsed(), said.chars().take(120).collect::<String>());
+        };
+        let session = app.tab().doc.as_ref().unwrap().session.clone();
+        let run = session.text_runs(0).expect("runs").into_iter().find(|r| r.text.trim().len() > 4).expect("words");
+        let at = middle(&run);
+        step("facts, as the worker reads them", &mut app, &mut |_| format!("{}", session.page_reads(0).is_ok()));
+        step("first hover with Edit Object", &mut app, &mut |app| format!("{:?}", app.thing_at(0, at, false).is_some()));
+        step("second hover", &mut app, &mut |app| format!("{:?}", app.thing_at(0, at, false).is_some()));
+        step("characters to select", &mut app, &mut |_| format!("{}", session.characters(0).map_or(0, |c| c.text().len())));
+        let commands = |object| {
+            let by = pdf_core::document::Point { x: 5.0, y: 5.0 };
+            [("move", Command::MoveObject { page_index: 0, object, by }), ("delete", Command::RemoveObjects { page_index: 0, objects: vec![object] })]
+        };
+        let shape = session.drawn_objects(0).ok().and_then(|d| d.first().map(|d| d.object));
+        for (what, object) in [("words", Some(run.object)), ("a shape", shape)] {
+            let Some(object) = object else { continue };
+            for (name, command) in commands(object) {
+                step(&format!("{name} {what}"), &mut app, &mut |_| format!("{:?}", session.execute(command.clone()).map(|_| ())));
+                step("  undone", &mut app, &mut |_| format!("{:?}", session.undo().map(|_| ())));
+            }
+        }
+    }
+}
+
+/// Here as well as in pdf_core, because this build deflates with another library than that one's
+/// own tests do, and it was this one that left a large page unreadable.
+#[test]
+fn a_large_page_deflated_in_pieces_reads_back() {
+    let page: Vec<u8> = (0..2_000_000u32).flat_map(|n| format!("{} w\n", n.wrapping_mul(2_654_435_761) >> 9).into_bytes()).collect();
+    let packed = pdf_core::pdf::content::encode(&page).expect("encode");
+    let mut dict = pdf_core::pdf::Dict(Vec::new());
+    dict.set(b"Filter", pdf_core::pdf::Object::Name(b"FlateDecode".to_vec()));
+    assert!(pdf_core::pdf::content::decode(&dict, &packed).expect("decode") == page);
+}

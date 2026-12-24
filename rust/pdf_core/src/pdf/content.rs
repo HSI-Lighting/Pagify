@@ -144,6 +144,18 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Operation>> {
 /// `0 w … m … l S`, and keeping every one to ask which fonts are used took a save three
 /// seconds a page, twice over (2026-12-24).
 pub fn parse_only(bytes: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Result<(Vec<Operation>, Vec<std::ops::Range<usize>>)> {
+    parse_some(bytes, |o| if wanted(o) { Keep::Whole } else { Keep::Nothing })
+}
+
+/// What [`parse_some`] keeps of an operation.
+enum Keep {
+    Nothing,
+    /// The operator and where it lies, its operands left out.
+    Place,
+    Whole,
+}
+
+fn parse_some(bytes: &[u8], keep: impl Fn(&[u8]) -> Keep) -> Result<(Vec<Operation>, Vec<std::ops::Range<usize>>)> {
     let mut lexer = Lexer::new(bytes, 0);
     let (mut out, mut between) = (Vec::new(), Vec::new());
     // Where the operands of the next operator begin, once there is one.
@@ -178,16 +190,47 @@ pub fn parse_only(bytes: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Result<(Vec<O
                 }
                 operator => {
                     let from = start.take().unwrap_or(at);
-                    if wanted(operator) {
-                        for mut op in parse(&bytes[from..lexer.at])? {
-                            op.span = op.span.start + from..op.span.end + from;
-                            out.push(op);
+                    match keep(operator) {
+                        Keep::Nothing => {}
+                        Keep::Place => {
+                            out.push(Operation { operator: operator.to_vec(), operands: Vec::new(), span: from..lexer.at })
+                        }
+                        Keep::Whole => {
+                            for mut op in parse(&bytes[from..lexer.at])? {
+                                op.span = op.span.start + from..op.span.end + from;
+                                out.push(op);
+                            }
                         }
                     }
                 }
             },
         }
     }
+}
+
+/// [`parse`] for a change to a page's words: without the operators that only build and paint
+/// paths, which are nearly all of a drawing and never bear on its words. All of them where
+/// the page has rules this app drew under its words, which are found by their paths.
+pub fn parse_for_words(bytes: &[u8]) -> Result<Vec<Operation>> {
+    if bytes.windows(10).any(|w| w == b"PagifyRule") {
+        return parse(bytes);
+    }
+    let path = |o: &[u8]| {
+        matches!(
+            o,
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
+                | b"n" | b"W" | b"W*" | b"w" | b"J" | b"j" | b"M" | b"d" | b"i" | b"ri" | b"sh"
+        )
+    };
+    Ok(parse_only(bytes, |o| !path(o))?.0)
+}
+
+/// [`parse`] for a change to things on the page: every operation, those that only draw a path
+/// or set its pen without their numbers, which nothing here asks for and which are most of
+/// what reading a drawing takes.
+pub fn parse_for_objects(bytes: &[u8]) -> Result<Vec<Operation>> {
+    let pen = |o: &[u8]| matches!(o, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"w" | b"J" | b"j" | b"M" | b"d" | b"i" | b"ri");
+    Ok(parse_some(bytes, |o| if pen(o) { Keep::Place } else { Keep::Whole })?.0)
 }
 
 /// Past an inline image, to just after its `EI`.
@@ -394,6 +437,13 @@ pub fn follows_a_show_on_its_line(operations: &[Operation], at: usize) -> bool {
 /// Walk the stream, keeping every matrix it sets.
 pub fn states(operations: &[Operation]) -> Vec<State> {
     let mut out = Vec::with_capacity(operations.len());
+    walk(operations, |_| true, |_, state| out.push(state));
+    out
+}
+
+/// The walk itself: the state after each operation `wanted` picks, handed to `take` with the
+/// operation's number.
+fn walk(operations: &[Operation], wanted: impl Fn(&Operation) -> bool, mut take: impl FnMut(usize, State)) {
     let mut ctm = IDENTITY;
     // Saved by `q` with the transform: character and word spacing are part of
     // the graphics state, so a `Q` puts them back.
@@ -410,7 +460,7 @@ pub fn states(operations: &[Operation]) -> Vec<State> {
     // continue one another share a number.
     let mut line_number = 0usize;
 
-    for operation in operations {
+    for (index, operation) in operations.iter().enumerate() {
         match operation.operator.as_slice() {
             b"q" => stack.push((ctm, ext_gstate.clone(), char_spacing, word_spacing)),
             b"Q" => {
@@ -529,7 +579,10 @@ pub fn states(operations: &[Operation]) -> Vec<State> {
             line_number += 1;
         }
 
-        out.push(State {
+        if !wanted(operation) {
+            continue;
+        }
+        take(index, State {
             ctm,
             text,
             line,
@@ -544,15 +597,14 @@ pub fn states(operations: &[Operation]) -> Vec<State> {
             render_mode,
         });
     }
-    out
 }
 
 /// The same walk, keeping the font each operator draws in.
 pub fn placed(operations: &[Operation]) -> Vec<Placed> {
-    states(operations)
+    let mut drawing = Vec::new();
+    walk(operations, Operation::draws_glyphs, |index, state| drawing.push((index, state)));
+    drawing
         .into_iter()
-        .enumerate()
-        .filter(|(index, _)| operations[*index].draws_glyphs())
         .map(|(index, state)| {
             let at = multiply(state.text, state.ctm);
             // The length of the transformed x-axis: what one unit of text space
@@ -1707,10 +1759,73 @@ pub const INFLATED_LIMIT: u64 = 128 * 1024 * 1024;
 /// couple of filters; eight is generous headroom. Found by audit.
 pub const MAX_FILTER_CHAIN: usize = 8;
 
+/// What one thread deflates at a time in [`encode_in_pieces`].
+const ENCODED_AT_ONCE: usize = 4 << 20;
+
+/// [`encode`] of a large stream on every core: a drawing's page is 68 MB and took a second for
+/// every edit. Each piece is deflated by itself up to a byte boundary, which is what lets them
+/// be laid end to end as one ordinary zlib stream.
+fn encode_in_pieces(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    let pieces: Vec<&[u8]> = data.chunks(ENCODED_AT_ONCE).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Vec<std::sync::OnceLock<std::io::Result<Vec<u8>>>> = pieces.iter().map(|_| Default::default()).collect();
+    // The compressor itself and not flate2's writer: that one gives a flush a small buffer and
+    // does not ask again for what did not fit, so with zlib-rs (which the desktop app builds
+    // with) a piece could end between two bytes and the whole stream was unreadable.
+    let deflate = |at: usize| -> std::io::Result<Vec<u8>> {
+        let (mut left, last) = (pieces[at], at + 1 == pieces.len());
+        let flush = if last { flate2::FlushCompress::Finish } else { flate2::FlushCompress::Sync };
+        let mut packer = flate2::Compress::new(flate2::Compression::default(), false);
+        let mut out = Vec::with_capacity(left.len() / 4 + 1024);
+        loop {
+            let before = packer.total_in();
+            let status = packer.compress_vec(left, &mut out, flush)?;
+            left = &left[(packer.total_in() - before) as usize..];
+            // Room left over is how it says that everything is out.
+            let all_out = out.len() < out.capacity();
+            if status == flate2::Status::StreamEnd || (!last && left.is_empty() && all_out) {
+                return Ok(out);
+            }
+            out.reserve(out.capacity().max(1024));
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if at >= pieces.len() {
+                    return;
+                }
+                let _ = done[at].set(deflate(at));
+            });
+        }
+    });
+    let mut out = vec![0x78, 0x9C];
+    for piece in done {
+        out.extend(piece.into_inner().expect("every piece was taken")?);
+    }
+    // Adler-32, as zlib ends with; 5552 bytes are what the sums hold before they must be reduced.
+    let (mut a, mut b) = (1u32, 0u32);
+    for run in data.chunks(5552) {
+        for byte in run {
+            a += u32::from(*byte);
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    out.extend((b << 16 | a).to_be_bytes());
+    Ok(out)
+}
+
 /// Deflate a stream back, at the default level.
 pub fn encode(data: &[u8]) -> Result<Vec<u8>> {
     use std::io::Write;
 
+    if data.len() >= 2 * ENCODED_AT_ONCE {
+        return encode_in_pieces(data)
+            .map_err(|e| PdfError::Pdfium(format!("the content stream could not be written: {e}")));
+    }
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     encoder
         .write_all(data)
@@ -1721,6 +1836,32 @@ pub fn encode(data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_stream_deflated_in_pieces_is_one_stream() {
+        let data: Vec<u8> = (0..1_300_000u32).flat_map(|n| format!("{} w\n", n * 7919 % 100_003).into_bytes()).collect();
+        assert!(data.len() >= 2 * ENCODED_AT_ONCE);
+        let packed = encode(&data).expect("encode");
+        let mut back = Vec::new();
+        // Refuses a wrong checksum.
+        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&packed[..]), &mut back).expect("inflate");
+        assert!(back == data);
+    }
+
+    /// The two short reads keep what they say they do, in the same places.
+    #[test]
+    fn the_reads_for_words_and_for_objects_are_parse_with_the_paths_left_out() {
+        let page = b"q 1 0 0 1 5 5 cm 0 w 1 2 m 3 4 l S 0 0 9 9 re f BT /F1 12 Tf (a) Tj ET Q 5 5 m 6 6 7 7 8 8 c h B*";
+        let all = parse(page).expect("parse");
+        let objects = parse_for_objects(page).expect("objects");
+        assert_eq!(objects.len(), all.len());
+        for (short, whole) in objects.iter().zip(&all) {
+            assert_eq!((&short.operator, &short.span), (&whole.operator, &whole.span));
+            assert!(short.operands == whole.operands || short.operands.is_empty());
+        }
+        let names: Vec<_> = parse_for_words(page).expect("words").into_iter().map(|o| String::from_utf8(o.operator).unwrap()).collect();
+        assert_eq!(names, ["q", "cm", "BT", "Tf", "Tj", "ET", "Q"]);
+    }
 
     /// A question about a few operators gets what reading them all would have found, and
     /// everything the operations leave between them.
