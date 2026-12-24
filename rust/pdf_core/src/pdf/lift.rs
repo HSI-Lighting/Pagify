@@ -29,10 +29,11 @@ const INLINE_DEVICE_SPACES: [&[u8]; 6] = [b"DeviceGray", b"DeviceRGB", b"DeviceC
 /// Every resource a content stream names, by category.
 ///
 /// Inline images are read from the bytes between operations, because
-/// [`content::parse`] skips them whole: `BI /CS /CS1 ID … EI` names a colour
+/// [`content::parse_only`] skips them whole: `BI /CS /CS1 ID … EI` names a colour
 /// space no operation shows.
 pub fn used_resource_names(stream: &[u8]) -> Result<Used> {
-    let operations = content::parse(stream)?;
+    let names = |operator: &[u8]| matches!(operator, b"Tf" | b"gs" | b"Do" | b"sh" | b"cs" | b"CS" | b"scn" | b"SCN");
+    let (operations, between) = content::parse_only(stream, names)?;
     let mut used = Used::new();
     let mut add = |category: &[u8], name: &[u8]| {
         used.entry(category.to_vec()).or_default().insert(name.to_vec());
@@ -44,12 +45,10 @@ pub fn used_resource_names(stream: &[u8]) -> Result<Used> {
         }
     }
 
-    let mut at = 0;
-    for span in operations.iter().map(|op| op.span.clone()).chain([stream.len()..stream.len()]) {
-        for name in inline_image_spaces(stream, at..span.start)? {
+    for gap in between {
+        for name in inline_image_spaces(stream, gap)? {
             add(b"ColorSpace", &name);
         }
-        at = span.end;
     }
     Ok(used)
 }

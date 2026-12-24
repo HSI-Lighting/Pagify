@@ -857,7 +857,8 @@ fn note_drawn_fonts(
         drawn.extend(by_name.values().copied());
         return Ok(());
     };
-    let Ok(operations) = content::parse(&stream) else {
+    let text = |operator: &[u8]| matches!(operator, b"Tf" | b"Tj" | b"'" | b"\"" | b"TJ");
+    let Ok((operations, _)) = content::parse_only(&stream, text) else {
         drawn.extend(by_name.values().copied());
         return Ok(());
     };

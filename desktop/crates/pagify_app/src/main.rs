@@ -2983,6 +2983,55 @@ struct Grab {
     by: (f32, f32),
 }
 
+/// A save on its way: all it needs of the window, taken before it is written.
+struct Saving {
+    session: std::sync::Arc<Session>,
+    path: PathBuf,
+    incremental: bool,
+    signatures_lost: usize,
+    /// The file is rewritten where that is not the ordinary save.
+    rewritten_note: bool,
+    /// Marks stored in the document for this, and what could not be.
+    stored: usize,
+    skipped: Vec<&'static str>,
+    /// The marks as they were then.
+    revision: u64,
+    /// This PC's faces, once they have been listed.
+    system_fonts: Option<Vec<system_fonts::SystemFont>>,
+    outlined_fonts: pagify_shell::outlined_fonts::OutlinedFonts,
+}
+
+impl Saving {
+    /// Write the file: seconds on a heavy one.
+    fn write(&mut self) -> Result<pdf_core::document::SaveFixupReport, pdf_core::PdfError> {
+        // **No test reads this PC's fonts.** The scan is slow and not
+        // hermetic; tests use the bundled faces, which is the same path and
+        // the same code with a different finder.
+        if self.system_fonts.is_none() && !cfg!(test) {
+            self.system_fonts = Some(system_fonts::list());
+        }
+        self.session.save_to_with_fixups(&self.path, self.incremental, &|name| self.find_face(name))
+    }
+
+    /// A face's program for the save step, by PostScript name: this PC's
+    /// installed faces first, then Pagify's bundled ones.
+    ///
+    /// The engine never reads an OS font — it asks this, so its tests stay
+    /// hermetic and a face Pagify does not carry is simply reported as missing.
+    fn find_face(&self, name: &str) -> Option<Vec<u8>> {
+        if let Some(font) = self.system_fonts.iter().flatten().find(|font| font.name == name) {
+            if let Ok(bytes) = std::fs::read(&font.path) {
+                return Some(bytes);
+            }
+        }
+        BUNDLED_SAVE_FONTS
+            .iter()
+            .map(|bytes| bytes.to_vec())
+            .chain(self.outlined_fonts.bytes())
+            .find(|bytes| pdf_core::pdf::embed::face_name(bytes).as_deref() == Some(name))
+    }
+}
+
 /// What a save did — or did not — do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SaveOutcome {
@@ -3964,10 +4013,10 @@ impl PagifyApp {
             }
         }
         if keys.undo {
-            self.undo_redo(true);
+            self.when_free(|app| app.undo_redo(true));
         }
         if keys.redo {
-            self.undo_redo(false);
+            self.when_free(|app| app.undo_redo(false));
         }
         if keys.close_tab {
             self.close_tab(self.active_tab);
@@ -4027,7 +4076,7 @@ impl PagifyApp {
                 // one selection, shared) take priority, the same precedence
                 // copy already gives pages over objects above.
                 if !self.tab_mut().organize.organize_selected.is_empty() {
-                    self.delete_organize_selection();
+                    self.pages(PageDeed::Delete);
                 } else {
                     self.delete_selection();
                 }
@@ -5588,6 +5637,7 @@ impl PagifyApp {
     /// `close_tab` and the multi-tab quit walk both need to ask this about a
     /// tab that isn't necessarily the one on screen.
     fn would_lose_work_in_tab(&mut self, index: usize) -> bool {
+        self.finish_what_waits();
         let saved = self.active_tab;
         self.active_tab = index;
         let lost = self.would_lose_work();
@@ -10848,9 +10898,7 @@ impl PagifyApp {
         }
 
         match dialog.save_file() {
-            Some(path) => {
-                self.save_as(path);
-            }
+            Some(path) => self.save_aside(Some(path), true),
             None => self.say_info("nothing chosen."),
         }
     }
@@ -10864,12 +10912,15 @@ impl PagifyApp {
     /// another path, and there the original is meant to stay the open file.
     fn save_as(&mut self, dest: PathBuf) -> SaveOutcome {
         let outcome = self.save(Some(dest.clone()));
-        if outcome != SaveOutcome::Done {
-            return outcome;
+        if outcome == SaveOutcome::Done {
+            self.follow_to(dest);
         }
-        let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else {
-            return outcome;
-        };
+        outcome
+    }
+
+    /// The file just written is the one open from now on.
+    fn follow_to(&mut self, dest: PathBuf) {
+        let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else { return };
         session.set_path(dest.clone());
         let page_count = session.page_count().unwrap_or(0);
         self.library_state.recent.record(&dest, page_count, pagify_shell::recent::now());
@@ -10877,7 +10928,6 @@ impl PagifyApp {
             self.library_state.recent.save();
         }
         self.cmd.prompt_mut().document = dest.file_name().map(|n| n.to_string_lossy().into_owned());
-        outcome
     }
 
     /// A paper chosen and no path: a new document is a file before it is
@@ -12384,14 +12434,47 @@ impl PagifyApp {
         Some((stored, skipped))
     }
 
+    /// Save, and wait for it: for what closes the document next.
     fn save(&mut self, dest: Option<PathBuf>) -> SaveOutcome {
+        match self.begin_save(dest) {
+            Ok(mut saving) => {
+                let written = saving.write();
+                self.end_save(saving, written)
+            }
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Save without the window waiting for it, as soon as the engine is free. `follow`: the
+    /// file written is the one open from then on, as Save As does it.
+    ///
+    /// **A drawing of three heavy pages took 15 to 28 s to save, all of it on the UI thread**
+    /// (measured, 2026-12-24); it is 2 s now, and those are not the window's either.
+    fn save_aside(&mut self, dest: Option<PathBuf>, follow: bool) {
+        self.when_free(move |app| {
+            let Ok(mut saving) = app.begin_save(dest) else { return };
+            let name = saving.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            app.aside(format!("Saving {name}"), move |_| {
+                let written = saving.write();
+                Box::new(move |app| {
+                    let path = saving.path.clone();
+                    if app.end_save(saving, written) == SaveOutcome::Done && follow {
+                        app.follow_to(path);
+                    }
+                })
+            });
+        });
+    }
+
+    /// Everything a save needs of the window, or why there is none.
+    fn begin_save(&mut self, dest: Option<PathBuf>) -> Result<Saving, SaveOutcome> {
         let Some(session) = self.tab().doc.as_ref().map(|d| d.session.clone()) else {
             self.say_error("nothing open.");
-            return SaveOutcome::Failed;
+            return Err(SaveOutcome::Failed);
         };
         // What is being typed in a field of the form goes with it.
         if !self.finish_field() {
-            return SaveOutcome::Failed;
+            return Err(SaveOutcome::Failed);
         }
         let over_the_original = dest.is_none();
         let path = dest.unwrap_or_else(|| session.path().to_path_buf());
@@ -12427,11 +12510,11 @@ impl PagifyApp {
                 "this save would put a password on the file itself — choose what to do \
                  in the window.",
             );
-            return SaveOutcome::Asking;
+            return Err(SaveOutcome::Asking);
         }
 
         let Some((stored, skipped)) = self.commit_markup_for_writing(&session) else {
-            return SaveOutcome::Failed;
+            return Err(SaveOutcome::Failed);
         };
 
         // **Incremental only when there is a signature to keep**: a signature
@@ -12465,13 +12548,29 @@ impl PagifyApp {
         let signatures_lost = if signed && !incremental { session.signature_count() } else { 0 };
         // Worth saying only where a rewrite is not the ordinary save.
         let rewritten_note = session.must_save_full_copy();
-        // The faces this save may embed. Found once, then read only for the
-        // fonts the file actually names.
-        self.ensure_system_fonts();
-        let find_face = |name: &str| self.find_face_for_save(name);
-        match session.save_to_with_fixups(&path, incremental, &find_face) {
+        Ok(Saving {
+            revision: self.tab().markup.revision(),
+            system_fonts: self.faces_state.system_fonts.clone(),
+            outlined_fonts: self.faces_state.outlined_fonts.clone(),
+            session,
+            path,
+            incremental,
+            signatures_lost,
+            rewritten_note,
+            stored,
+            skipped,
+        })
+    }
+
+    /// Say how a save went, and note what of the marks is in the file now.
+    fn end_save(&mut self, saving: Saving, written: Result<pdf_core::document::SaveFixupReport, pdf_core::PdfError>) -> SaveOutcome {
+        let Saving { revision, system_fonts, path, signatures_lost, rewritten_note, stored, skipped, .. } = saving;
+        if self.faces_state.system_fonts.is_none() {
+            self.faces_state.system_fonts = system_fonts;
+        }
+        match written {
             Ok(report) => {
-                self.tab_mut().view_state.saved_revision = self.tab_mut().markup.revision();
+                self.tab_mut().view_state.saved_revision = revision;
                 self.say_info(format!(
                     "saved {} ({stored} marks){}.",
                     path.display(),
@@ -12588,9 +12687,7 @@ impl PagifyApp {
                     .map(|s| format!("{} (secured).pdf", s.to_string_lossy()))
                     .unwrap_or_else(|| "secured.pdf".to_string());
                 match dialog.set_file_name(&suggested).save_file() {
-                    Some(dest) => {
-                        self.save(Some(dest));
-                    }
+                    Some(dest) => self.save_aside(Some(dest), false),
                     None => self.say_info("not saved."),
                 }
             }
@@ -12599,7 +12696,7 @@ impl PagifyApp {
                 match dropped {
                     Some(Ok(())) => {
                         self.say_info("password taken off.");
-                        self.save(None);
+                        self.save_aside(None, false);
                     }
                     Some(Err(e)) => self.say_error(format!("could not take the password off: {e}")),
                     None => {}
@@ -12607,7 +12704,7 @@ impl PagifyApp {
             }
             Choice::WriteOver => {
                 self.tab_mut().secure_state.secure_in_place_confirmed = true;
-                self.save(None);
+                self.save_aside(None, false);
             }
         }
     }
@@ -12642,6 +12739,14 @@ impl PagifyApp {
         // moment until the new pictures come; key them by page identity if that is ever seen.
         doc.caches.held.clear();
         doc.caches.held_thumbs.clear();
+        let id = doc.id;
+        // Nor is it known any more which pages hayro draws differently: a page pasted at such a
+        // number stayed blurred until PDFium had drawn it, 25 s on a heavy drawing (reported
+        // from use, 2026-12-24).
+        if let Some(previews) = &mut self.render_state.previews {
+            previews.differs.retain(|(doc, _)| *doc != id);
+        }
+        let Some(doc) = &mut self.tab_mut().doc else { return };
         if let (Ok(count), Ok(sizes)) = (doc.session.page_count(), doc.session.page_sizes()) {
             doc.page_count = count;
             doc.labels = doc.session.page_labels(count);
@@ -14688,44 +14793,6 @@ impl PagifyApp {
         names
     }
 
-    /// The PC's fonts, found once. `system_fonts::list` reads and parses every
-    /// installed file — seconds — so it is never run per save or per frame.
-    fn ensure_system_fonts(&mut self) {
-        // **No test reads this PC's fonts.** The scan is slow and not
-        // hermetic; tests use the bundled faces, which is the same path and
-        // the same code with a different finder.
-        if cfg!(test) {
-            return;
-        }
-        if self.faces_state.system_fonts.is_none() {
-            self.faces_state.system_fonts = Some(system_fonts::list());
-        }
-    }
-
-    /// A face's program for the save step, by PostScript name: this PC's
-    /// installed faces first, then Pagify's bundled ones.
-    ///
-    /// The engine never reads an OS font — it asks this, so its tests stay
-    /// hermetic and a face Pagify does not carry is simply reported as missing.
-    fn find_face_for_save(&self, name: &str) -> Option<Vec<u8>> {
-        if let Some(font) = self
-            .faces_state
-            .system_fonts
-            .iter()
-            .flatten()
-            .find(|font| font.name == name)
-        {
-            if let Ok(bytes) = std::fs::read(&font.path) {
-                return Some(bytes);
-            }
-        }
-        BUNDLED_SAVE_FONTS
-            .iter()
-            .map(|bytes| bytes.to_vec())
-            .chain(self.faces_state.outlined_fonts.bytes())
-            .find(|bytes| pdf_core::pdf::embed::face_name(bytes).as_deref() == Some(name))
-    }
-
     /// Write words onto the page, where the next click lands.
     ///
     /// **Real text objects, not a picture of text.** They select, search and
@@ -15331,32 +15398,25 @@ impl PagifyApp {
         // arrive with pages already at different angles — a landscape drawing
         // among portrait sheets — and setting them all to one value straightens
         // some and turns others sideways.
-        let mut done = 0usize;
-        for page in &pages {
-            let from = doc.session.page_rotation(*page).unwrap_or(0) as i32;
-            // Wrapped into 0–3, for negative quarter-turns too: `-1` is a
-            // quarter anticlockwise, not an error.
-            let to = (((from + quarters) % 4) + 4) % 4;
-            if doc
-                .session
-                .execute(pdf_core::command::Command::SetPageRotation {
-                    index: *page,
-                    quarter_turns: to as u8,
-                })
-                .is_ok()
-            {
-                done += 1;
+        //
+        // Aside: PDFium reads the whole page to turn it, seconds on a heavy drawing.
+        let what = if pages.len() == 1 { format!("Turning page {}", pages[0] + 1) } else { format!("Turning {} pages", pages.len()) };
+        self.aside(what, move |session| {
+            let mut done = 0usize;
+            for page in &pages {
+                let from = session.page_rotation(*page).unwrap_or(0) as i32;
+                // Wrapped into 0–3, for negative quarter-turns too: `-1` is a
+                // quarter anticlockwise, not an error.
+                let to = (((from + quarters) % 4) + 4) % 4;
+                let turn = pdf_core::command::Command::SetPageRotation { index: *page, quarter_turns: to as u8 };
+                done += session.execute(turn).is_ok() as usize;
             }
-        }
-
-        if done == 0 {
-            self.say_error("nothing was rotated.");
-            return;
-        }
-        self.after_page_change(format!(
-            "{done} page{} rotated.",
-            if done == 1 { "" } else { "s" }
-        ));
+            Box::new(move |app| match done {
+                0 => app.say_error("nothing was rotated."),
+                1 => app.after_page_change("1 page rotated.".into()),
+                _ => app.after_page_change(format!("{done} pages rotated.")),
+            })
+        });
     }
 
     /// Report a page operation, and rebuild what it invalidated.
@@ -16521,6 +16581,13 @@ impl PagifyApp {
             return;
         }
         if worker.jobs.send(job).is_ok() {
+            // The worker drops the older of these two for the newer ([`same_picture`]), and an
+            // ask it dropped is never answered.
+            match ask.2 {
+                SLOT_WHOLE => worker.in_flight.remove(&(ask.0, ask.1, SLOT_EXACT)),
+                SLOT_EXACT => worker.in_flight.remove(&(ask.0, ask.1, SLOT_WHOLE)),
+                _ => None,
+            };
             worker.in_flight.insert(ask, want);
             self.render_state.render_stats.requested += 1;
         } else {
@@ -16847,6 +16914,8 @@ impl RenderWorker {
                 let mut pending: Vec<RenderJob> = Vec::new();
                 // Renders given up in a row for somebody at the window.
                 let mut given_up = 0;
+                // How often since the last picture it waited for the window to be done instead.
+                let mut waited_out = 0;
                 loop {
                     if pending.is_empty() {
                         match queue.recv() {
@@ -16855,6 +16924,14 @@ impl RenderWorker {
                         }
                     }
                     pdf_core::registry::give_way();
+                    if given_up == GIVE_UP_AT_MOST && waited_out < 3 {
+                        // Undoing asks for the engine several times in a row: seen through at the
+                        // sixth, a heavy page held the window for 21 s (measured, 2026-12-24).
+                        waited_out += 1;
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        given_up = 0;
+                        continue;
+                    }
                     // Everything asked for while the last render ran, **after every
                     // render**, not once a batch: a batch ran to its end, so the page
                     // scrolled to waited behind every thumbnail already taken — on a
@@ -16902,7 +16979,7 @@ impl RenderWorker {
                         }
                         Err(e) => Err(e),
                     };
-                    given_up = 0;
+                    (given_up, waited_out) = (0, 0);
                     let image = raster.map(|r| page_to_image(&r)).map_err(|e| e.to_string());
                     let took = started.elapsed();
                     // A thumbnail asked for while the page was drawing counts too.
@@ -17149,6 +17226,7 @@ impl eframe::App for PagifyApp {
         }
         self.draw_main_area(&ctx, ui, command_id, ribbon_command.or(picked), &mut submitted);
         self.resize_band(&ctx);
+        self.draw_busy(&ctx);
     }
 
 }

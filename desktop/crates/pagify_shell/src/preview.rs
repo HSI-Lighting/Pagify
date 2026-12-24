@@ -7,15 +7,20 @@
 //! rail's thumbnails held PDFium for seconds while the page in view waited
 //! (reported from use, 2026-11-05). hayro can run on as many threads as there
 //! are, from one parse of the file shared between them, so the rail fills beside
-//! PDFium instead of in front of it. The owner's choice: thumbnails only — the
-//! pages themselves, editing, printing and export stay PDFium's.
+//! PDFium instead of in front of it. The pages on screen are drawn so too, and again
+//! by PDFium only where [`Preview::differs_because`] knows of a difference; editing,
+//! printing and export stay PDFium's.
 //!
 //! A [`Preview`] is one state of a document, read from [`crate::Session::current_bytes`].
 //! Where hayro cannot read the file, or draw a page, it says so (`None`) and the
 //! caller asks PDFium instead.
 
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use hayro::hayro_interpret::font::{FontData, FontQuery};
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier, Stream};
@@ -93,28 +98,38 @@ impl Preview {
             if !(width >= 1.0 && height >= 1.0 && width <= u16::MAX as f32 && height <= u16::MAX as f32) {
                 return None;
             }
-            // `hayro::render`, with the crop's corner moved to the pixmap's.
-            let mut ctx = RenderContext::new(width as u16, height as u16);
-            let transform = Affine::translate((-x0 as f64, -y0 as f64))
-                * Affine::scale(scale as f64)
-                * page.initial_transform(true).to_kurbo();
-            let settings = (InterpreterSettings::default(), RenderSettings::default());
-            hayro::render_into(page, &RenderCache::new(), &settings.0, &settings.1, &mut ctx, transform);
-            ctx.flush();
-            let mut pixmap = Pixmap::new(ctx.width(), ctx.height());
-            ctx.render_with(
-                &mut pixmap,
-                &mut hayro::vello_cpu::Resources::default(),
-                RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() },
-            );
-            Some(PageRaster {
-                width: pixmap.width() as u32,
-                height: pixmap.height() as u32,
-                // Premultiplied; on a white background every pixel is opaque, so
-                // it is the same as straight RGBA.
-                pixels: pixmap.data_as_u8_slice().to_vec(),
-                from_cache: false,
-            })
+            let heavy = page.page_stream().is_some_and(|s| s.len() >= HEAVY_STREAM);
+            let threads = Threads::take(if heavy { MOST_BANDS } else { 1 });
+            // `hayro::render`, with the crop's corner and the band's top moved to the pixmap's.
+            let band = |top: u16, height: u16| {
+                let mut ctx = RenderContext::new(width as u16, height);
+                let transform = Affine::translate((-x0 as f64, -y0 as f64 - top as f64))
+                    * Affine::scale(scale as f64)
+                    * page.initial_transform(true).to_kurbo();
+                hayro::render_into(page, &RenderCache::new(), &interpreter_settings(), &RenderSettings::default(), &mut ctx, transform);
+                ctx.flush();
+                let mut pixmap = Pixmap::new(ctx.width(), ctx.height());
+                ctx.render_with(
+                    &mut pixmap,
+                    &mut hayro::vello_cpu::Resources::default(),
+                    RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() },
+                );
+                pixmap
+            };
+            // Premultiplied; on a white background every pixel is opaque, so
+            // it is the same as straight RGBA.
+            let pixels = match bands(height as u16, threads.0) {
+                one if one.len() == 1 => band(0, height as u16).data_as_u8_slice().to_vec(),
+                several => std::thread::scope(|s| {
+                    let drawn: Vec<_> = several.into_iter().map(|(top, height)| s.spawn(move || band(top, height))).collect();
+                    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+                    for part in drawn {
+                        pixels.extend_from_slice(part.join().ok()?.data_as_u8_slice());
+                    }
+                    Some(pixels)
+                })?,
+            };
+            Some(PageRaster { width: width as u32, height: height as u32, pixels, from_cache: false })
         }));
         drawn.ok().flatten()
     }
@@ -133,8 +148,17 @@ impl Preview {
                 page.raw().get::<Array>(b"Annots").map(|a| a.iter::<Dict>().collect()).unwrap_or_default();
             let unseen = |a: &Dict| a.get::<u32>(b"F").is_some_and(|f| f & (2 | 32) != 0);
             let subtype = |a: &Dict| a.get::<Name>(b"Subtype").map(|n| n.as_ref().to_vec()).unwrap_or_default();
+            // A box or an oval with a border of no width and no fill is nothing to look at:
+            // AutoCAD puts one round every word it has drawn as lines ("AutoCAD SHX Text").
+            let empty = |a: &Dict| {
+                let width = match a.get::<Dict>(b"BS").and_then(|b| b.get::<f32>(b"W")) {
+                    Some(w) => Some(w),
+                    None => a.get::<Array>(b"Border").and_then(|b| b.iter::<f32>().nth(2)),
+                };
+                matches!(&subtype(a)[..], b"Square" | b"Circle") && width == Some(0.0) && !a.contains_key(b"IC")
+            };
             if annots.iter().any(|a| {
-                !matches!(&subtype(a)[..], b"Link" | b"Popup") && !a.contains_key(b"AP") && !unseen(a)
+                !matches!(&subtype(a)[..], b"Link" | b"Popup") && !a.contains_key(b"AP") && !unseen(a) && !empty(a)
             }) {
                 return Some(Difference::AnnotationWithoutAppearance);
             }
@@ -153,6 +177,129 @@ impl Preview {
         }));
         found.ok().flatten()
     }
+}
+
+/// From this many bytes of drawing instructions a page is drawn in bands, each on a
+/// thread of its own. Every band reads the whole page and draws only what falls on it,
+/// so a light page would only pay for the threads. AutoCAD's plans are 68 MB: 4 s in
+/// one piece, 1.2 s in eight bands (2026-12-24).
+const HEAVY_STREAM: usize = 4 << 20;
+/// More bands than this gain nothing: what is left is each one's reading of the page.
+const MOST_BANDS: usize = 8;
+
+/// The threads one picture is drawn on, counted while it is: the pages of a drawing set
+/// and their thumbnails are asked for together, and must not take the computer over.
+struct Threads(usize);
+
+static THREADS_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Threads {
+    /// As many of `wanted` as the computer has free, and one at the least.
+    fn take(wanted: usize) -> Threads {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Two left for the window and PDFium.
+        let all = std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(2);
+        let mut got = 1;
+        let _ = THREADS_BUSY.fetch_update(SeqCst, SeqCst, |busy| {
+            got = wanted.min(all.saturating_sub(busy)).max(1);
+            Some(busy + got)
+        });
+        Threads(got)
+    }
+}
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        THREADS_BUSY.fetch_sub(self.0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A picture `height` pixels high in at most `count` bands, as `(top, height)`. Their
+/// tops are multiples of four, the height of the strips vello draws in.
+fn bands(height: u16, count: usize) -> Vec<(u16, u16)> {
+    let each = (height as usize).div_ceil(count.max(1)).next_multiple_of(4);
+    (0..height as usize).step_by(each).map(|top| (top as u16, each.min(height as usize - top) as u16)).collect()
+}
+
+/// hayro's settings, with this computer's own fonts for those a file names but does not
+/// hold, as PDFium has them from Windows.
+fn interpreter_settings() -> InterpreterSettings {
+    InterpreterSettings {
+        font_resolver: Arc::new(|query| match query {
+            FontQuery::Standard(s) => Some(s.get_font_data()),
+            FontQuery::Fallback(f) => {
+                let itself = f.post_script_name.as_deref().and_then(installed_font);
+                if itself.is_none() && f.only_itself {
+                    return None;
+                }
+                itself.map(|data| (data, 0)).or_else(|| Some(f.pick_standard_font().get_font_data()))
+            }
+        }),
+        ..Default::default()
+    }
+}
+
+/// The TrueType and OpenType files Windows has installed, by PostScript name; read once.
+fn installed_fonts() -> &'static HashMap<String, PathBuf> {
+    static FOUND: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        let dirs = [("WINDIR", "Fonts"), ("LOCALAPPDATA", "Microsoft/Windows/Fonts")];
+        let mut found = HashMap::new();
+        for (root, dir) in dirs {
+            let Some(root) = std::env::var_os(root) else { continue };
+            for entry in std::fs::read_dir(Path::new(&root).join(dir)).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let kind = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+                if matches!(kind.as_deref(), Some("ttf" | "otf")) {
+                    if let Some(name) = std::fs::File::open(&path).ok().and_then(post_script_name) {
+                        found.entry(name).or_insert(path);
+                    }
+                }
+            }
+        }
+        found
+    })
+}
+
+/// A font file's PostScript name, from its name table alone: reading every font whole
+/// takes seconds, and a page waits for this.
+fn post_script_name(mut file: std::fs::File) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let u16_at = |b: &[u8], at: usize| Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]) as usize);
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head).ok()?;
+    let mut tables = vec![0u8; u16_at(&head, 4)? * 16];
+    file.read_exact(&mut tables).ok()?;
+    let entry = tables.chunks_exact(16).find(|t| &t[..4] == b"name")?;
+    let at = |i: usize| u32::from_be_bytes([entry[i], entry[i + 1], entry[i + 2], entry[i + 3]]);
+    file.seek(SeekFrom::Start(at(8) as u64)).ok()?;
+    let mut names = Vec::new();
+    file.take(at(12).min(1 << 20) as u64).read_to_end(&mut names).ok()?;
+    let strings = u16_at(&names, 4)?;
+    (0..u16_at(&names, 2)?).find_map(|i| {
+        let record = 6 + i * 12;
+        // Windows' own record of the PostScript name, in UTF-16.
+        if u16_at(&names, record)? != 3 || u16_at(&names, record + 6)? != 6 {
+            return None;
+        }
+        let from = strings + u16_at(&names, record + 10)?;
+        let text = names.get(from..from + u16_at(&names, record + 8)?)?;
+        String::from_utf16(&text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
+    })
+}
+
+/// The installed font of this PostScript name, read once and kept: every band of every
+/// page asks.
+fn installed_font(name: &str) -> Option<FontData> {
+    static READ: Mutex<BTreeMap<String, FontData>> = Mutex::new(BTreeMap::new());
+    let path = installed_fonts().get(name)?;
+    let mut read = READ.lock().ok()?;
+    if let Some(data) = read.get(name) {
+        return Some(data.clone());
+    }
+    let data: FontData = Arc::new(std::fs::read(path).ok()?);
+    read.insert(name.to_string(), data.clone());
+    Some(data)
 }
 
 /// Where "Exact" — every page picture drawn by PDFium only — is remembered,
@@ -257,7 +404,9 @@ fn resources_differ(
         };
         let held = descriptor
             .is_some_and(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.contains_key(k)));
-        !held && !font.get::<Name>(b"BaseFont").is_some_and(|n| standard_like(n.as_ref()))
+        // A composite font's codes are only letters where the file says which.
+        let readable = !font.get::<Name>(b"Subtype").is_some_and(|n| n.as_ref() == b"Type0") || font.contains_key(b"ToUnicode");
+        !held && !font.get::<Name>(b"BaseFont").is_some_and(|n| standard_like(n.as_ref()) || (readable && installed(n.as_ref())))
     };
     if fonts.keys().any(|k| fonts.get::<Dict>(&k).is_some_and(not_embedded)) {
         return Some(Difference::FontNotEmbedded);
@@ -283,17 +432,27 @@ fn resources_differ(
     None
 }
 
-/// A font name both renderers draw alike without the file holding it, after
-/// any `ABCDEF+` subset prefix: a standard font, or Arial, Times New Roman or
-/// Courier New, in a style hayro draws — regular, bold, italic. hayro draws
-/// any other Arial (Black, Narrow, Unicode MS) as plain Helvetica, where PDFium
-/// has the face from Windows: "Meeting room lights", page 1, set in
-/// Arial-Black, came out regular (the comparison tool, 2026-11-05).
-fn standard_like(name: &[u8]) -> bool {
-    let name = match name.get(..7) {
+/// Whether this computer has the font of this name, after any `ABCDEF+` subset prefix:
+/// both renderers draw with it then.
+fn installed(name: &[u8]) -> bool {
+    std::str::from_utf8(without_prefix(name)).is_ok_and(|name| installed_fonts().contains_key(name))
+}
+
+/// A font name without the `ABCDEF+` of a subset.
+fn without_prefix(name: &[u8]) -> &[u8] {
+    match name.get(..7) {
         Some(p) if p[6] == b'+' && p[..6].iter().all(u8::is_ascii_uppercase) => &name[7..],
         _ => name,
-    };
+    }
+}
+
+/// A font name both renderers draw alike without the file holding it, after
+/// any `ABCDEF+` subset prefix: a standard font, or Arial, Times New Roman or
+/// Courier New, in a style hayro draws — regular, bold, italic. Any other
+/// Arial (Black, Narrow, Unicode MS) it draws as plain Helvetica, unless the font
+/// is [`installed`].
+fn standard_like(name: &[u8]) -> bool {
+    let name = without_prefix(name);
     let mut n: Vec<u8> =
         name.iter().filter(|c| !matches!(c, b'-' | b',' | b' ' | b'_')).map(u8::to_ascii_lowercase).collect();
     if n.ends_with(b"mt") {
@@ -571,7 +730,7 @@ mod tests {
 
     /// A font that is not in the file is drawn by each renderer from fonts of
     /// its own — alike for the standard fonts, which both carry, but not for
-    /// anything else (Calibri), wherever on the page it is used.
+    /// anything else this computer has not got, wherever on the page it is used.
     #[test]
     fn a_font_not_in_the_file_is_a_difference_unless_both_renderers_carry_it() {
         let fonts = "/Resources << /Font << /F1 4 0 R >> >>";
@@ -581,26 +740,75 @@ mod tests {
             let font = format!("<< /Type /Font /Subtype /TrueType /BaseFont /{alike} >>");
             assert_eq!(differs_because("", fonts, &[&font]), None, "{alike}");
         }
-        // hayro draws these as plain Helvetica; PDFium has the faces from
-        // Windows. Arial-Black was the title of "Meeting room lights", page 1:
-        // bold by PDFium, regular by hayro (the comparison tool, 2026-11-05).
-        for unlike in ["Arial-Black", "ArialNarrow-Bold", "ArialUnicodeMS", "Helvetica-Light"] {
+        // Names no computer has, so that the answer is the same on every one.
+        for unlike in ["Arial-Pagify", "ArialPagify-Bold", "Helvetica-Pagify"] {
             let font = format!("<< /Type /Font /Subtype /TrueType /BaseFont /{unlike} >>");
             assert_eq!(differs_because("", fonts, &[&font]), Some(Difference::FontNotEmbedded), "{unlike}");
         }
-        let calibri = "<< /Type /Font /Subtype /TrueType /BaseFont /Calibri /FontDescriptor 5 0 R >>";
-        let bare = "<< /Type /FontDescriptor /FontName /Calibri /Flags 32 >>";
-        assert_eq!(differs_because("", fonts, &[calibri, bare]), Some(Difference::FontNotEmbedded));
-        let embedded = "<< /Type /FontDescriptor /FontName /Calibri /Flags 32 /FontFile2 6 0 R >>";
+        let unknown = "<< /Type /Font /Subtype /TrueType /BaseFont /Pagifont /FontDescriptor 5 0 R >>";
+        let bare = "<< /Type /FontDescriptor /FontName /Pagifont /Flags 32 >>";
+        assert_eq!(differs_because("", fonts, &[unknown, bare]), Some(Difference::FontNotEmbedded));
+        let embedded = "<< /Type /FontDescriptor /FontName /Pagifont /Flags 32 /FontFile2 6 0 R >>";
         let file = "<< /Length 4 >>\nstream\nabcd\nendstream";
-        assert_eq!(differs_because("", fonts, &[calibri, embedded, file]), None);
+        assert_eq!(differs_because("", fonts, &[unknown, embedded, file]), None);
 
         let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F1 5 0 R >> >> /Length 0 >>\nstream\n\nendstream";
-        let subset = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Calibri /FontDescriptor 6 0 R >>";
+        let subset = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Pagifont /FontDescriptor 6 0 R >>";
         assert_eq!(
             differs_because("", "/Resources << /XObject << /X1 4 0 R >> >>", &[form, subset, bare]),
             Some(Difference::FontNotEmbedded)
         );
+    }
+
+    /// A font this computer has is drawn by both renderers from its file: no difference, and
+    /// really that font (Arial-Black came out as regular Helvetica, "Meeting room lights",
+    /// page 1, 2026-11-05).
+    #[test]
+    fn a_font_this_computer_has_is_no_difference() {
+        if !installed(b"Arial-Black") {
+            eprintln!("skipped: Arial Black is not installed");
+            return;
+        }
+        let page = "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R";
+        let words = "<< /Length 41 >>\nstream\nBT /F1 60 Tf 10 100 Td (HHH) Tj ET         \nendstream";
+        let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+        assert_eq!(differs_because("", page, &[&font("ABCDEF+Arial-Black"), words]), None);
+        let ink = |name: &str| {
+            let drawn = Preview::new(pdf_with("", page, &[&font(name), words])).expect("read").render_scaled(0, 1.0).expect("drawn");
+            drawn.pixels.chunks_exact(4).filter(|p| p[0] < 128).count()
+        };
+        let (black, plain) = (ink("Arial-Black"), ink("Helvetica"));
+        assert!(plain > 0 && black * 10 > plain * 13, "Arial Black inked {black} pixels, Helvetica {plain}");
+    }
+
+    /// A page drawn in bands is the page drawn in one piece, turned or in part too.
+    #[test]
+    fn bands_join_into_the_same_picture() {
+        assert_eq!(bands(10, 1), [(0, 10)]);
+        assert_eq!(bands(1001, 8).iter().map(|b| b.1 as usize).sum::<usize>(), 1001);
+        assert!(bands(1001, 8).len() <= 8 && bands(1001, 8).iter().all(|b| b.0 % 4 == 0));
+        assert_eq!(bands(3, 8), [(0, 3)]);
+
+        let light = "0.7 w 3 5 m 190 291 l S 1 0 0 RG 20 40 120.5 200.3 re S 0 0 1 rg 60 77.7 30 90 re f\n";
+        // Comment lines make it heavy without drawing anything more.
+        let heavy = light.to_string() + &"% nothing to see here\n".repeat(HEAVY_STREAM / 22 + 1);
+        for turn in ["", "/Rotate 90"] {
+            let read = |content: &str| {
+                let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+                Preview::new(pdf_with("", &format!("/Contents 4 0 R {turn}"), &[&stream])).expect("read")
+            };
+            let (one, banded) = (read(light), read(&heavy));
+            let part = pdf_core::document::Rect { left: 15.0, top: 250.0, right: 150.0, bottom: 30.0 };
+            for (a, b) in [
+                (one.render_scaled(0, 2.3), banded.render_scaled(0, 2.3)),
+                (one.render_region(0, part, 1.7), banded.render_region(0, part, 1.7)),
+            ] {
+                let (a, b) = (a.expect("one piece"), b.expect("bands"));
+                assert_eq!((a.width, a.height), (b.width, b.height));
+                let worst = a.pixels.iter().zip(&b.pixels).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(2), "bands differ by {worst:?} {turn}");
+            }
+        }
     }
 
     /// An annotation without an appearance of its own is drawn by PDFium from
@@ -618,6 +826,13 @@ mod tests {
         assert_eq!(differs_because("", annots, &[link]), None);
         let hidden = "<< /Type /Annot /Subtype /Highlight /Rect [10 10 50 20] /F 2 >>";
         assert_eq!(differs_because("", annots, &[hidden]), None);
+        // AutoCAD's box round words it drew as lines: nothing to see, unless filled.
+        let shx = "<< /Type /Annot /Subtype /Square /Rect [10 10 50 20] /T (AutoCAD SHX Text) /Border [0 0 0] >>";
+        assert_eq!(differs_because("", annots, &[shx]), None);
+        for seen in ["/Border [0 0 0] /IC [1 0 0]", "/Border [0 0 1]", ""] {
+            let square = format!("<< /Type /Annot /Subtype /Square /Rect [10 10 50 20] {seen} >>");
+            assert_eq!(differs_because("", annots, &[&square]), Some(Difference::AnnotationWithoutAppearance), "{seen}");
+        }
     }
 
     /// A form that asks for its fields to be drawn afresh is, by PDFium, from

@@ -256,7 +256,10 @@ impl PagifyApp {
     pub(crate) fn open_page_marks(&mut self, on: On) {
         let mut faces: Vec<String> = self.writing_faces();
         let usual = self.default_box_face();
-        self.ensure_system_fonts();
+        // **No test reads this PC's fonts**: slow, and different on every PC.
+        if self.faces_state.system_fonts.is_none() && !cfg!(test) {
+            self.faces_state.system_fonts = Some(crate::system_fonts::list());
+        }
         faces.extend(self.faces_state.system_fonts.iter().flatten().map(|f| f.name.clone()));
         faces.sort_by_key(|f| f.to_lowercase());
         faces.dedup();

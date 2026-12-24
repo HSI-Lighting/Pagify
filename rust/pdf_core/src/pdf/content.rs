@@ -136,6 +136,60 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Operation>> {
     }
 }
 
+/// The operations of `bytes` whose operator `wanted` picks, as [`parse`] reads them, and
+/// the stretches between operations that hold something: the inline images, and operands no
+/// operator took.
+///
+/// For a question about a few operators on a page of millions: AutoCAD's plans are 68 MB of
+/// `0 w … m … l S`, and keeping every one to ask which fonts are used took a save three
+/// seconds a page, twice over (2026-12-24).
+pub fn parse_only(bytes: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Result<(Vec<Operation>, Vec<std::ops::Range<usize>>)> {
+    let mut lexer = Lexer::new(bytes, 0);
+    let (mut out, mut between) = (Vec::new(), Vec::new());
+    // Where the operands of the next operator begin, once there is one.
+    let mut start: Option<usize> = None;
+    loop {
+        lexer.skip_space();
+        let at = lexer.at;
+        let Some(&first) = bytes.get(at) else {
+            between.extend(start.map(|start| start..bytes.len()));
+            return Ok((out, between));
+        };
+        match first {
+            b'0'..=b'9' | b'+' | b'-' | b'.' => {
+                lexer.token();
+                start.get_or_insert(at);
+            }
+            b'/' | b'(' | b'[' | b'<' => {
+                lexer.object()?;
+                start.get_or_insert(at);
+            }
+            b']' | b')' | b'>' | b'}' | b'{' => {
+                return Err(PdfError::InvalidArgument(format!("a stray {:?} in the content stream at {at}", first as char)));
+            }
+            _ => match lexer.token() {
+                b"" => return Err(PdfError::InvalidArgument("the content stream stopped making sense".into())),
+                b"true" | b"false" | b"null" => {
+                    start.get_or_insert(at);
+                }
+                b"BI" => {
+                    lexer.at = skip_inline_image(bytes, lexer.at)?;
+                    between.push(start.take().unwrap_or(at)..lexer.at);
+                }
+                operator => {
+                    let from = start.take().unwrap_or(at);
+                    if wanted(operator) {
+                        for mut op in parse(&bytes[from..lexer.at])? {
+                            op.span = op.span.start + from..op.span.end + from;
+                            out.push(op);
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
 /// Past an inline image, to just after its `EI`.
 pub(super) fn skip_inline_image(bytes: &[u8], from: usize) -> Result<usize> {
     // The data begins after `ID` and one whitespace byte.
@@ -1667,6 +1721,27 @@ pub fn encode(data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A question about a few operators gets what reading them all would have found, and
+    /// everything the operations leave between them.
+    #[test]
+    fn parse_only_finds_what_parse_does() {
+        let page = b"q 1 0 0 1 5 5 cm /GS0 gs % a (comment\n0 w 1 2 m 3 4 l S BT /F1 12 Tf [(a) -20 <41>] TJ (b \\) c) ' ET \
+            /P <</MCID 0>> BDC true /X1 Do EMC BI /CS /CS1 /W 1 ID \x00EIx EI /Pat scn Q";
+        let all = parse(page).expect("parse");
+        let (every, between) = parse_only(page, |_| true).expect("parse_only");
+        assert_eq!(every, all);
+        assert_eq!(between.iter().map(|r| &page[r.clone()][..2]).collect::<Vec<_>>(), [b"BI"]);
+        let few = |o: &[u8]| matches!(o, b"Tf" | b"TJ" | b"Do" | b"scn");
+        let (some, _) = parse_only(page, few).expect("parse_only");
+        assert_eq!(some, all.into_iter().filter(|o| few(&o.operator)).collect::<Vec<_>>());
+        assert_eq!(some.len(), 4);
+
+        assert_eq!(parse_only(b"q 5 /X", |_| true).expect("operands left over").1, [2..6]);
+        for broken in [&b"q ] Q"[..], b"(never closes", b"BI /W 1 ID abc"] {
+            assert!(parse(broken).is_err() && parse_only(broken, |_| false).is_err());
+        }
+    }
 
     /// `may_name` finds a name in compressed page content, promises its
     /// absence only when every content stream was read, and passes over what

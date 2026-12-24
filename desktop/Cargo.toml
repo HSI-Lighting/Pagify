@@ -23,6 +23,8 @@ members  = ["crates/pagify_shell", "crates/pagify_app", "crates/pagify_issue"]
 pdfium-render = { path = "../rust/vendor/pdfium-render" }
 # One change, to how it clips pictures: see ../rust/vendor/hayro/PAGIFY.md.
 hayro = { path = "../rust/vendor/hayro" }
+# One change, to the fonts a file names but does not hold: see ../rust/vendor/hayro-font/PAGIFY.md.
+hayro-font = { path = "../rust/vendor/hayro-font" }
 
 [workspace.package]
 edition = "2021"

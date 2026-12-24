@@ -91,6 +91,7 @@ impl crate::PagifyApp {
             Effect::OpenPath(path) => self.open(&path.to_string_lossy()),
             Effect::OpenFileDialog => self.open_dialog(),
             Effect::CloseDocument { force } => {
+                self.finish_what_waits();
                 if !force && self.would_lose_work() {
                     self.tab_mut().closing = Some(Closing::Document);
                     return;
@@ -472,12 +473,8 @@ impl crate::PagifyApp {
                     self.say_error("nothing to finish.");
                 }
             }
-            Effect::SaveFile => {
-                self.save(None);
-            }
-            Effect::SaveFileAs(path) => {
-                self.save_as(path);
-            }
+            Effect::SaveFile => self.save_aside(None, false),
+            Effect::SaveFileAs(path) => self.save_aside(Some(path), true),
             Effect::SaveAsDialog => self.save_as_dialog(),
             Effect::NewBlank { size, path } => self.new_blank(&path, size),
             Effect::NewBlankDialog(size) => self.new_blank_dialog(size),
@@ -487,9 +484,9 @@ impl crate::PagifyApp {
             Effect::BlankPaperWindow => self.ui_state.blank_paper = Some(Default::default()),
             Effect::RunExtract { pages, dest } => self.extract(&pages, &dest),
             Effect::RunImport { source, pages } => self.import(&source, &pages),
-            Effect::RunDeletePages(pages) => self.delete_pages(&pages),
+            Effect::RunDeletePages(pages) => self.when_free(move |app| app.delete_pages(&pages)),
             Effect::RunInsertPage => self.insert_page(),
-            Effect::RunMovePages { pages, before } => self.move_pages(&pages, before),
+            Effect::RunMovePages { pages, before } => self.when_free(move |app| app.move_pages(&pages, before)),
             Effect::RunReflow => self.reflow(),
             Effect::RunFind(needle) => self.find(&needle),
             Effect::RunFindStep { forward } => self.find_step(forward),
@@ -511,7 +508,7 @@ impl crate::PagifyApp {
             Effect::RunListMarks => self.list_marks(),
             Effect::RunRemoveMark(n) => self.remove_mark(n),
             Effect::RunNote(text) => self.add_note(text),
-            Effect::UndoRedo { undo } => self.undo_redo(undo),
+            Effect::UndoRedo { undo } => self.when_free(move |app| app.undo_redo(undo)),
             Effect::SetPointer(mode) => {
                 // Switching tools abandons whatever was half-picked. Leaving a
                 // pending operation armed under a new tool is how a click meant
@@ -563,13 +560,13 @@ impl crate::PagifyApp {
             Effect::RunReversePages => self.reverse_pages(),
             Effect::ToggleOrganizeGrid => self.toggle_organize_grid(),
             Effect::ToggleAppearance => self.toggle_appearance(),
-            Effect::RunDuplicatePages(spec) => self.duplicate_pages(&spec),
+            Effect::RunDuplicatePages(spec) => self.when_free(move |app| app.duplicate_pages(&spec)),
             Effect::RunCropPages { pages, margin } => self.crop_pages(&pages, [margin; 4]),
             Effect::RunResizePages { pages, width_pt, height_pt } => {
                 self.resize_pages(&pages, width_pt, height_pt)
             }
             Effect::RunSwapPages { a, b } => self.swap_pages(a, b),
-            Effect::RunRotatePages { pages, quarters } => self.rotate_pages(&pages, quarters),
+            Effect::RunRotatePages { pages, quarters } => self.when_free(move |app| app.rotate_pages(&pages, quarters)),
             Effect::RunExtractText(spec) => self.extract_text(&spec),
             Effect::RunOutlinedFont(action) => self.outlined_font_action(action),
             Effect::ClearRecent => {

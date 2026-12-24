@@ -8,13 +8,13 @@
 //! without holding a frame, and [`pdf_core::registry::Turn`] has the render under way give up
 //! and the other threads hold back meanwhile.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pdf_core::registry;
 
-use crate::{PagifyApp, TextLayer};
+use crate::{PagifyApp, Session, TextLayer};
 
 /// What to do with the pages picked in the rail or the Organize grid.
 #[derive(Clone, Copy, PartialEq)]
@@ -22,6 +22,31 @@ pub(crate) enum PageDeed {
     Copy,
     Cut,
     Paste,
+    Delete,
+}
+
+/// What is left to do at the window once something done aside is over.
+pub(crate) type After = Box<dyn FnOnce(&mut PagifyApp) + Send>;
+
+/// Something the engine takes seconds over, on a thread of its own while the window goes on
+/// drawing: a save, a page of a heavy drawing turned.
+struct Aside {
+    /// What the busy sign says: "Saving plan.pdf".
+    what: String,
+    since: Instant,
+    /// The document it is done to.
+    doc: u64,
+    over: mpsc::Receiver<After>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Aside {
+    /// The program may be ending: a save is seen through first.
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 enum Job {
@@ -31,6 +56,25 @@ enum Job {
     /// `picked` in the document `doc`, as they were when it was asked, and the document's
     /// undo generation then: with an edit since, the numbers may be other pages'.
     Pages { deed: PageDeed, doc: u64, picked: Vec<usize>, generation: u64 },
+    /// Anything else, on the document it was asked of.
+    Later { doc: Option<u64>, run: Box<dyn FnOnce(&mut PagifyApp)> },
+}
+
+impl Job {
+    /// What the busy sign says while this waits.
+    fn says(&self) -> String {
+        match self {
+            Job::Open(path) => {
+                let name = std::path::Path::new(path).file_name().map_or(path.as_str().into(), |n| n.to_string_lossy());
+                format!("Opening {name}")
+            }
+            Job::Pages { deed: PageDeed::Copy, .. } => "Copying pages".into(),
+            Job::Pages { deed: PageDeed::Cut, .. } => "Cutting pages".into(),
+            Job::Pages { deed: PageDeed::Paste, .. } => "Pasting pages".into(),
+            Job::Pages { deed: PageDeed::Delete, .. } => "Deleting pages".into(),
+            Job::Command(_) | Job::Later { .. } => "Working".into(),
+        }
+    }
 }
 
 /// The queue, and the text checks of files just opened.
@@ -40,6 +84,15 @@ pub(crate) struct Waiting {
     /// call did straight after it; the tests that are about this turn it on.
     pub(crate) on: bool,
     jobs: VecDeque<Job>,
+    /// Since when there have been jobs.
+    since: Option<Instant>,
+    aside: Option<Aside>,
+    /// The pages being drawn, as `(document, page)`, since when; and how long each took the
+    /// last time it was long enough to notice.
+    drawing: HashMap<(u64, usize), Instant>,
+    took: HashMap<(u64, usize), Duration>,
+    /// To wake the window with, once it has drawn.
+    ctx: Option<egui::Context>,
     /// Held for as long as there are jobs.
     turn: Option<registry::Turn>,
     text_layers: Vec<(u64, mpsc::Receiver<Option<TextLayer>>)>,
@@ -53,12 +106,96 @@ impl Waiting {
 
 impl PagifyApp {
     fn must_wait(&self) -> bool {
-        self.waiting.on && (!self.waiting.jobs.is_empty() || !registry::is_free())
+        self.waiting.on && (self.waiting.aside.is_some() || !self.waiting.jobs.is_empty() || !registry::is_free())
     }
 
     fn wait_with(&mut self, job: Job) {
         self.waiting.turn.get_or_insert_with(registry::Turn::ask);
+        self.waiting.since.get_or_insert_with(Instant::now);
         self.waiting.jobs.push_back(job);
+    }
+
+    /// `run` now, or on the document now looked at as soon as the engine is free.
+    pub(crate) fn when_free(&mut self, run: impl FnOnce(&mut PagifyApp) + 'static) {
+        if self.must_wait() {
+            let doc = self.tab().doc.as_ref().map(|d| d.id);
+            self.wait_with(Job::Later { doc, run: Box::new(run) });
+        } else {
+            run(self);
+        }
+    }
+
+    /// `work` on a thread of its own, `what` it is on show meanwhile, and what it gives back
+    /// done to the same document at the window. Here and now where nothing waits (the tests).
+    pub(crate) fn aside(&mut self, what: String, work: impl FnOnce(&Session) -> After + Send + 'static) {
+        let Some((doc, session)) = self.tab().doc.as_ref().map(|d| (d.id, d.session.clone())) else { return };
+        if !self.waiting.on {
+            return work(&session)(self);
+        }
+        self.finish_aside();
+        let (tx, over) = mpsc::channel();
+        let ctx = self.waiting.ctx.clone();
+        let thread = std::thread::spawn(move || {
+            // Somebody at the window waits for this: a page being drawn gives way to it.
+            registry::hurry_this_thread();
+            let _ = tx.send(work(&session));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        self.waiting.aside = Some(Aside { what, since: Instant::now(), doc, over, thread: Some(thread) });
+    }
+
+    /// Wait for what is being done aside, and finish it at the window.
+    fn finish_aside(&mut self) {
+        let Some(aside) = self.waiting.aside.take() else { return };
+        let after = aside.over.recv();
+        self.end_aside(aside.doc, after.ok());
+    }
+
+    fn end_aside(&mut self, doc: u64, after: Option<After>) {
+        match after {
+            Some(after) => {
+                self.on_the_tab_of(doc, after);
+            }
+            // It panicked, which the engine's own calls do not.
+            None => self.say_error("that could not be finished."),
+        }
+    }
+
+    /// Everything asked for so far, done before this returns: whatever closes is about to ask
+    /// what would be lost.
+    pub(crate) fn finish_what_waits(&mut self) {
+        self.finish_aside();
+        while let Some(job) = self.waiting.jobs.pop_front() {
+            self.do_job(job);
+            self.finish_aside();
+        }
+        self.nothing_waits();
+    }
+
+    fn nothing_waits(&mut self) {
+        self.waiting.turn = None;
+        self.waiting.since = None;
+    }
+
+    /// `run` with the tab holding `doc` up, whatever tab is up by now. `false`: it was closed.
+    fn on_the_tab_of(&mut self, doc: u64, run: impl FnOnce(&mut PagifyApp)) -> bool {
+        let holds = |t: &crate::DocTab| t.doc.as_ref().is_some_and(|d| d.id == doc);
+        let Some(tab) = self.tabs.iter().position(holds) else { return false };
+        let up = std::mem::replace(&mut self.active_tab, tab);
+        run(self);
+        let now = self.tab().doc.as_ref().map(|d| d.session.undo_generation());
+        self.active_tab = up;
+        // What this did is no reason to refuse what was asked for after it.
+        for job in &mut self.waiting.jobs {
+            if let (Job::Pages { doc: of, generation, .. }, Some(now)) = (job, now) {
+                if *of == doc {
+                    *generation = now;
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn open(&mut self, path: &str) {
@@ -93,11 +230,11 @@ impl PagifyApp {
             return self.pages_now(deed);
         }
         let picked = self.tab().organize.organize_selected.clone();
-        if deed == PageDeed::Cut {
+        if matches!(deed, PageDeed::Cut | PageDeed::Delete) {
             // As once they are cut, so that a paste asked for next lands where it would have.
             self.tab_mut().organize.organize_selected.clear();
         }
-        if deed != PageDeed::Paste {
+        if matches!(deed, PageDeed::Copy | PageDeed::Cut) {
             // Now, not once copied: a paste asked for next goes by what the system's clipboard says.
             self.clipboard_state.clipboard_mirror_wanted = true;
         }
@@ -126,6 +263,10 @@ impl PagifyApp {
                 self.paste_organize_selection();
                 true
             }
+            PageDeed::Delete => {
+                self.delete_organize_selection();
+                true
+            }
         }
     }
 
@@ -134,7 +275,17 @@ impl PagifyApp {
         if self.waiting.on {
             registry::hurry_this_thread();
         }
+        self.waiting.ctx.get_or_insert_with(|| ctx.clone());
         self.collect_text_layers(ctx);
+        if let Some(aside) = &self.waiting.aside {
+            let after = match aside.over.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                over => over.ok(),
+            };
+            let doc = aside.doc;
+            self.waiting.aside = None;
+            self.end_aside(doc, after);
+        }
         if self.waiting.jobs.is_empty() {
             return;
         }
@@ -142,8 +293,17 @@ impl PagifyApp {
         if !registry::is_free() {
             return;
         }
-        match self.waiting.jobs.pop_front() {
-            Some(Job::Open(path)) => {
+        if let Some(job) = self.waiting.jobs.pop_front() {
+            self.do_job(job);
+        }
+        if self.waiting.jobs.is_empty() {
+            self.nothing_waits();
+        }
+    }
+
+    fn do_job(&mut self, job: Job) {
+        match job {
+            Job::Open(path) => {
                 // "Close this document?" is drawn for the active tab alone, so it stays that.
                 let asking = self.tab().closing.is_some();
                 self.open_with(&path, None);
@@ -151,37 +311,111 @@ impl PagifyApp {
                     self.active_tab = tab;
                 }
             }
-            Some(Job::Command(command)) => self.submit(&command),
-            Some(Job::Pages { deed, doc, picked, generation }) => self.pages_of(deed, doc, picked, generation),
-            None => {}
-        }
-        if self.waiting.jobs.is_empty() {
-            self.waiting.turn = None;
+            Job::Command(command) => {
+                self.submit(&command);
+            }
+            Job::Pages { deed, doc, picked, generation } => self.pages_of(deed, doc, picked, generation),
+            Job::Later { doc: Some(doc), run } => {
+                self.on_the_tab_of(doc, run);
+            }
+            Job::Later { doc: None, run } => run(self),
         }
     }
 
     /// [`Self::pages_now`] on the document it was asked of, whatever tab is up by now.
     fn pages_of(&mut self, deed: PageDeed, doc: u64, picked: Vec<usize>, generation: u64) {
-        let holds = |t: &crate::DocTab| t.doc.as_ref().is_some_and(|d| d.id == doc);
         // Closed since: nothing to do it to.
-        let Some(tab) = self.tabs.iter().position(holds) else { return };
-        if self.tabs[tab].doc.as_ref().map(|d| d.session.undo_generation()) != Some(generation) {
-            return self.say_error("the document changed before the pages could be copied or pasted. Pick the pages and try again.");
-        }
-        let up = std::mem::replace(&mut self.active_tab, tab);
-        let since = std::mem::replace(&mut self.tab_mut().organize.organize_selected, picked);
-        self.pages_now(deed);
-        self.tab_mut().organize.organize_selected = since;
-        let now = self.tab().doc.as_ref().map_or(generation, |d| d.session.undo_generation());
-        self.active_tab = up;
-        // What this did is no reason to refuse what was asked for after it.
-        for job in &mut self.waiting.jobs {
-            if let Job::Pages { doc: of, generation, .. } = job {
-                if *of == doc {
-                    *generation = now;
-                }
+        self.on_the_tab_of(doc, |app| {
+            if app.tab().doc.as_ref().map(|d| d.session.undo_generation()) != Some(generation) {
+                return app.say_error("the document changed before that could be done to its pages. Pick the pages and try again.");
             }
+            let since = std::mem::replace(&mut app.tab_mut().organize.organize_selected, picked);
+            app.pages_now(deed);
+            app.tab_mut().organize.organize_selected = since;
+        });
+    }
+
+    /// A sign over the page while something takes more than a moment: what it is, how long it
+    /// has been, and a bar that keeps moving. **Asked for from use: "it would help user
+    /// understand that the app is working on loading it and not stuck".**
+    pub(crate) fn draw_busy(&mut self, ctx: &egui::Context) {
+        /// Shorter than this is not worth a sign that flashes past.
+        const A_MOMENT: Duration = Duration::from_millis(400);
+        if !self.waiting.on {
+            return;
         }
+        let pages = self.pages_being_drawn();
+        let Waiting { drawing, took, .. } = &mut self.waiting;
+        drawing.retain(|page, since| {
+            let still = pages.contains(page);
+            if !still && since.elapsed() >= A_MOMENT {
+                took.insert(*page, since.elapsed());
+            }
+            still
+        });
+        for page in &pages {
+            drawing.entry(*page).or_insert_with(Instant::now);
+        }
+
+        let (what, since, usual) = if let Some(aside) = &self.waiting.aside {
+            (aside.what.clone(), aside.since, None)
+        } else if let (Some(job), Some(since)) = (self.waiting.jobs.front(), self.waiting.since) {
+            (job.says(), since, None)
+        } else {
+            // The page being read before one being drawn ahead.
+            let here = self.tab().view_state.page;
+            let Some((key, since)) = self.waiting.drawing.iter().min_by_key(|((_, page), _)| page.abs_diff(here)) else { return };
+            (format!("Drawing page {}", key.1 + 1), *since, self.waiting.took.get(key).copied())
+        };
+        let gone = since.elapsed();
+        if gone < A_MOMENT {
+            return ctx.request_repaint_after(A_MOMENT - gone);
+        }
+        ctx.request_repaint_after(Duration::from_millis(33));
+        // Time left only from the last time this page was drawn, and only until that is up:
+        // a wrong countdown is worse than none.
+        let left = usual.and_then(|usual| usual.checked_sub(gone));
+        let words = match left {
+            Some(left) => format!("{what}, about {} s left", left.as_secs() + 1),
+            None => format!("{what}, {} s", gone.as_secs()),
+        };
+        egui::Area::new(self.panel_id("busy"))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -64.0))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(240.0);
+                    ui.label(words);
+                    let (bar, _) = ui.allocate_exact_size(egui::vec2(240.0, 5.0), egui::Sense::hover());
+                    ui.painter().rect_filled(bar, 2.5, ui.visuals().extreme_bg_color);
+                    let filled = match (left, usual) {
+                        (Some(_), Some(usual)) => 0.0..=gone.as_secs_f32() / usual.as_secs_f32().max(0.001),
+                        // Not known how far: a piece that runs along it.
+                        _ => {
+                            let at = gone.as_secs_f32() / 1.6 % 1.0 * 1.3;
+                            (at - 0.3).max(0.0)..=at.min(1.0)
+                        }
+                    };
+                    let x = |part: f32| egui::lerp(bar.x_range(), part);
+                    let piece = egui::Rect::from_x_y_ranges(x(*filled.start())..=x(*filled.end()), bar.y_range());
+                    ui.painter().rect_filled(piece, 2.5, ui.visuals().selection.bg_fill);
+                });
+            });
+    }
+
+    /// The pages of the document looked at whose picture has been asked for and not come;
+    /// thumbnails and the editor's own pictures are not worth a word.
+    fn pages_being_drawn(&self) -> std::collections::HashSet<(u64, usize)> {
+        let Some(doc) = self.tab().doc.as_ref().map(|d| d.id) else { return Default::default() };
+        let state = &self.render_state;
+        let previews = state.previews.iter().flat_map(|w| w.in_flight.keys());
+        let renders = state.renders.iter().flat_map(|w| w.in_flight.keys());
+        previews
+            .chain(renders)
+            .filter(|(of, _, slot)| *of == doc && !matches!(*slot, crate::SLOT_THUMB | crate::SLOT_TEXTLESS))
+            .map(|(of, page, _)| (*of, *page))
+            .collect()
     }
 
     /// Say what is wrong with the text of the page just opened, if anything: read on a thread
@@ -252,7 +486,7 @@ mod tests {
         // A minute: every other test wants the engine too.
         let end = std::time::Instant::now() + Duration::from_secs(60);
         while std::time::Instant::now() < end {
-            if h.state().waiting.jobs.is_empty() {
+            if h.state().waiting.jobs.is_empty() && h.state().waiting.aside.is_none() {
                 assert!(h.state().waiting.turn.is_none(), "still holding everybody else back");
                 return;
             }
@@ -302,6 +536,50 @@ mod tests {
         assert!(h.state_mut().pages(PageDeed::Paste));
         until_nothing_waits(&mut h);
         assert_eq!(pages(&h, 0), before);
+    }
+
+    /// Reported from use on AutoCAD prints: turning a page and saving stood the window still for
+    /// seconds, with nothing to say it was working. Neither is done on its thread now, a sign
+    /// says what is, and what is asked for meanwhile comes after it.
+    #[test]
+    fn a_page_turned_and_a_save_are_done_aside_with_a_sign_and_in_order() {
+        let mut h = ladder();
+        let dest = std::env::temp_dir().join(format!("pagify-aside-{}.pdf", std::process::id()));
+        while_the_engine_is_busy(|| {
+            let app = h.state_mut();
+            app.when_free(|app| app.rotate_pages("1", 1));
+            app.save_aside(Some(dest.clone()), true);
+            assert!(app.waiting.aside.is_none() && app.waiting.jobs.len() == 2);
+        });
+        until_nothing_waits(&mut h);
+        let session = h.state().tab().doc.as_ref().expect("doc").session.clone();
+        assert_eq!(session.page_rotation(0).expect("rotation"), 1);
+        assert_eq!(session.path(), dest, "Save As does not go on in the new file");
+        assert!(!h.state().unsaved_edits(), "saved, and still said to be unsaved");
+        let written = Session::open(dest.to_str().expect("path")).expect("the saved file opens");
+        assert_eq!(written.page_rotation(0).expect("rotation"), 1, "saved before the page was turned");
+        drop(written);
+
+        // Something slow, seen on the window.
+        let (go, wait) = mpsc::channel::<()>();
+        h.state_mut().aside("Saving plan.pdf".into(), move |_| {
+            wait.recv_timeout(Duration::from_secs(30)).ok();
+            Box::new(|app| app.say_info("saved."))
+        });
+        std::thread::sleep(Duration::from_millis(1100));
+        h.run_steps(3);
+        let sign = |h: &Harness| {
+            use egui_kittest::kittest::Queryable;
+            h.query_by_label_contains("Saving plan.pdf, 1 s").is_some()
+        };
+        assert!(sign(&h), "nothing says it is working");
+        go.send(()).ok();
+        // Whatever closes waits for it, and asks only then what would be lost.
+        assert!(!h.state_mut().would_lose_work_in_tab(0));
+        assert!(h.state().waiting.aside.is_none());
+        h.run_steps(3);
+        assert!(!sign(&h), "the sign stays after it is done");
+        let _ = std::fs::remove_file(&dest);
     }
 
     /// The page numbers were picked in the document as it was: after an edit they may be others'.

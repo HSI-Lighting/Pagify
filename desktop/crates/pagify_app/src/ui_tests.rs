@@ -1828,6 +1828,55 @@ fn heavy_pages_open_copy_and_paste_frame_times() {
     }
 }
 
+/// The other half of the same report: what is done to the pages of a heavy document, first
+/// with the engine free, then in the middle of its drawing. Prints what each took, and every
+/// frame of 50 ms or more. `PAGIFY_BENCH_PDFS="<heavy>;<heavy>"`, as above.
+#[test]
+#[ignore = "a measurement: set PAGIFY_BENCH_PDFS and run with --ignored --nocapture"]
+fn heavy_pages_deleted_moved_turned_and_saved_frame_times() {
+    let Some(list) = std::env::var_os("PAGIFY_BENCH_PDFS") else { return };
+    let list = list.to_string_lossy().into_owned();
+    let out = std::env::temp_dir().join(format!("pagify-heavy-{}.pdf", std::process::id()));
+    let saveas = format!("saveas {}", out.display());
+    for busy in [false, true] {
+        let mut app = PagifyApp::new(None);
+        app.render_state.async_render = busy;
+        for file in list.split(';') {
+            app.open(file);
+        }
+        app.tab_mut().organize.organize_selected = vec![0];
+        app.pages(PageDeed::Copy);
+        app.active_tab = app.tabs.len() - 1;
+        app.pages(PageDeed::Paste);
+        app.waiting.on = busy;
+        let mut h = busy.then(|| harness_of(PagifyApp::new(None)));
+        if let Some(h) = &mut h {
+            std::mem::swap(h.state_mut(), &mut app);
+        }
+        for command in ["rotatepages 1 1", "movepage 1 3", "deletepage 1", "undo", "redo", "undo", "duplicatepage 1", saveas.as_str()] {
+            let t = std::time::Instant::now();
+            match &mut h {
+                Some(h) => h.state_mut().submit(command),
+                None => app.submit(command),
+            };
+            println!("{} {:5} ms: {command}", if busy { "BUSY" } else { "FREE" }, t.elapsed().as_millis());
+            let Some(h) = &mut h else { continue };
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while std::time::Instant::now() < until {
+                let t = std::time::Instant::now();
+                h.run_steps(1);
+                if t.elapsed().as_millis() >= 50 {
+                    println!("     HELD {:5} ms: a frame after {command}", t.elapsed().as_millis());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        }
+        let state = h.as_ref().map_or(&app, |h| h.state());
+        println!("     pages at the end: {}; {}", state.tab().doc.as_ref().expect("doc").page_count, state.cmd.history().iter().rev().take(9).map(|e| e.text.as_str()).collect::<Vec<_>>().join(" | "));
+    }
+    let _ = std::fs::remove_file(out);
+}
+
 /// Which pictures of a page are thrown away: all but the nearest few.
 #[test]
 fn only_the_scales_nearest_the_current_one_are_kept() {
