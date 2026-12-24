@@ -79,9 +79,9 @@ fn replace_puts_any_number_of_pages_where_the_old_ones_were_in_one_undo() {
     app.open_page_tool(PageTool::Replace);
     app.take_files(&[PathBuf::from(fixture("quadrants.pdf"))]);
     let mut ask = app.tab().panels.page_ask.clone().expect("window");
-    let theirs = ask.sources.first().expect("the file was not taken").1;
+    let theirs = ask.sources.first().expect("the file was not taken").count;
     ask.pages = "1-2".into();
-    ask.source_pages = "1".into();
+    ask.sources[0].pages = "1".into();
     assert!(theirs >= 1);
     assert_eq!(app.run_page_tool(&ask), Ok(None));
 
@@ -351,8 +351,9 @@ fn insert_puts_blank_pages_or_another_files_where_it_was_told() {
     assert!(app.run_page_tool(&insert).unwrap_err().contains("Choose the file"));
     app.tab_mut().panels.page_ask = Some(insert);
     app.take_files(&[PathBuf::from(fixture("text-lines.pdf"))]);
-    let insert = app.tab().panels.page_ask.clone().unwrap();
-    assert_eq!(app.run_page_tool(&PageAsk { source_pages: "1".into(), after: false, ..insert }), Ok(None));
+    let mut insert = app.tab().panels.page_ask.clone().unwrap();
+    insert.sources[0].pages = "1".into();
+    assert_eq!(app.run_page_tool(&PageAsk { after: false, ..insert }), Ok(None));
     assert_eq!(sizes(&app)[1..], before[..]);
 }
 
@@ -426,7 +427,7 @@ fn insert_takes_several_files_in_order_and_one_undo_takes_them_out() {
     app.take_files(&files[..3]);
     app.take_files(&files[3..]);
     let ask = app.tab().panels.page_ask.clone().unwrap();
-    assert_eq!(ask.sources.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [files[0].clone(), files[2].clone(), files[3].clone()]);
+    assert_eq!(ask.sources.iter().map(|s| s.session.path()).collect::<Vec<_>>(), [files[0].clone(), files[2].clone(), files[3].clone()]);
     let theirs: Vec<_> = [0, 2, 3].iter().flat_map(|i| sizes(&PagifyApp::new(files[*i].to_str()))).collect();
     assert_eq!(app.run_page_tool(&ask), Ok(None));
     let mut want = before.clone();
@@ -434,4 +435,54 @@ fn insert_takes_several_files_in_order_and_one_undo_takes_them_out() {
     assert_eq!(sizes(&app), want);
     app.submit("undo");
     assert_eq!(sizes(&app), before);
+}
+
+/// The PDFs in the other tabs are listed, and the pages asked for go in as they
+/// are on the screen, saved or not.
+#[test]
+fn insert_takes_chosen_pages_of_a_pdf_open_in_another_tab_with_its_unsaved_changes() {
+    let mut app = PagifyApp::new(Some(&fixture("text-lines.pdf")));
+    app.submit("rotatepages 1 1");
+    let turned = sizes(&app)[0];
+    app.open(&fixture("pages-ladder.pdf"));
+    let before = sizes(&app);
+    let mut h = crate::ui_tests::harness_from(app);
+    h.state_mut().submit("insertpage");
+    h.run_steps(3);
+    h.get_by_label("From other PDFs").click();
+    h.run_steps(3);
+    assert_eq!(h.state().other_open_pdfs().len(), 1, "the document offers itself");
+    h.get_by_label("text-lines.pdf 1 page").click();
+    h.run_steps(3);
+    let ask = h.state_mut().tab_mut().panels.page_ask.as_mut().unwrap();
+    assert_eq!(ask.sources.len(), 1);
+    ask.sources[0].pages = "9999".into();
+    h.get_by_label("Insert").click();
+    h.run_steps(3);
+    let ask = h.state_mut().tab_mut().panels.page_ask.as_mut().expect("closed on a page that is not there");
+    assert!(ask.problem.as_ref().unwrap().contains("text-lines.pdf"), "{:?}", ask.problem);
+    (ask.sources[0].pages, ask.other, ask.after) = ("1".into(), 1, true);
+    h.get_by_label("Insert").click();
+    h.run_steps(3);
+    assert!(h.state().tab().panels.page_ask.is_none());
+    let mut want = before.clone();
+    want.insert(1, turned);
+    assert_eq!(sizes(h.state()), want);
+    h.state_mut().submit("undo");
+    assert_eq!(sizes(h.state()), before);
+}
+
+#[test]
+fn replace_takes_one_open_pdf_and_picking_another_changes_it() {
+    let mut app = PagifyApp::new(Some(&fixture("text-lines.pdf")));
+    app.open(&fixture("two-column.pdf"));
+    app.open(&fixture("pages-ladder.pdf"));
+    app.open_page_tool(PageTool::Replace);
+    let open = app.other_open_pdfs();
+    assert_eq!(open.len(), 2, "{open:?}");
+    for pdf in &open {
+        app.take_open(pdf.id);
+        let ask = app.tab().panels.page_ask.as_ref().unwrap();
+        assert_eq!(ask.sources.iter().map(|s| s.open).collect::<Vec<_>>(), [Some(pdf.id)]);
+    }
 }

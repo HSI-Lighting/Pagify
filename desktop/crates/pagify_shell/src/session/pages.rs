@@ -96,22 +96,22 @@ impl Session {
 
     /// Bring pages in from another file.
     pub fn import_from(&self, source: &Path, pages: &[usize], at: usize) -> Result<usize> {
-        self.execute(Self::import_command(source, pages, at)?).map(|state| state.page_count)
+        self.execute(Session::open(source)?.pages_to_import(pages, at)?).map(|state| state.page_count)
     }
 
-    /// Bring pages in from several files, one after the other, as one step to undo.
-    pub fn import_all(&self, files: &[(std::path::PathBuf, Vec<usize>)], mut at: usize) -> Result<usize> {
+    /// Bring pages in from several documents, one after the other, as one step to undo.
+    pub fn import_all(&self, sources: &[(std::sync::Arc<Session>, Vec<usize>)], mut at: usize) -> Result<usize> {
         let mut commands = Vec::new();
-        for (source, pages) in files {
-            commands.push(Self::import_command(source, pages, at)?);
+        for (source, pages) in sources {
+            commands.push(source.pages_to_import(pages, at)?);
             at += pages.len();
         }
         self.execute(pdf_core::command::Command::Batch { commands }).map(|state| state.page_count)
     }
 
-    /// Put `with` of another file where `pages` are, which need not be as many.
+    /// Put `with` of another document where `pages` are, which need not be as many.
     /// They go in where the first of `pages` was; one undo puts it all back.
-    pub fn replace_from(&self, pages: &[usize], source: &Path, with: &[usize]) -> Result<usize> {
+    pub fn replace_from(&self, pages: &[usize], source: &Session, with: &[usize]) -> Result<usize> {
         let mut pages = pages.to_vec();
         pages.sort_unstable();
         pages.dedup();
@@ -119,7 +119,7 @@ impl Session {
             return Err(pdf_core::PdfError::InvalidArgument("no pages to replace".into()));
         };
         // In first, so the document is never without a page. Out from the back.
-        let mut commands = vec![Self::import_command(source, with, at)?];
+        let mut commands = vec![source.pages_to_import(with, at)?];
         commands.extend(
             pages.iter().rev().map(|p| pdf_core::command::Command::DeletePage { index: p + with.len() }),
         );
@@ -131,9 +131,9 @@ impl Session {
         registry::with_session(self.handle, |s| s.document.pictures_on(page, smallest))
     }
 
-    fn import_command(source: &Path, pages: &[usize], at: usize) -> Result<pdf_core::command::Command> {
-        let source = Session::open(source)?;
-        registry::with_session(source.handle, |src| {
+    /// What puts `pages` of this document into another one at `at`.
+    fn pages_to_import(&self, pages: &[usize], at: usize) -> Result<pdf_core::command::Command> {
+        registry::with_session(self.handle, |src| {
             let mut slice = src
                 .document
                 .as_document_mut()

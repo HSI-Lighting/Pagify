@@ -67,6 +67,7 @@ use std::path::PathBuf;
 use egui::{Pos2, Rect, Vec2, ViewportId};
 
 use crate::instance::{write_answer, Claimed, Handover, Request};
+use crate::page_tools::{OpenPdf, Source};
 use crate::{theme, DocTab, ObjectClipboard, PageClipboard, PagifyApp, COMMAND_INPUT};
 
 // -- what a window has said it is doing ---------------------------------------
@@ -112,6 +113,11 @@ pub(crate) struct WindowState {
     strip: Option<StripGeom>,
     /// What another window's tab being carried over this one would do here.
     hint: Option<DropHint>,
+    /// The documents open in the other windows, while this one asks which PDF
+    /// pages come from.
+    pub elsewhere: Vec<OpenPdf>,
+    /// The one of [`Self::elsewhere`] picked, for the hub to hand over.
+    pub wanted: Option<u64>,
 }
 
 /// A tab being carried.
@@ -874,6 +880,25 @@ impl Hub {
         }
     }
 
+    /// Tell each window that asks which PDF pages come from what the others have
+    /// open, and hand it the one it picked.
+    fn share_open_pdfs(&mut self) {
+        for i in 0..self.windows.len() {
+            let others = || self.windows.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, w)| &w.app.tabs);
+            let app = &self.windows[i].app;
+            let list = if app.asks_for_a_pdf() { others().filter_map(OpenPdf::of).collect() } else { Vec::new() };
+            let picked = app.hub_state.win.wanted.and_then(|id| {
+                others().find(|tab| OpenPdf::of(tab).is_some_and(|open| open.id == id)).map(Source::of_tab)
+            });
+            let app = &mut self.windows[i].app;
+            app.hub_state.win.elsewhere = list;
+            app.hub_state.win.wanted = None;
+            if let Some(picked) = picked {
+                app.take_source(picked);
+            }
+        }
+    }
+
     fn name_of(tab: &DocTab) -> String {
         tab.doc
             .as_ref()
@@ -1058,6 +1083,7 @@ impl eframe::App for Hub {
                 crate::snap::subclass(hwnd, ctx.clone());
             }
         }
+        self.share_open_pdfs();
         let others = self.windows.len().saturating_sub(1);
         let mut root_close_asked = false;
         for i in 0..self.windows.len() {

@@ -1405,3 +1405,20 @@ fn minimising_one_window_leaves_the_others_bars_their_height() {
     let after: Vec<f32> = bars.iter().map(|n| bar_height(&ctx, first.panel_id(n))).collect();
     assert_eq!(after, before, "the first window's bars lost their height: {bars:?}");
 }
+
+#[test]
+fn a_pdf_open_in_another_window_can_be_picked_for_insert() {
+    let mut hub = hub_with_second_window();
+    hub.windows[1].app.open_page_tool(pagify_shell::verbs::PageTool::Insert);
+    hub.share_open_pdfs();
+    let listed = hub.windows[1].app.hub_state.win.elsewhere.clone();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].path.ends_with("single-page.pdf"));
+    assert!(hub.windows[0].app.hub_state.win.elsewhere.is_empty(), "nobody asked there");
+
+    hub.windows[1].app.take_open(listed[0].id);
+    hub.share_open_pdfs();
+    let ask = hub.windows[1].app.tab().panels.page_ask.as_ref().unwrap();
+    assert_eq!(ask.sources.iter().map(|s| s.open).collect::<Vec<_>>(), [Some(listed[0].id)]);
+    assert_eq!(hub.windows[1].app.hub_state.win.wanted, None);
+}

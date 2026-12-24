@@ -15506,9 +15506,9 @@ impl PagifyApp {
             return self.say_error("nothing open.");
         }
         // The source's own page count decides the range, so it is opened first.
-        let pages = match Session::open(source).and_then(|s| s.page_count()) {
-            Ok(count) => match pagify_shell::organize::parse_range(spec, count) {
-                Ok(pages) => pages,
+        let (source, pages) = match Session::open(source).and_then(|s| s.page_count().map(|count| (s, count))) {
+            Ok((source, count)) => match pagify_shell::organize::parse_range(spec, count) {
+                Ok(pages) => (source, pages),
                 Err(e) => {
                     self.say_error(e);
                     return;
@@ -15520,19 +15520,19 @@ impl PagifyApp {
             }
         };
 
-        if let Err(e) = self.import_these(&[(source.to_path_buf(), pages)], at) {
+        if let Err(e) = self.import_these(&[(std::sync::Arc::new(source), pages)], at) {
             self.say_error(format!("import: {e}"));
         }
     }
 
-    /// These pages of each file, in order, in front of page `at`.
-    pub(crate) fn import_these(&mut self, files: &[(PathBuf, Vec<usize>)], at: usize) -> Result<(), String> {
+    /// These pages of each document, in order, in front of page `at`.
+    pub(crate) fn import_these(&mut self, sources: &[(std::sync::Arc<Session>, Vec<usize>)], at: usize) -> Result<(), String> {
         let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
         if let Some(why) = self.drawn_on(&(at..doc.page_count).collect::<Vec<_>>()) {
             return Err(why);
         }
-        let total = doc.session.import_all(files, at).map_err(|e| e.to_string())?;
-        let pages: usize = files.iter().map(|(_, pages)| pages.len()).sum();
+        let total = doc.session.import_all(sources, at).map_err(|e| e.to_string())?;
+        let pages: usize = sources.iter().map(|(_, pages)| pages.len()).sum();
         self.after_page_change(format!("imported {pages} page(s); {total} in all."));
         Ok(())
     }
