@@ -12105,8 +12105,20 @@ impl PagifyApp {
     /// still counts as handled: falling through to the layer after an error
     /// would make one press of undo report two different things.
     fn try_doc_undo_redo(&mut self, undo: bool) -> bool {
-        let Some(doc) = &self.tab_mut().doc else { return false };
-        let outcome = if undo { doc.session.undo() } else { doc.session.redo() };
+        let state = self.tab().doc.as_ref().and_then(|d| d.session.edit_state().ok());
+        if !state.is_some_and(|s| if undo { s.can_undo } else { s.can_redo }) {
+            return false;
+        }
+        // Aside: a page of a heavy drawing turned back is read by PDFium for seconds.
+        self.aside(if undo { "Undoing" } else { "Redoing" }.into(), move |session| {
+            let outcome = if undo { session.undo() } else { session.redo() };
+            Box::new(move |app| app.after_doc_undo_redo(undo, outcome))
+        });
+        true
+    }
+
+    /// The window brought up to what an undo or redo of the document left.
+    fn after_doc_undo_redo(&mut self, undo: bool, outcome: Result<(bool, pdf_core::engine::EditState), pdf_core::PdfError>) {
         match outcome {
             Ok((true, state)) => {
                 let label = if undo { state.redo_label.clone() } else { state.undo_label.clone() };
@@ -12141,9 +12153,8 @@ impl PagifyApp {
                 // corner icon's own cache is refreshed unconditionally
                 // rather than only when something else already knew to.
                 self.sync_bookmarks();
-                true
             }
-            Ok((false, _)) => false,
+            Ok((false, _)) => {}
             Err(e) => {
                 self.say_error(explain(&e));
                 // **A failed undo can still have changed the page** — a group's
@@ -12156,7 +12167,6 @@ impl PagifyApp {
                 }
                 self.tab_mut().selection.text_selection = None;
                 self.tab_mut().panels.find_hits.clear();
-                true
             }
         }
     }

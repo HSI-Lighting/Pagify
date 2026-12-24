@@ -560,6 +560,14 @@ mod tests {
         assert_eq!(written.page_rotation(0).expect("rotation"), 1, "saved before the page was turned");
         drop(written);
 
+        h.state_mut().when_free(|app| app.undo_redo(true));
+        until_nothing_waits(&mut h);
+        assert_eq!(session.page_rotation(0).expect("rotation"), 0, "the turn was not undone");
+        assert!(h.state().unsaved_edits());
+        h.state_mut().when_free(|app| app.undo_redo(false));
+        h.state_mut().save_aside(None, false);
+        until_nothing_waits(&mut h);
+
         // Something slow, seen on the window.
         let (go, wait) = mpsc::channel::<()>();
         h.state_mut().aside("Saving plan.pdf".into(), move |_| {
