@@ -1798,21 +1798,28 @@ fn heavy_pages_open_copy_and_paste_frame_times() {
         timed(&format!("open file {n}"), began, || h.state_mut().open(file));
         frames(&mut h, &format!("frame after opening file {n}"), began, 3.0);
     }
-    // The newest tab is the leftmost: the light file is tab 0, the first heavy one the last.
-    let last = h.state().tabs.len() - 1;
-    h.state_mut().active_tab = last;
-    frames(&mut h, "frame on the heavy tab", began, 1.0);
-    h.state_mut().tab_mut().organize.organize_selected = vec![0];
-    timed("copy", began, || {
-        h.state_mut().pages(PageDeed::Copy);
-    });
-    frames(&mut h, "frame after copy", began, 1.0);
+    // The newest tab is the leftmost: the light file is tab 0. A page of every other one is
+    // pasted into it, then the tabs are gone through while the engine draws what was pasted.
+    for from in (1..h.state().tabs.len()).rev() {
+        h.state_mut().active_tab = from;
+        frames(&mut h, &format!("frame on tab {from}"), began, 1.0);
+        h.state_mut().tab_mut().organize.organize_selected = vec![0];
+        timed("copy", began, || {
+            h.state_mut().pages(PageDeed::Copy);
+        });
+        h.state_mut().active_tab = 0;
+        frames(&mut h, "frame on the light tab", began, 1.0);
+        timed("paste", began, || {
+            h.state_mut().pages(PageDeed::Paste);
+        });
+        frames(&mut h, "frame after paste", began, 3.0);
+    }
+    for tab in (0..h.state().tabs.len()).cycle().take(3 * h.state().tabs.len()) {
+        h.state_mut().active_tab = tab;
+        frames(&mut h, &format!("frame on tab {tab}, going through them"), began, 0.7);
+    }
     h.state_mut().active_tab = 0;
-    frames(&mut h, "frame on the light tab", began, 1.0);
-    timed("paste", began, || {
-        h.state_mut().pages(PageDeed::Paste);
-    });
-    frames(&mut h, "frame after paste", began, 25.0);
+    frames(&mut h, "frame at the end", began, 15.0);
     let pasted = h.state().tab().doc.as_ref().expect("doc").page_count;
     println!("pages after paste: {pasted}; {:?}", h.state().render_state.render_stats);
     for tab in &h.state().tabs {
