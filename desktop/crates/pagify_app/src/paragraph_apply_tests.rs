@@ -1030,8 +1030,9 @@ fn a_size_set_for_a_paragraph_reaches_every_line_and_undoes_in_one_step() {
 // while the engine refused any width; they failed exactly as the report said:
 // "9.51 pt short", "a click opened 2 of the paragraph's 13 lines".)
 
-/// A real justified paragraph opened for editing: the datasheet's 13-line
-/// paragraph (click on object 986 of page 1) or CAMINO's COB paragraph (the
+/// A real justified paragraph opened for editing: the 8 lines of the datasheet's
+/// 13-line paragraph that a click on object 986 of page 1 opens (the editor cuts
+/// a paragraph at lines drawn as shapes) or CAMINO's COB paragraph (the
 /// run that says "manufacturers"). `None` where the file is not on this
 /// machine.
 fn open_a_justified_paragraph(path: &str, seed_text: Option<&str>) -> Option<(PagifyApp, EditingRun)> {
@@ -1056,7 +1057,8 @@ fn open_a_justified_paragraph(path: &str, seed_text: Option<&str>) -> Option<(Pa
     )
     .expect("picked");
     let edit = app.tab().edit.editing_run.as_ref().expect("an editor opened").clone();
-    assert_eq!(edit.lines.len(), 13, "setup: the 13-line justified paragraph");
+    let lines = if seed_text.is_some() { 13 } else { 8 };
+    assert_eq!(edit.lines.len(), lines, "setup: {path}: the justified paragraph's lines");
     assert!(paragraph_lines::ends_at_one_margin(&edit.lines), "setup: its lines end at one margin");
     Some((app, edit))
 }
@@ -1112,12 +1114,19 @@ fn a_retyped_line_of_a_justified_paragraph_ends_where_it_ended() {
             .iter()
             .find(|r| r.object == renumbered(*first, rest))
             .unwrap_or_else(|| panic!("{path}: the retyped line's first piece was not found"));
+        // Its last piece ends the line: a retype keeps the pieces it can.
+        let middle = (now.rect.top + now.rect.bottom) / 2.0;
+        let end = after
+            .iter()
+            .filter(|r| (r.rect.top..r.rect.bottom).contains(&middle))
+            .filter(|r| r.rect.left >= now.rect.left && r.rect.left < original.right)
+            .map(|r| r.rect.right)
+            .fold(now.rect.right, f32::max);
         assert!(
-            (now.rect.right - original.right).abs() <= 0.5,
-            "{path}: line {target} ends at {:.2}; it ended at {:.2} ({:.2} pt short)",
-            now.rect.right,
+            (end - original.right).abs() <= 0.5,
+            "{path}: line {target} ends at {end:.2}; it ended at {:.2} ({:.2} pt short)",
             original.right,
-            original.right - now.rect.right
+            original.right - end
         );
         assert!(
             (now.rect.left - original.left).abs() <= 0.5,

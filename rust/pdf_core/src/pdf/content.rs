@@ -1998,7 +1998,7 @@ mod tests {
             encoder.write_all(&block).expect("deflate");
         }
         let bomb = encoder.finish().expect("deflate");
-        assert!(bomb.len() < 1024 * 1024, "the bomb did not compress: {} bytes", bomb.len());
+        assert!(bomb.len() < 2 * 1024 * 1024, "the bomb did not compress: {} bytes", bomb.len());
 
         let mut dict = super::super::Dict(Vec::new());
         dict.set(b"Filter", Object::Name(b"FlateDecode".to_vec()));

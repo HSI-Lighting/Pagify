@@ -118,7 +118,7 @@ fn the_words_are_what_the_old_call_said_on_every_object_of_every_page() {
         // `text_runs` is those with ink area, nothing else changed: the same
         // objects the unfiltered list passes through the filter, with the same
         // words.
-        let ink = |r: &&TextRun| (r.rect.right - r.rect.left).abs() > 0.5 && (r.rect.top - r.rect.bottom).abs() > 0.5;
+        let ink = |r: &&TextRun| (r.rect.right - r.rect.left).abs() > 0.05 && (r.rect.top - r.rect.bottom).abs() > 0.05;
         let expected: Vec<&TextRun> = all.iter().filter(ink).collect();
         let filtered = doc.text_runs(page).expect("text_runs");
         assert_eq!(filtered.len(), expected.len(), "page {}: text_runs' filter moved", page + 1);

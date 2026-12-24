@@ -652,8 +652,8 @@ fn two_continuation_pieces_in_one_batch_change_two_operators() {
 }
 
 /// **A lone thin letter is a text object like any other.** Retyped to `l`, object
-/// 1033 (`lu`) is 0.4 pt wide — under the 0.5 pt of ink `text_runs` asks before it
-/// calls something a run — and a batch that names it must still find its operator
+/// 1033 (`lu`) is 0.4 pt wide — under the 0.5 pt of ink `text_runs` once asked before
+/// it called something a run — and a batch that names it must still find its operator
 /// and write it, because it has a place in the page's order whatever it draws.
 ///
 /// Before: "that is not a text run", and a whole paragraph apply with such a
@@ -678,8 +678,8 @@ fn a_lone_thin_letter_in_a_batch_is_resolved_like_any_other_piece() {
     println!("object 1033 reads {:?}, {w:.2} x {h:.2} pt", thin.text);
     assert!(w <= 0.5 || h <= 0.5, "the letter is not thin: {w} x {h}");
     assert!(
-        !doc.text_runs(0).expect("text_runs").iter().any(|r| r.object == 1033),
-        "text_runs still lists it, so it is not the no-ink case this is about"
+        doc.text_runs(0).expect("text_runs").iter().any(|r| r.object == 1033),
+        "text_runs leaves the thin letter out"
     );
 
     // Now a batch that retypes it and hides its neighbour by colour.
@@ -713,7 +713,7 @@ fn a_lone_thin_letter_alone_is_resolved_too() {
         &[(1033, "l".into(), TextStyle::default()), (1036, text(&first, 1036), TextStyle::default())],
     )
     .unwrap_or_else(|e| panic!("making the thin letter was refused: {e}"));
-    assert!(!doc.text_runs(0).expect("text_runs").iter().any(|r| r.object == 1033), "it is not thin");
+    assert!(doc.text_runs(0).expect("text_runs").iter().any(|r| r.object == 1033), "text_runs leaves the thin letter out");
 
     // Hidden alone: the colour-only path of its own.
     let paper = Color { r: 200, g: 30, b: 30, a: 255 };

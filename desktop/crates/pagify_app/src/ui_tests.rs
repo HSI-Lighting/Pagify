@@ -4170,7 +4170,8 @@ fn the_editor_draws_over_a_paragraph_with_lines_drawn_as_shapes() {
         let run = runs.iter().find(|r| r.object == object).expect("a run");
         AppPoint { x: ((run.rect.left + run.rect.right) / 2.0) as f64, y: ((run.rect.top + run.rect.bottom) / 2.0) as f64 }
     };
-    // (a word of the paragraph, its lines, how many are frozen)
+    // (a word of the paragraph, the lines a click on it opens: the editor cuts
+    // a paragraph at its drawn lines, so none it opens is frozen)
     let (page_blocks, _) = h.state_mut().page_blocks(0).expect("the page's blocks");
     // **Selected by which lines are drawn, not by which have no text object**
     // (changed with the reason): a hyphen glyph is a member of its line now, so
@@ -4180,13 +4181,14 @@ fn the_editor_draws_over_a_paragraph_with_lines_drawn_as_shapes() {
         .iter()
         .find(|b| b.lines.len() == 19 && b.lines.iter().filter(|l| !l.outlined.is_empty()).count() == 3)
         .expect("the 19-line block");
-    for (word, lines, frozen) in [(986usize, 13usize, 2usize), (long.lines[0].objects[0], 19, 3)] {
+    let written = long.lines.iter().take_while(|l| l.outlined.is_empty()).count();
+    for (word, lines) in [(986usize, 8usize), (long.lines[0].objects[0], written)] {
         h.state_mut().tab_mut().edit.editing_run = None;
         h.state_mut().pick_text_run(0, centre(word)).expect("picked");
         h.run_steps(4);
         let edit = h.state().tab().edit.editing_run.as_ref().expect("the editor is still open after drawing");
         assert_eq!(edit.lines.len(), lines);
-        assert_eq!(edit.frozen.iter().filter(|f| **f).count(), frozen);
+        assert_eq!(edit.frozen.iter().filter(|f| **f).count(), 0);
         assert_eq!(edit.buffer.split('\n').count(), lines, "drawing changed the buffer");
     }
 }

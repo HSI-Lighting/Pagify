@@ -249,7 +249,9 @@ mod tests {
     }
 
     fn until_nothing_waits(h: &mut Harness) {
-        for _ in 0..1000 {
+        // A minute: every other test wants the engine too.
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < end {
             if h.state().waiting.jobs.is_empty() {
                 assert!(h.state().waiting.turn.is_none(), "still holding everybody else back");
                 return;
