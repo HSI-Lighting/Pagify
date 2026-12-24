@@ -34,6 +34,8 @@
 //!   the request by renaming it away — which is what the launch is waiting for
 //!   — and opens the files as tabs. The claim is a rename, so exactly one side
 //!   wins it: the instance, or the launch giving up.
+//! * **One to a desktop.** A Pagify that a script started on a hidden Windows
+//!   desktop has a lock and an inbox of its own: nobody could see what it took.
 //! * **No answer, no lock-out.** If nobody claims the request in time — the
 //!   running instance is hung, or is the other kind of thing that holds a lock
 //!   without answering — the launch **withdraws** its request (the same rename,
@@ -559,11 +561,55 @@ pub enum Start {
 
 /// Decide what this launch is: the running instance, a request to it, or alone.
 pub fn start(dir: &Path, request: &Request, wait: Duration) -> Start {
+    start_on(&desktop(), dir, request, wait)
+}
+
+/// The Windows desktop this process draws on; "Default" is the one a person sees.
+#[cfg(windows)]
+fn desktop() -> String {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetThreadDesktop(thread: u32) -> *mut c_void;
+        fn GetUserObjectInformationW(object: *mut c_void, what: i32, out: *mut c_void, bytes: u32, needed: *mut u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    const UOI_NAME: i32 = 2;
+    let mut name = [0u16; 256];
+    let mut needed = 0;
+    let read = unsafe {
+        let desktop = GetThreadDesktop(GetCurrentThreadId());
+        GetUserObjectInformationW(desktop, UOI_NAME, name.as_mut_ptr().cast(), std::mem::size_of_val(&name) as u32, &mut needed)
+    };
+    if read == 0 {
+        return "Default".into();
+    }
+    String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())])
+}
+
+#[cfg(not(windows))]
+fn desktop() -> String {
+    "Default".into()
+}
+
+/// [`start`], one running Pagify to a desktop. **Reported from use, 2026-12-24: a
+/// double-click opened nothing.** A script had plotted a PDF on a hidden desktop, Pagify
+/// opened it there, and took every launch after it into a window nobody could see.
+fn start_on(desktop: &str, dir: &Path, request: &Request, wait: Duration) -> Start {
     if fs::create_dir_all(dir).is_err() {
         return Start::Independent;
     }
-    let inbox = dir.join("inbox");
-    match take_lock(&dir.join("instance.lock")) {
+    let own = if desktop.eq_ignore_ascii_case("Default") {
+        String::new()
+    } else {
+        // In a file's name: letters and digits, and no two desktops alike.
+        desktop.chars().fold("-".to_string(), |s, c| if c.is_ascii_alphanumeric() { format!("{s}{c}") } else { format!("{s}_{:x}", c as u32) })
+    };
+    let inbox = dir.join(format!("inbox{own}"));
+    match take_lock(&dir.join(format!("instance{own}.lock"))) {
         Lock::Held(lock) => Start::Primary(Primary { lock, inbox }),
         Lock::Unavailable => Start::Independent,
         Lock::Taken => {
@@ -1203,6 +1249,26 @@ mod tests {
         assert_eq!(handed.len(), 1);
         assert!(handed[0].files[0].is_absolute() && handed[0].files[0].ends_with("b.pdf"));
         drop(first);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A Pagify on a desktop nobody sees takes no launch from the one they do, nor the other
+    /// way round; a second launch on the same one is handed over as ever.
+    #[test]
+    fn a_launch_is_not_handed_to_a_pagify_on_another_desktop() {
+        let dir = scratch("desktops");
+        let ask = |desktop: &str| start_on(desktop, &dir, &Request::default(), Duration::from_millis(100));
+        let hidden = ask("plot_hidden");
+        assert!(matches!(hidden, Start::Primary(_)));
+        let seen = ask("Default");
+        assert!(matches!(seen, Start::Primary(_)), "a launch went to a window nobody can see");
+        assert!(matches!(take_lock(&dir.join("instance.lock")), Lock::Taken), "the desktop people use has the usual lock");
+        let answerer = answer_after(&dir.join("inbox-plot_5fhidden"), Duration::from_millis(50));
+        assert!(matches!(start_on("plot_hidden", &dir, &Request::default(), Duration::from_secs(5)), Start::Forwarded));
+        answerer.join().unwrap();
+        #[cfg(windows)]
+        assert!(!desktop().is_empty());
+        drop((hidden, seen));
         let _ = fs::remove_dir_all(&dir);
     }
 
