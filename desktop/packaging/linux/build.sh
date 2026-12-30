@@ -66,6 +66,7 @@ Suggests: libreoffice
 Description: Read, edit, sign and print PDF documents
 CONTROL
 # A package's files are root's and nobody else writes them, whatever the checkout's rights.
+find "$DEB" -type f ! -name Pagify -exec chmod 644 {} +
 chmod -R u=rwX,go=rX "$DEB"
 dpkg-deb --build --root-owner-group "$DEB" "$OUT/pagify_${VERSION}_amd64.deb" >/dev/null
 rm -rf "$DEB"
