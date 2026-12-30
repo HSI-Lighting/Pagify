@@ -5,7 +5,7 @@
 //! wrapping and right-to-left words are the same. All of them are saved as the
 //! standard comments other programs list — see `pdf_core::pdf::comment`.
 
-use crate::{enter_applies, AppPoint, NewTextBox, PagifyApp, TextAlign, NEW_LINE};
+use crate::{enter_applies, AppPoint, Handle, NewTextBox, PagifyApp, TextAlign, NEW_LINE};
 use pagify_shell::rich_text::{CharLook, RichText};
 use pagify_shell::verbs::CommentTool;
 use pdf_core::command::Command;
@@ -68,6 +68,76 @@ pub(crate) struct Drag {
     by: (f32, f32),
     /// Of what a callout points at, not of its box.
     tip: bool,
+    /// Of one of a shape's handles, which changes its size; `keep` holds its proportions.
+    handle: Option<Handle>,
+    keep: bool,
+}
+
+impl Drag {
+    /// `mark` as this drag leaves it. `None` for a shape pulled down to nothing.
+    fn on(&self, mark: &Annotation) -> Option<Annotation> {
+        match self.handle {
+            Some(handle) => resized(mark, handle, self.by, self.keep),
+            None => Some(carried(mark, self.by, self.tip)),
+        }
+    }
+}
+
+/// The corners a shape comment is drawn through — a rectangle's or an oval's two — and how
+/// thick its line is. `None` for any other comment.
+fn drawn_through(mark: &Annotation) -> Option<(Vec<Point>, f32)> {
+    let Annotation::Comment { what, rect: r, points, look, .. } = mark else { return None };
+    if !what.is_shape() {
+        return None;
+    }
+    let width: f32 = look.parse().unwrap_or(2.0);
+    // The box kept leaves room for half the line all round.
+    let half = width / 2.0;
+    Some(match what {
+        CommentKind::Rectangle | CommentKind::Oval => {
+            (vec![Point { x: r.left + half, y: r.top + half }, Point { x: r.right - half, y: r.bottom - half }], width)
+        }
+        _ => (points.clone(), width),
+    })
+}
+
+/// The box a shape's handles sit on, and which it has: a line or an arrow has its two ends.
+fn handles_of(mark: &Annotation) -> Option<(Rect, Vec<Handle>)> {
+    let (points, _) = drawn_through(mark)?;
+    let bounds = points.iter().map(|p| Rect { left: p.x, top: p.y, right: p.x, bottom: p.y }).reduce(|a, b| Rect {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    })?;
+    let line = matches!(mark, Annotation::Comment { what: CommentKind::Line | CommentKind::Arrow, .. });
+    let at = |p: &Point| AppPoint::new(p.x as f64, p.y as f64);
+    let handles = match points.as_slice() {
+        [a, b] if line => Handle::of_ends(at(a), at(b)).to_vec(),
+        _ => Handle::ALL.to_vec(),
+    };
+    Some((bounds, handles))
+}
+
+/// A shape comment with `handle` dragged `by`: a line's end goes where it is taken, and any other
+/// shape stretches from the side across. What was said in it stays.
+fn resized(mark: &Annotation, handle: Handle, by: (f32, f32), keep: bool) -> Option<Annotation> {
+    let (mut points, width) = drawn_through(mark)?;
+    let (bounds, handles) = handles_of(mark)?;
+    if let [first, _] = handles[..] {
+        let end = &mut points[usize::from(handle != first)];
+        (end.x, end.y) = (end.x + by.0, end.y + by.1);
+    } else {
+        let (sx, sy) = handle.scale_with(&bounds, by, keep);
+        let (ax, ay) = handle.anchor(&bounds);
+        points.iter_mut().for_each(|p| (p.x, p.y) = (ax + (p.x - ax) * sx, ay + (p.y - ay) * sy));
+    }
+    let Annotation::Comment { what, color, text: said, .. } = mark else { return None };
+    let mut made = Annotation::shape(*what, &points, *color, width)?;
+    if let Annotation::Comment { text, .. } = &mut made {
+        text.clone_from(said);
+    }
+    Some(made)
 }
 
 /// The box round a comment or a measurement.
@@ -582,8 +652,23 @@ impl PagifyApp {
         page: usize,
         at: AppPoint,
         pressed: AppPoint,
+        view: crate::overlay::PageView,
+        picked: Option<CommentSelected>,
     ) -> bool {
-        if response.clicked() || response.drag_started() {
+        // A handle of the shape already picked, before anything under it.
+        // `picked` is what was before this press, which let go of it.
+        let generation = self.undo_generation();
+        let grabbed = picked.filter(|c| c.page == page && c.generation == generation && c.drag.is_none()).and_then(|c| {
+            let (bounds, handles) = handles_of(&c.mark)?;
+            Some((Self::nearest_handle(&handles, &bounds, pressed, view)?, c))
+        });
+        if let Some((handle, _)) = &grabbed {
+            ui.output_mut(|o| o.cursor_icon = handle.cursor());
+        }
+        if let (Some((handle, held)), true) = (grabbed, response.drag_started()) {
+            let drag = Some(Drag { from: pressed, by: (0.0, 0.0), tip: false, handle: Some(handle), keep: false });
+            self.tab_mut().selection.comment_selected = Some(CommentSelected { drag, ..held });
+        } else if response.clicked() || response.drag_started() {
             let spot = if response.clicked() { at } else { pressed };
             // Asked of what the worker has read, where it has: the engine takes
             // seconds over a heavy page.
@@ -599,13 +684,16 @@ impl PagifyApp {
                 }
                 return true;
             }
-            let drag = response.drag_started().then_some(Drag { from: pressed, by: (0.0, 0.0), tip });
+            let drag = response.drag_started().then_some(Drag { from: pressed, by: (0.0, 0.0), tip, handle: None, keep: false });
             if drag.is_none() {
                 let words = if let Annotation::Measure { label, .. } = &mark { Some(label.as_str()) } else { says(&mark) };
                 let how = match &mark {
                     Annotation::Measure { .. } => "drag to move it, Delete takes it off.",
                     Annotation::Comment { what: CommentKind::File, .. } => "double-click to open it, drag to move it, Delete takes it off.",
                     Annotation::Comment { what: CommentKind::Replace, .. } => "double-click to change its words, Delete takes it off.",
+                    Annotation::Comment { what, .. } if what.is_shape() => {
+                        "drag its line to move it or a square to resize it, double-click to change its words, Delete takes it off."
+                    }
                     _ => "drag to move it, double-click to change its words, Delete takes it off.",
                 };
                 self.say_info(match words {
@@ -634,13 +722,15 @@ impl PagifyApp {
         let Some(drag) = held.drag.as_mut() else { return false };
         if response.dragged() || response.drag_stopped() {
             let by = ((at.x - drag.from.x) as f32, (at.y - drag.from.y) as f32);
-            drag.by = if shift { Self::one_axis(by) } else { by };
-            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
+            drag.by = if shift && drag.handle.is_none() { Self::one_axis(by) } else { by };
+            drag.keep = shift;
+            let cursor = drag.handle.map_or(egui::CursorIcon::Grabbing, |h| h.cursor());
+            ui.output_mut(|o| o.cursor_icon = cursor);
         }
         if response.drag_stopped() {
             let drag = *drag;
             held.drag = None;
-            match self.move_comment(drag.by, drag.tip) {
+            match self.move_comment(drag) {
                 Ok(()) => {}
                 Err(e) => self.say_error(e),
             }
@@ -648,8 +738,9 @@ impl PagifyApp {
         true
     }
 
-    /// Move the comment picked, or what it points at, as one step to undo.
-    fn move_comment(&mut self, by: (f32, f32), tip: bool) -> Result<(), String> {
+    /// Move the comment picked, or what it points at, or resize it, as one step to undo.
+    fn move_comment(&mut self, mut drag: Drag) -> Result<(), String> {
+        let (by, tip) = (drag.by, drag.tip);
         if by.0.abs() < 0.5 && by.1.abs() < 0.5 {
             return Ok(());
         }
@@ -665,12 +756,16 @@ impl PagifyApp {
         let doc = self.tab().doc.as_ref().ok_or("nothing open.")?;
         // Never off the page, where nobody could pick it up again.
         let (w, h) = doc.strip.size_of(page).unwrap_or((612.0, 792.0));
-        let r = match tip_of(mark).filter(|_| tip) {
-            Some(t) => Rect { left: t.x, top: t.y, right: t.x, bottom: t.y },
-            None => box_of(mark).ok_or("that is not a comment.")?,
+        let spot = |x: f32, y: f32| Rect { left: x, top: y, right: x, bottom: y };
+        let pulled = drag.handle.and_then(|h| handles_of(mark).map(|(bounds, _)| h.at(&bounds)));
+        let r = match (pulled, tip_of(mark).filter(|_| tip)) {
+            (Some((x, y)), _) => spot(x, y),
+            (None, Some(t)) => spot(t.x, t.y),
+            (None, None) => box_of(mark).ok_or("that is not a comment.")?,
         };
         let keep = |by: f32, from: f32, to: f32, size: f32| by.min(size - to).max(-from);
         let by = (keep(by.0, r.left, r.right, w), keep(by.1, r.top, r.bottom, h));
+        drag.by = by;
         let index = marks[n].index;
         // A callout's line is a new shape, and a measurement's points and a shape's
         // are its own, so those are drawn again: a shape where it is in the list, and
@@ -678,7 +773,7 @@ impl PagifyApp {
         let shape = matches!(mark, Annotation::Comment { what, .. } if what.is_shape());
         let redrawn = shape || tip_of(mark).is_some() || matches!(mark, Annotation::Measure { .. });
         let command = if redrawn {
-            let mut moved = carried(mark, by, tip);
+            let mut moved = drag.on(mark).ok_or("that would leave nothing of it.")?;
             self.reread(page, mark, &mut moved);
             replaced(page, index, moved)
         } else {
@@ -761,14 +856,27 @@ impl PagifyApp {
         };
         match held.drag {
             Some(drag) => {
-                let going = carried(&held.mark, drag.by, drag.tip);
+                let Some(going) = drag.on(&held.mark) else { return };
                 outline(&going, crate::theme::violet_bright());
                 if let Annotation::Comment { what: CommentKind::Callout, points, .. } = &going {
                     let line = points.iter().map(|p| on_screen(*p)).collect();
                     ui.painter().add(egui::Shape::line(line, egui::Stroke::new(1.5, crate::theme::violet_bright())));
                 }
+                // A shape's own line, as it will be.
+                if let Annotation::Comment { what, rect, points, .. } = &going {
+                    if what.is_shape() {
+                        let line = crate::drawing::outline(*what, rect, points).into_iter().map(on_screen).collect();
+                        ui.painter().add(egui::Shape::line(line, egui::Stroke::new(1.5, crate::theme::violet_bright())));
+                    }
+                }
             }
-            None => outline(&held.mark, crate::theme::violet()),
+            None => {
+                outline(&held.mark, crate::theme::violet());
+                for (bounds, handle) in handles_of(&held.mark).into_iter().flat_map(|(b, all)| all.into_iter().map(move |h| (b, h))) {
+                    let (x, y) = handle.at(&bounds);
+                    Self::draw_resize_handle(ui.painter(), on_screen(Point { x, y }));
+                }
+            }
         }
     }
 

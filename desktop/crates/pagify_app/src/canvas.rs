@@ -583,6 +583,13 @@ impl crate::PagifyApp {
         );
     }
 
+    /// One handle, at a fixed size on screen whatever the zoom.
+    pub(crate) fn draw_resize_handle(painter: &egui::Painter, centre: egui::Pos2) {
+        let square = egui::Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_PX * 2.0));
+        painter.rect_filled(square, egui::CornerRadius::ZERO, egui::Color32::WHITE);
+        painter.rect_stroke(square, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, theme::violet()), egui::StrokeKind::Inside);
+    }
+
     /// The selection's outline, its handles, and — mid-drag — where it is
     /// going.
     pub(crate) fn draw_object_selection(&mut self, ui: &mut egui::Ui, page: usize, view: PageView) {
@@ -667,15 +674,7 @@ impl crate::PagifyApp {
         // The handles, at a fixed size on screen whatever the zoom.
         for handle in Handle::ALL {
             let (hx, hy) = handle.at(&sel.rect);
-            let centre = view.to_screen(AppPoint::new(hx as f64, hy as f64));
-            let square = egui::Rect::from_center_size(centre, egui::Vec2::splat(HANDLE_PX * 2.0));
-            painter.rect_filled(square, egui::CornerRadius::ZERO, egui::Color32::WHITE);
-            painter.rect_stroke(
-                square,
-                egui::CornerRadius::ZERO,
-                egui::Stroke::new(1.0, theme::violet()),
-                egui::StrokeKind::Inside,
-            );
+            Self::draw_resize_handle(painter, view.to_screen(AppPoint::new(hx as f64, hy as f64)));
         }
 
         // The rotate handle above the top edge, joined to it by a stem, and the
@@ -1883,11 +1882,13 @@ impl crate::PagifyApp {
         // picked a picture, Ctrl+C said "1 page copied" — the page a thumbnail
         // had been clicked on an hour before — and Delete would have taken that
         // page out. Whatever was picked last is what the keys mean.
+        let picked = self.tab().selection.comment_selected.clone();
         if response.clicked() || response.drag_started() {
             let organize = &mut self.tab_mut().organize;
             organize.organize_selected.clear();
             organize.organize_anchor = None;
-            // And a comment's: it is picked again below if that is what was pressed.
+            // And a comment's: it is picked again below if that, or a handle of it, is
+            // what was pressed.
             self.tab_mut().selection.comment_selected = None;
         }
 
@@ -2054,7 +2055,7 @@ impl crate::PagifyApp {
         // A placed comment: only with nothing in hand, Edit Object included, since
         // that is where somebody goes to move things.
         if self.tab().tool.is_none() {
-            if self.interact_comments(ui, &response, page, at, pressed) {
+            if self.interact_comments(ui, &response, page, at, pressed, view, picked) {
                 return;
             }
         }
@@ -2063,7 +2064,13 @@ impl crate::PagifyApp {
         // clicks select and its drags move or resize, none of which is a mark
         // or a text selection.
         if self.tab_mut().tool_state.object_tool.is_some() {
-            self.interact_objects(ui, &response, page, at, view);
+            // Shapes drawn here and not yet part of the page are the drawing layer's, which the
+            // object tool cannot see, and Edit Object is where somebody goes to change one.
+            if self.drawn_shape_takes(&response, page, pressed, view) {
+                self.page_drag(ui, &response, view, page, at);
+            } else {
+                self.interact_objects(ui, &response, page, at, view);
+            }
             return;
         }
 
@@ -2290,6 +2297,28 @@ impl crate::PagifyApp {
         }
     }
 
+    /// With Edit Object in hand: whether this press or drag is for a drawn shape rather than
+    /// something of the page's. What the other kind had picked is let go of.
+    fn drawn_shape_takes(&mut self, response: &egui::Response, page: usize, pressed: AppPoint, view: PageView) -> bool {
+        if self.tab().selection.markup_grab.is_some() {
+            return true;
+        }
+        if response.hovered() && !response.dragged() && !response.clicked() {
+            return self.markup_handle_at(page, pressed, view).is_some();
+        }
+        if !response.clicked() && !response.drag_started() {
+            return false;
+        }
+        let takes = self.markup_handle_at(page, pressed, view).is_some()
+            || self.tab().markup.existing(page).is_some_and(|l| l.pick(pressed, HIT_TOLERANCE_PT * 3.0).is_some());
+        if takes {
+            self.drop_object_selection();
+        } else if let Some(layer) = self.tab_mut().markup.existing_mut(page) {
+            layer.clear_selection();
+        }
+        takes
+    }
+
     /// Everything a drag on the page does when no armed tool owns it: the
     /// rotate handle, a markup grab, a text selection or a marquee — see the
     /// comments this moved away from in `interact`.
@@ -2301,19 +2330,23 @@ impl crate::PagifyApp {
         page: usize,
         at: AppPoint,
     ) {
+        if self.tab().selection.markup_grab.is_none() && !response.dragged() {
+            if let Some(handle) = self.markup_handle_at(page, at, view) {
+                ui.output_mut(|o| o.cursor_icon = handle.cursor());
+            }
+        }
+
         if response.drag_started() {
-            // The rotate handle, if a markup shape is already selected here,
+            // A handle, if a markup shape is already selected here,
             // wins over everything else a drag could mean at this point —
             // the same priority [`Self::signature_handle_at`] gets over a
             // fresh pick. Checked before the text/shape split below so a
             // handle sitting just above a line of text is never mistaken
-            // for the start of a text selection.
-            let on_rotate_handle = self
-                .markup_selection_bounds(page)
-                .is_some_and(|bounds| {
-                    (view.to_screen(at) - Self::rotate_handle_screen_pos(&bounds, view)).length()
-                        <= ROTATE_HANDLE_PX + 2.0
-                });
+            // for the start of a text selection. Where the press landed, not
+            // where the pointer has got to: see `interact_objects`.
+            let pressed = Self::pressed_at(ui, view, at);
+            let on_handle = self.markup_handle_at(page, pressed, view);
+            let editing_objects = self.tab().tool_state.object_tool.is_some();
 
             // A drag that begins **on a character** selects text; one that
             // begins on empty paper selects marks. That is the rule every PDF
@@ -2323,10 +2356,11 @@ impl crate::PagifyApp {
             let on_text = self
                 .characters(page)
                 .and_then(|chars| chars.hit(at.x as f32, at.y as f32))
-                .is_some();
+                .is_some()
+                && !editing_objects;
 
-            if on_rotate_handle {
-                self.tab_mut().selection.markup_grab = Some(Grab { handle: Some(Handle::Rotate), from: at, by: (0.0, 0.0) });
+            if on_handle.is_some() {
+                self.tab_mut().selection.markup_grab = Some(Grab { handle: on_handle, from: pressed, by: (0.0, 0.0) });
                 self.tab_mut().selection.text_drag = None;
                 self.tab_mut().selection.drag_from = None;
             } else if on_text {
@@ -2343,15 +2377,15 @@ impl crate::PagifyApp {
                 // starting on bare paper still opens the marquee it always
                 // has.
                 let height = view_height(self, page);
-                let hit = self.tab_mut().markup.page(page, height).hit(at, HIT_TOLERANCE_PT * 3.0);
+                let hit = self.tab_mut().markup.page(page, height).pick(pressed, HIT_TOLERANCE_PT * 3.0);
                 match hit {
                     Some(index) => {
                         let shift = ui.input(|i| i.modifiers.shift);
                         let layer = self.tab_mut().markup.page(page, height);
                         if !layer.selection().contains(&index) {
-                            layer.select_at(at, HIT_TOLERANCE_PT * 3.0, shift);
+                            layer.select_at(pressed, HIT_TOLERANCE_PT * 3.0, shift);
                         }
-                        self.tab_mut().selection.markup_grab = Some(Grab { handle: None, from: at, by: (0.0, 0.0) });
+                        self.tab_mut().selection.markup_grab = Some(Grab { handle: None, from: pressed, by: (0.0, 0.0) });
                         self.tab_mut().selection.drag_from = None;
                     }
                     None => {
@@ -2407,12 +2441,14 @@ impl crate::PagifyApp {
             }
             self.tab_mut().selection.text_drag = None;
             if let Some(grab) = self.tab_mut().selection.markup_grab.take() {
-                if grab.handle == Some(Handle::Rotate) {
-                    if let Some(bounds) = self.markup_selection_bounds(page) {
-                        self.finish_markup_rotate(page, grab, bounds);
+                match grab.handle {
+                    Some(Handle::Rotate) => {
+                        if let Some(bounds) = self.markup_selection_bounds(page) {
+                            self.finish_markup_rotate(page, grab, bounds);
+                        }
                     }
-                } else {
-                    self.finish_markup_grab(page, grab);
+                    Some(handle) => self.finish_markup_resize(page, handle, grab.by, ui.input(|i| i.modifiers.shift)),
+                    None => self.finish_markup_grab(page, grab),
                 }
             } else if let Some(from) = self.tab_mut().selection.drag_from.take() {
                 let height = view_height(self, page);

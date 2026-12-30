@@ -1733,6 +1733,46 @@ impl crate::PagifyApp {
         );
     }
 
+    /// How big the drawn shapes selected are, to type or drag: a straight line's length, anything
+    /// else's width and height. The top left corner, or the line's first end, stays where it is.
+    fn draw_shape_size(&mut self, ui: &mut egui::Ui, page: usize) {
+        const MM: f32 = 25.4 / 72.0;
+        let mut size = match (self.picked_line(page), self.markup_selection_bounds(page)) {
+            (Some((_, line)), _) => [(line.b - line.a).len() as f32, 0.0],
+            (None, Some(b)) => [b.right - b.left, b.bottom - b.top],
+            _ => return,
+        };
+        let names: &[&str] = if self.picked_line(page).is_some() { &["Length"] } else { &["Width", "Height"] };
+        for (value, name) in size.iter_mut().zip(names) {
+            // A straight line of several points can be flat, with nothing there to change.
+            let flat = *value < 0.1;
+            let mut mm = *value * MM;
+            // A box of its own for each thing picked, so a half-typed number is never the next one's.
+            let picked = self.tab().markup.existing(page).map(|l| l.selection().clone());
+            let response = ui
+                .horizontal(|ui| {
+                    let label = ui.label(egui::RichText::new(*name).color(theme::ink_dim()));
+                    let field = egui::DragValue::new(&mut mm).range(0.5..=5000.0).speed(0.5).max_decimals(1).suffix(" mm");
+                    ui.push_id((name, page, picked), |ui| ui.add_enabled(!flat, field.update_while_editing(false)))
+                        .inner
+                        .labelled_by(label.id)
+                })
+                .inner;
+            // One drag of the number is one step to undo.
+            let stepped = response.id.with("stepped");
+            if response.changed() {
+                *value = mm / MM;
+                let first = !ui.data(|d| d.get_temp::<bool>(stepped)).unwrap_or(false);
+                ui.data_mut(|d| d.insert_temp(stepped, response.dragged()));
+                self.size_markup(page, (size[0], size[1]), first);
+                return;
+            }
+            if !response.dragged() {
+                ui.data_mut(|d| d.remove_temp::<bool>(stepped));
+            }
+        }
+    }
+
     /// The colour and fill of whatever is selected on the markup layer —
     /// one or more drawn shapes. Applies a change to every selected shape
     /// at once, the same way dragging one moves the whole selection.
@@ -1750,6 +1790,8 @@ impl crate::PagifyApp {
             if selection.len() == 1 { "" } else { "s" }
         ));
         ui.add_space(6.0);
+
+        self.draw_shape_size(ui, page);
 
         let (r, g, b) = selection
             .first()

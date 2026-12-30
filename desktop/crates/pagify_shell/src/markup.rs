@@ -101,6 +101,25 @@ struct Step {
     label: String,
 }
 
+/// Whether a closed shape goes round `p`.
+fn encloses(geom: &Geom, p: Vec2) -> bool {
+    match geom {
+        Geom::Circle(c) => (p - c.center).len() <= c.radius,
+        Geom::Polyline(l) if l.closed => {
+            let n = l.vertices.len();
+            (0..n)
+                .filter(|&i| {
+                    let (a, b) = (l.vertices[i].pos, l.vertices[(i + 1) % n].pos);
+                    (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+                })
+                .count()
+                % 2
+                == 1
+        }
+        _ => false,
+    }
+}
+
 impl Layer {
     pub fn new(page_height_pt: f64) -> Self {
         Layer {
@@ -419,6 +438,18 @@ impl Layer {
         best.map(|(index, _)| index)
     }
 
+    /// What a click means to pick: the outline under it ([`Self::hit`]), or — with none there —
+    /// the filled shape it is inside, the one drawn last on top. A solid block is clicked in its
+    /// middle, not on its edge.
+    pub fn pick(&self, at: AppPoint, tolerance_pt: f64) -> Option<usize> {
+        let point = self.space.to_kernel(at);
+        self.hit(at, tolerance_pt).or_else(|| {
+            (0..self.len()).rev().find(|&index| {
+                self.is_filled(index) && self.doc.is_selectable(index) && encloses(&self.doc.dobjects[index].geom, point)
+            })
+        })
+    }
+
     /// Objects a box selects, by the gesture the drag describes.
     pub fn in_box(&self, from: AppPoint, to: AppPoint) -> Vec<usize> {
         let drag = Drag::of(from, to);
@@ -481,7 +512,7 @@ impl Layer {
     /// Click. Replaces the selection unless `add`, which extends it — and
     /// toggles, so a second shift-click takes an object back out.
     pub fn select_at(&mut self, at: AppPoint, tolerance_pt: f64, add: bool) -> Option<usize> {
-        let hit = self.hit(at, tolerance_pt);
+        let hit = self.pick(at, tolerance_pt);
         match hit {
             Some(index) => {
                 if !add {
