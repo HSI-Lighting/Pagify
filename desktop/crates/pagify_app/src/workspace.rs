@@ -90,6 +90,8 @@ impl crate::PagifyApp {
     /// program does once every window has said it is leaving.
     pub(crate) fn exit_program(pending_update: Option<&std::path::Path>) -> ! {
         if let Some(source) = pending_update {
+            #[cfg(target_os = "linux")]
+            crate::x11::hide_ours();
             crate::update::install_and_restart(source);
         }
         std::process::exit(0);

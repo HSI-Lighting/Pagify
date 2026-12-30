@@ -16,6 +16,7 @@ use x11rb::wrapper::ConnectionExt as _;
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
         _NET_ACTIVE_WINDOW,
+        _NET_CLIENT_LIST,
         _NET_WM_PID,
         _NET_WM_PING,
         WM_PROTOCOLS,
@@ -44,7 +45,7 @@ fn desk() -> Option<&'static Desk> {
 
 impl Desk {
     fn numbers(&self, of: Window, name: Atom, kind: AtomEnum) -> Vec<u32> {
-        let asked = self.conn.get_property(false, of, name, kind, 0, 32).ok();
+        let asked = self.conn.get_property(false, of, name, kind, 0, 4096).ok();
         let reply = asked.and_then(|asked| asked.reply().ok());
         reply.and_then(|r| r.value32().map(Iterator::collect)).unwrap_or_default()
     }
@@ -75,6 +76,18 @@ pub(crate) fn raise(window: usize) -> bool {
     let ask = ClientMessageEvent::new(32, window, desk.atoms._NET_ACTIVE_WINDOW, [2, x11rb::CURRENT_TIME, 0, 0, 0]);
     let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
     desk.conn.send_event(false, desk.root, to, ask).is_ok() && desk.conn.sync().is_ok()
+}
+
+/// Take Pagify's windows off the screen, for an update as it closes: they are no longer
+/// drawn, and a click on one put it over what the update says or asks.
+pub(crate) fn hide_ours() {
+    let Some(desk) = desk() else { return };
+    for window in desk.numbers(desk.root, desk.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW) {
+        if desk.is_ours(window) {
+            let _ = desk.conn.unmap_window(window);
+        }
+    }
+    let _ = desk.conn.sync();
 }
 
 /// No "Pagify is not responding" from the desktop over work that takes long: the sign says
