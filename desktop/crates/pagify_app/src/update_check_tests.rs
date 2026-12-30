@@ -45,7 +45,7 @@ fn a_published_version_is_read_and_trimmed() {
         std::thread::current().id()
     ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
-    std::fs::write(dir.join("version.txt"), "0.2.0\n").expect("write manifest");
+    std::fs::write(dir.join(crate::update::VERSION_FILE), "0.2.0\n").expect("write manifest");
     assert_eq!(read_update_manifest(&dir), Some("0.2.0".to_string()));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -60,7 +60,7 @@ fn a_leading_byte_order_mark_does_not_corrupt_the_version() {
         std::thread::current().id()
     ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
-    std::fs::write(dir.join("version.txt"), "\u{FEFF}0.2.0").expect("write manifest");
+    std::fs::write(dir.join(crate::update::VERSION_FILE), "\u{FEFF}0.2.0").expect("write manifest");
     assert_eq!(read_update_manifest(&dir), Some("0.2.0".to_string()));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -72,7 +72,7 @@ fn an_empty_manifest_reports_nothing() {
         std::thread::current().id()
     ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
-    std::fs::write(dir.join("version.txt"), "   \n").expect("write manifest");
+    std::fs::write(dir.join(crate::update::VERSION_FILE), "   \n").expect("write manifest");
     assert_eq!(read_update_manifest(&dir), None);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -90,8 +90,8 @@ fn published(tag: &str, version: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("pagify-asked-check-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("version.txt"), version).unwrap();
-    std::fs::write(dir.join("Pagify.exe"), b"MZ").unwrap();
+    std::fs::write(dir.join(crate::update::VERSION_FILE), version).unwrap();
+    std::fs::write(dir.join(crate::update::EXE), b"MZ").unwrap();
     dir
 }
 

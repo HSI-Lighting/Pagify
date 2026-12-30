@@ -43,9 +43,9 @@ const PUBLISHED_NAME: &str = "pagify desktop";
 
 /// What the program's file is called in a build.
 #[cfg(not(target_os = "linux"))]
-const EXE: &str = "Pagify.exe";
+pub(crate) const EXE: &str = "Pagify.exe";
 #[cfg(target_os = "linux")]
-const EXE: &str = "Pagify";
+pub(crate) const EXE: &str = "Pagify";
 
 /// What says which version a published folder holds. Both systems' builds are in one.
 pub(crate) const VERSION_FILE: &str = if cfg!(target_os = "linux") { "version-linux.txt" } else { "version.txt" };

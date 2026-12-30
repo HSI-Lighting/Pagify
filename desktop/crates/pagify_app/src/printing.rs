@@ -179,7 +179,14 @@ mod tests {
             .expect("the PDF printer wrote nothing");
 
         assert_eq!(printed.images_on(0).expect("images").len(), 0, "the drawing went as a picture");
-        assert_ne!(printed.images_on(1).expect("images").len(), 0, "a field with no look must go as a picture");
+        if cfg!(windows) {
+            assert_ne!(printed.images_on(1).expect("images").len(), 0, "a field with no look must go as a picture");
+        } else {
+            // What is on the sheet is a form there, and only what is not in one is listed.
+            let sheet = printed.render_page(1, 2.0).expect("render");
+            let ink = sheet.pixels.chunks_exact(4).filter(|p| p[..3].iter().all(|c| *c < 60)).count();
+            assert!(ink > 100, "the answer in a field with no look is not on paper: {ink}");
+        }
 
         let raster = printed.render_page(0, 2.0).expect("render");
         let count = |want: [u8; 3]| {
@@ -191,11 +198,13 @@ mod tests {
 
         // Lines with no width of their own, each 300 points (2500 dots) long.
         let sharp = printed.render_page(0, 600.0 / 72.0).expect("render at the printer's dots");
-        let dots = |want: [u8; 3]| {
-            sharp.pixels.chunks_exact(4).filter(|p| (0..3).all(|c| p[c].abs_diff(want[c]) <= 40)).count()
+        // A line that starts part way into a dot counts for that part of it.
+        let dots = |full: usize, none: usize| {
+            let inked = sharp.pixels.chunks_exact(4).filter(|p| p[full] > 240 && p[2] == p[none]);
+            inked.map(|p| f32::from(255 - p[none]) / 255.0).sum::<f32>()
         };
-        for (line, colour) in [("plain", [255, 0, 0]), ("scaled", [0, 255, 0])] {
-            let thick = dots(colour) as f32 / 2500.0;
+        for (line, full, none) in [("plain", 0, 1), ("scaled", 1, 0)] {
+            let thick = dots(full, none) / 2500.0;
             assert!((1.8..4.5).contains(&thick), "the {line} hairline is {thick} dots thick on paper");
         }
         drop(printed);

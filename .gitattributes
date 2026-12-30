@@ -47,3 +47,6 @@
 *.der binary
 *.rten binary
 *.zip binary
+# Run by Linux, wherever they were checked out.
+*.sh text eol=lf
+*.desktop text eol=lf
