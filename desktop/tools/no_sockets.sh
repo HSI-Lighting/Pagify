@@ -6,7 +6,7 @@
 # client over TcpStream — went with the SM signatures plan (§8a), and a claim
 # about the whole program deserves a check on the whole program rather than a
 # comment in one module. One thing does reach the network, deliberately: on
-# Windows the update check (`update.rs`) has Windows' own curl.exe fetch
+# Windows and Linux the update check (`update.rs`) has the system's own curl fetch
 # Pagify's feed and a newer build from GitHub, and installs that build only if
 # Pagify's own update key signed it — a separate program run for two known files,
 # which this check allows. Two checks, both must pass:

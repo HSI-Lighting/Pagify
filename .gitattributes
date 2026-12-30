@@ -47,6 +47,8 @@
 *.der binary
 *.rten binary
 *.zip binary
+# Checked against CHECKSUMS.sha256 as they are.
+desktop/third_party/dict/** -text
 # Run by Linux, wherever they were checked out.
 *.sh text eol=lf
 *.desktop text eol=lf
