@@ -2862,6 +2862,17 @@ impl Handle {
         Handle::Left,
     ];
 
+    /// The corners of the box round a straight line that its two ends are at, `a`'s first.
+    fn of_ends(a: AppPoint, b: AppPoint) -> [Handle; 2] {
+        let (cx, cy) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+        [a, b].map(|p| match (p.x <= cx, p.y <= cy) {
+            (true, true) => Handle::TopLeft,
+            (true, false) => Handle::BottomLeft,
+            (false, true) => Handle::TopRight,
+            (false, false) => Handle::BottomRight,
+        })
+    }
+
     /// Where this handle sits on a rectangle. Never called with `Rotate` —
     /// its position depends on the view's scale (a fixed screen-space
     /// offset, not a page-space one), which this method is not given; see
@@ -3867,6 +3878,13 @@ impl PagifyApp {
     fn handle_input(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, command_id: egui::Id) {
         // The focus guard — §5.5. Read once, before any widget runs.
         let focus = Focus::capture(&ctx);
+        // Escape shuts the list of fonts, not the words being written behind it.
+        if self.faces_state.font_picker_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.faces_state.font_picker_open = false;
+            self.faces_state.font_picker_filter.clear();
+        }
         self.type_into_the_command_box(ctx, &focus, command_id);
         self.give_the_open_box_the_copy_not_its_placeholder(ctx, &focus);
 
@@ -8181,6 +8199,126 @@ impl PagifyApp {
     /// content nor an annotation, and every selected object moves together
     /// by the same delta, the same way the typed `move` command already
     /// works, this being the drag that reaches it instead of two picks.
+    /// The one straight line that is all of the selection on `page`: its ends are what is dragged,
+    /// and its length what is typed, since a level line has no height to change.
+    pub(crate) fn picked_line(&self, page: usize) -> Option<(usize, cad_kernel::Line)> {
+        let layer = self.tab().markup.existing(page)?;
+        let mut picked = layer.selection().iter().filter(|&&i| layer.objects().get(i).is_some());
+        let (index, None) = (*picked.next()?, picked.next()) else { return None };
+        match &layer.objects()[index].geom {
+            cad_kernel::Geom::Line(line) => Some((index, line.clone())),
+            _ => None,
+        }
+    }
+
+    /// The handles a drawn shape's selection has: the eight round its box, or for one straight line
+    /// the two corners its ends are at — its first end's, then its second's.
+    fn markup_handles(&self, page: usize) -> Vec<Handle> {
+        let Some((_, line)) = self.picked_line(page) else { return Handle::ALL.to_vec() };
+        let Some(space) = self.tab().markup.existing(page).map(|l| l.space()) else { return Vec::new() };
+        Handle::of_ends(space.from_kernel(line.a), space.from_kernel(line.b)).to_vec()
+    }
+
+    /// The handle of the drawn shapes' selection at `at` — the turning ring among them.
+    pub(crate) fn markup_handle_at(&self, page: usize, at: AppPoint, view: PageView) -> Option<Handle> {
+        let bounds = self.markup_selection_bounds(page)?;
+        if (view.to_screen(at) - Self::rotate_handle_screen_pos(&bounds, view)).length() <= ROTATE_HANDLE_PX + 2.0 {
+            return Some(Handle::Rotate);
+        }
+        Self::nearest_handle(&self.markup_handles(page), &bounds, at, view)
+    }
+
+    /// Which of `handles`, sitting on `bounds`, a press at `at` is on: the nearest, where a small
+    /// shape has them close together.
+    pub(crate) fn nearest_handle(handles: &[Handle], bounds: &pdf_core::document::Rect, at: AppPoint, view: PageView) -> Option<Handle> {
+        let near = |h: &Handle| {
+            let (x, y) = h.at(bounds);
+            (view.to_screen(at) - view.to_screen(AppPoint::new(x as f64, y as f64))).abs().max_elem()
+        };
+        let reach = HANDLE_PX.max(2.0 * view.scale);
+        handles.iter().copied().filter(|h| near(h) <= reach).min_by(|a, b| near(a).total_cmp(&near(b)))
+    }
+
+    /// The selected drawn shapes as they would be with `handle` dragged `by` page points: each
+    /// with its number on the layer. One straight line has that end moved, wherever it goes.
+    fn resized_markup(&self, page: usize, handle: Handle, by: (f32, f32), keep_ratio: bool) -> Vec<(usize, cad_kernel::DObject)> {
+        let (Some(bounds), Some(layer)) = (self.markup_selection_bounds(page), self.tab().markup.existing(page)) else {
+            return Vec::new();
+        };
+        if let Some((index, mut line)) = self.picked_line(page) {
+            // Kernel space counts upwards, as in `move_markup_by`.
+            let by = cad_kernel::Vec2::new(by.0 as f64, -by.1 as f64);
+            let first = self.markup_handles(page).first() == Some(&handle);
+            let end = if first { &mut line.a } else { &mut line.b };
+            *end = *end + by;
+            let object = layer.objects()[index].clone();
+            return vec![(index, cad_kernel::DObject { geom: cad_kernel::Geom::Line(line), ..object })];
+        }
+        let (sx, sy) = handle.scale_with(&bounds, by, keep_ratio);
+        self.stretched_markup(page, handle.anchor(&bounds), sx, sy)
+    }
+
+    /// The selected drawn shapes stretched about `anchor`, a point on the page.
+    fn stretched_markup(&self, page: usize, anchor: (f32, f32), sx: f32, sy: f32) -> Vec<(usize, cad_kernel::DObject)> {
+        let (Some(bounds), Some(layer)) = (self.markup_selection_bounds(page), self.tab().markup.existing(page)) else {
+            return Vec::new();
+        };
+        // A shape with no width has none to stretch.
+        let across = if bounds.right - bounds.left < 0.1 { 1.0 } else { sx as f64 };
+        let up = if bounds.bottom - bounds.top < 0.1 { 1.0 } else { sy as f64 };
+        let pivot = layer.space().to_kernel(AppPoint::new(anchor.0 as f64, anchor.1 as f64));
+        layer
+            .selection()
+            .iter()
+            .filter_map(|&index| Some((index, tools::stretched(layer.objects().get(index)?, pivot, across, up))))
+            .collect()
+    }
+
+    /// Put these in the place of the shapes they came from, as one step to undo — or, with no
+    /// `step`, as part of the last one.
+    fn put_markup(&mut self, page: usize, shapes: Vec<(usize, cad_kernel::DObject)>, step: bool) {
+        let height = view_height(self, page);
+        let layer = self.tab_mut().markup.page(page, height);
+        if step {
+            layer.begin("resize");
+            layer.end();
+        }
+        for (index, object) in shapes {
+            layer.replace(index, object);
+        }
+    }
+
+    /// Apply a drag of one of the resize handles of the drawn shapes selected.
+    pub(crate) fn finish_markup_resize(&mut self, page: usize, handle: Handle, by: (f32, f32), keep_ratio: bool) {
+        if by.0.hypot(by.1) < 0.5 {
+            return;
+        }
+        self.recording_state.session_log.record("drag", &format!("markup resize {handle:?} by=({:.1},{:.1})", by.0, by.1));
+        let shapes = self.resized_markup(page, handle, by, keep_ratio);
+        let n = shapes.len();
+        self.put_markup(page, shapes, true);
+        self.say_info(format!("{n} resized."));
+    }
+
+    /// Make the drawn shapes selected on `page` this many points wide and high, from their top
+    /// left corner; a straight line this long, from its first end (`size.0`).
+    pub(crate) fn size_markup(&mut self, page: usize, size: (f32, f32), step: bool) {
+        let shapes = if let Some((index, mut line)) = self.picked_line(page) {
+            let along = line.b - line.a;
+            if along.len() < 1e-6 {
+                return;
+            }
+            line.b = line.a + along * (size.0 as f64 / along.len());
+            let Some(object) = self.tab().markup.existing(page).map(|l| l.objects()[index].clone()) else { return };
+            vec![(index, cad_kernel::DObject { geom: cad_kernel::Geom::Line(line), ..object })]
+        } else {
+            let Some(b) = self.markup_selection_bounds(page) else { return };
+            let (w, h) = ((b.right - b.left).max(0.01), (b.bottom - b.top).max(0.01));
+            self.stretched_markup(page, (b.left, b.top), size.0 / w, size.1 / h)
+        };
+        self.put_markup(page, shapes, step);
+    }
+
     fn finish_markup_grab(&mut self, page: usize, grab: Grab) {
         let (dx, dy) = grab.by;
         if dx.hypot(dy) < Self::MIN_DRAG_PX {
@@ -8593,11 +8731,11 @@ impl PagifyApp {
     /// to. The same ring-on-a-stem [`Self::draw_signature_selection`] uses,
     /// since a drawn shape gained a rotate handle for the same reason a
     /// signature already has one — see [`Self::finish_markup_rotate`].
-    fn draw_markup_selection(&mut self, ui: &mut egui::Ui, page: usize, view: PageView) {
+    fn draw_markup_selection(&self, ui: &mut egui::Ui, page: usize, view: PageView) {
         let Some(bounds) = self.markup_selection_bounds(page) else { return };
         let painter = ui.painter();
 
-        if let Some(grab) = &self.tab_mut().selection.markup_grab {
+        if let Some(grab) = &self.tab().selection.markup_grab {
             // A move in progress needs no handle in the way of watching the
             // shape itself go; a rotate in progress shows the angle instead
             // of the resting ring.
@@ -8619,10 +8757,26 @@ impl PagifyApp {
                     egui::FontId::monospace(13.0),
                     theme::violet_bright(),
                 );
+                return;
+            }
+            // Where it is going, as it will be.
+            let keep = ui.input(|i| i.modifiers.shift);
+            let (by, shapes) = match grab.handle {
+                Some(handle) => ((0.0, 0.0), self.resized_markup(page, handle, grab.by, keep)),
+                None => (grab.by, self.stretched_markup(page, (0.0, 0.0), 1.0, 1.0)),
+            };
+            if let Some(layer) = self.tab().markup.existing(page) {
+                let shapes: Vec<_> = shapes.into_iter().map(|(i, object)| (object, layer.is_filled(i))).collect();
+                let by = cad_kernel::Vec2::new(by.0 as f64, -by.1 as f64);
+                overlay::draw_ghost(painter, &shapes, layer, view, by, theme::violet_bright());
             }
             return;
         }
 
+        for handle in self.markup_handles(page) {
+            let (x, y) = handle.at(&bounds);
+            Self::draw_resize_handle(painter, view.to_screen(AppPoint::new(x as f64, y as f64)));
+        }
         let rotate_screen = Self::rotate_handle_screen_pos(&bounds, view);
         let stem_from = view.to_screen(AppPoint::new(
             ((bounds.left + bounds.right) / 2.0) as f64,
@@ -18343,7 +18497,7 @@ fn wrap_typed_last_line(
         let widest = (ui.ctx().content_rect().width() * 0.5).clamp(320.0, 720.0);
         egui::Panel::right(self.panel_id("properties_panel"))
             .resizable(true)
-            .default_size(220.0)
+            .default_size(text_style_panel::PANEL_WIDTH)
             .size_range(200.0..=widest)
             .frame(
                 egui::Frame::new()
@@ -18735,7 +18889,9 @@ fn wrap_typed_last_line(
 
 
     /// The run editor's font picker: every font Windows has installed,
-    /// filtered as you type, chosen to write the run in.
+    /// filtered as you type, chosen to write the run in. **It drops down from the
+    /// font box**: it was a window of its own, which opened at the far corner of
+    /// the screen from the box that was clicked (reported from use).
     ///
     /// A plain list rather than an `egui::ComboBox` — a system can easily
     /// have several hundred fonts installed, and a combo box holding all of
@@ -18743,7 +18899,8 @@ fn wrap_typed_last_line(
     /// once into `self.faces_state.system_fonts` (see that field's own doc) and read
     /// from here on every frame the picker is open, not rescanned.
     fn draw_font_picker(&mut self, ui: &mut egui::Ui, page: usize) {
-        let mut close = false;
+        let Some(font_box) = text_style_panel::font_box(ui.ctx(), ui.layer_id()) else { return };
+        let mut open = true;
         let mut chosen: Option<Option<String>> = None;
         // **The page's own font, by name** — what "(automatic)" used to mean for the
         // page's words (reported from use as confusing). A new box has no page font
@@ -18753,32 +18910,32 @@ fn wrap_typed_last_line(
             None => "The page's own font".to_string(),
         });
 
-        egui::Window::new("Font")
-            .id(self.panel_id("font-picker").with(page))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(280.0)
-            .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("filter");
-                    // **Focus, every frame this is open.** Without it,
-                    // keyboard focus stayed wherever it was before the
-                    // button that opened this was clicked — the run
-                    // editor's own text box — so typing "to filter fonts"
-                    // silently rewrote the words being edited instead, and
-                    // whatever kept that box in view as its content changed
-                    // scrolled the page along with it. Reported from use as
-                    // "the screen moves upward while searching fonts".
-                    let filter = ui.text_edit_singleline(&mut self.faces_state.font_picker_filter);
-                    if !filter.has_focus() {
-                        filter.request_focus();
-                    }
-                    if ui.small_button("×").clicked() {
-                        close = true;
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        let id = self.panel_id("font-picker").with(page);
+        let width = font_box.width().max(260.0);
+        egui::Popup::new(id, ui.ctx().clone(), font_box, ui.layer_id())
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(width)
+            .show(|ui| {
+                ui.set_width(width);
+                // **Focus, every frame this is open.** Without it,
+                // keyboard focus stayed wherever it was before the
+                // button that opened this was clicked — the run
+                // editor's own text box — so typing "to filter fonts"
+                // silently rewrote the words being edited instead, and
+                // whatever kept that box in view as its content changed
+                // scrolled the page along with it. Reported from use as
+                // "the screen moves upward while searching fonts".
+                let filter = ui.add(
+                    egui::TextEdit::singleline(&mut self.faces_state.font_picker_filter)
+                        .hint_text("Type to find a font")
+                        .desired_width(f32::INFINITY),
+                );
+                if !filter.has_focus() {
+                    filter.request_focus();
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                     if let Some(own) = &own_font {
                         if ui.selectable_label(false, own).clicked() {
                             chosen = Some(None);
@@ -18810,10 +18967,10 @@ fn wrap_typed_last_line(
                 }
                 (face, _) => self.choose_face(face),
             }
-            close = true;
+            open = false;
         }
 
-        if close {
+        if !open {
             self.faces_state.font_picker_open = false;
             self.faces_state.font_picker_filter.clear();
         }
@@ -19849,3 +20006,6 @@ mod in_place_tests;
 
 #[cfg(test)]
 mod squeezed_edit_tests;
+
+#[cfg(test)]
+mod three_fixes_tests;

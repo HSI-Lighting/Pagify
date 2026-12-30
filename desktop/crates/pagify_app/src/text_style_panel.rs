@@ -144,6 +144,19 @@ pub(crate) const BASELINES: [f32; 7] = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0];
 
 const BUTTON: f32 = 30.0;
 
+/// How wide the properties panel opens: room on the first row for a name as long as
+/// `TimesNewRomanPS-BoldItalicMT`, beside the size and the colour.
+pub(crate) const PANEL_WIDTH: f32 = 380.0;
+
+/// Where the font box was last drawn on `layer`, for the list that drops down from it.
+pub(crate) fn font_box(ctx: &egui::Context, layer: egui::LayerId) -> Option<Rect> {
+    ctx.data(|d| d.get_temp(font_box_id(layer)))
+}
+
+fn font_box_id(layer: egui::LayerId) -> egui::Id {
+    egui::Id::new(("font-box", layer))
+}
+
 /// Draw the block. `id` keeps the collapsing header's state apart from any
 /// other copy of this panel.
 pub(crate) fn show(ui: &mut Ui, id: egui::Id, look: &Look, gates: &Gates) -> Changes {
@@ -239,6 +252,7 @@ fn first_row(ui: &mut Ui, look: &Look, changes: &mut Changes) {
                 Mixed::Mixed => "",
             };
             let (rect, response) = ui.allocate_exact_size(Vec2::new(font_width, 26.0), Sense::click());
+            ui.data_mut(|d| d.insert_temp(font_box_id(ui.layer_id()), rect));
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Font {font}")));
             draw_field(ui.painter(), rect, &response);
             ui.painter().with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0)).with_max_x(rect.right() - 20.0)).text(
@@ -249,7 +263,7 @@ fn first_row(ui: &mut Ui, look: &Look, changes: &mut Changes) {
                 theme::ink(),
             );
             draw_triangle(ui.painter(), Pos2::new(rect.right() - 11.0, rect.center().y), theme::ink_dim());
-            if response.on_hover_text("The font. Click to choose another.").clicked() {
+            if response.on_hover_text(format!("{font}\nThe font. Click to choose another.").trim_start()).clicked() {
                 changes.font_clicked = true;
             }
         });

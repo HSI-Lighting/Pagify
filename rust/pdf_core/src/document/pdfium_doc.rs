@@ -9362,10 +9362,14 @@ fn font_to_unicode(
             return Ok((encoded, Some(swap)));
         }
         if let Some(encoded) = encode_with(&own.reverse, words, own.width) {
+            batch.give_widths(file, fonts, &own.name, &encoded);
             return Ok((encoded, None));
         }
         match self.borrow_font_on_page(file, bytes, fonts, &own.name, words) {
-            Some((swap, encoded)) => Ok((encoded, Some(swap))),
+            Some((swap, encoded)) => {
+                batch.give_widths(file, fonts, &swap.resource, &encoded);
+                Ok((encoded, Some(swap)))
+            }
             None => {
                 let (swap, encoded) = self.embed_typing_font(file, page, words, &own.reverse, None, batch)?;
                 Ok((encoded, Some(swap)))
@@ -11127,39 +11131,17 @@ fn font_to_unicode(
             .clone()
             .ok_or(PdfError::Unsupported("that text selects no font"))?;
         let fonts = fonts.ok_or(PdfError::Unsupported("that page declares no fonts"))?;
-        let width = code_width(&file, &fonts, &name)
-            .ok_or(PdfError::Unsupported("that font's codes cannot be counted"))?;
         // A font's own table where it has one. Where it has none — plenty of
         // simple fonts do not — a **single-byte** font is read as ASCII, which
         // is what the standard encodings all agree on for the printable range.
-        // Checked rather than assumed: the mapping is only used for characters
-        // below 128, and anything else still refuses.
         //
         // **A code is not a glyph.** The ASCII reading says what each code
         // *means*; a subset keeps only the outlines it drew, and a code with
-        // none draws an empty box with no error anywhere. `ink` is what the
-        // font's own `/CharSet` says survived — see [`crate::pdf::subset`].
-        let mut ink = None;
-        let unicode = match Self::font_to_unicode(&file, &bytes, &fonts, &name) {
-            Some(map) => map,
-            None if width == 1 => {
-                let (codes, drawable) = assumed_spelling(&file, &fonts, &name);
-                ink = drawable;
-                codes
-            }
-            None => {
-                return Err(PdfError::Unsupported(
-                    "that font carries no character map this can read",
-                ))
-            }
-        };
-
-        // The map read backwards: what code spells each character. Where two
-        // codes spell the same thing the lower one wins, which keeps the choice
-        // stable rather than dependent on iteration order. `unicode` itself is
-        // left whole: it is what the run's *existing* codes are lined up
-        // against, and those were drawn, whatever a `/CharSet` says.
-        let reverse = spelling_codes(&unicode, ink.as_ref(), &run.text);
+        // none draws an empty box with no error anywhere — see
+        // [`crate::pdf::subset`]. `unicode` itself is left whole: it is what the
+        // run's *existing* codes are lined up against, and those were drawn.
+        let own = Self::font_facts(&file, bytes, &fonts, &name, &run.text, &mut HashMap::new())?;
+        let (width, unicode) = (own.width, &own.unicode);
 
         // Encode the new words. A character this font cannot spell would come
         // out as a blank or the wrong glyph, so it refuses instead.
@@ -11171,43 +11153,12 @@ fn font_to_unicode(
         // *with its own words*: measured on a real document, four runs of
         // twenty-nine. A trailing space draws nothing, so losing it costs
         // nothing.
-        let wanted = encodable(text, &reverse);
+        let wanted = encodable(text, &own.reverse);
 
-        // **Three fonts to try, in the order that keeps the page looking like
-        // itself.**
-        //
-        // Its own font first: the words then draw exactly as their neighbours
-        // do. Failing that, another font already on this page — a different
-        // face, but one the document already uses, and no new bytes in the
-        // file. Failing that, a font the caller offered, written into the
-        // document.
-        //
-        // Only the last changes what the file contains, and both of the last
-        // two change how the words look — which the caller is told about
-        // rather than left to notice.
-        // **A requested face skips the fallback order entirely.** Someone who
-        // opened the font picker asked for a specific typeface, not "whatever
-        // already spells this" — keeping the current font because it happens
-        // to cover these characters, or borrowing an unrelated one already on
-        // the page, would both silently ignore the choice just made.
+        // Its own font, another on the page, or one written into the file.
         let mut batch = EmbedBatch::default();
-        let (encoded, swap) = if let Some(face) = requested_face {
-            let (swap, encoded) =
-                self.embed_typing_font(&file, &page, &wanted, &reverse, Some(face), &mut batch)?;
-            (encoded, Some(swap))
-        } else {
-            match encode_with(&reverse, &wanted, width) {
-                Some(bytes) => (bytes, None),
-                None => match self.borrow_font_on_page(&file, &bytes, &fonts, &name, &wanted) {
-                    Some((swap, encoded)) => (encoded, Some(swap)),
-                    None => {
-                        let (swap, encoded) =
-                            self.embed_typing_font(&file, &page, &wanted, &reverse, None, &mut batch)?;
-                        (encoded, Some(swap))
-                    }
-                },
-            }
-        };
+        let (encoded, swap) =
+            self.choose_font(&file, bytes, &page, &fonts, &own, &wanted, requested_face, &mut batch)?;
 
         // Which of the operator's codes this run occupies.
         let operation = &operations[found.origin.operation];
@@ -11301,7 +11252,9 @@ fn font_to_unicode(
             self.own_content_stream(&file, page_index, dict, stream_number, &edited)?;
         extra.push(added);
 
-        let rewritten = Self::write_edit(&base, &file, &[(page_number, body)], &extra)?;
+        let mut replacements = batch.widened(&file);
+        replacements.push((page_number, body));
+        let rewritten = Self::write_edit(&base, &file, &replacements, &extra)?;
         // Recorded rather than returned, so the caller can say what happened
         // without every signature in the chain growing a field for it.
         let face = swap.map(|s| s.face);
@@ -11975,6 +11928,7 @@ fn font_to_unicode(
         // from everything the batch embedded.
         let extra = std::mem::take(&mut batch.added);
         let page_patch = batch.page_patch(self, &file, &page)?;
+        let widened = batch.widened(&file);
         let stream_number = match batch.next_object {
             Some(number) => number,
             None => file.next_object_number()?,
@@ -11999,7 +11953,9 @@ fn font_to_unicode(
             all_extra.push(added);
             let packed_in = t.elapsed();
             let t = std::time::Instant::now();
-            let rewritten = Self::write_edit(&base, &file, &[(page_number, body)], &all_extra)?;
+            let mut replacements = widened.clone();
+            replacements.push((page_number, body));
+            let rewritten = Self::write_edit(&base, &file, &replacements, &all_extra)?;
             Ok((rewritten, packed_in, t.elapsed()))
         };
 
@@ -14237,6 +14193,11 @@ struct EmbedBatch {
     faces: Vec<EmbeddedFace>,
     /// The objects of every font embedded, to add to the file.
     added: Vec<(u32, Vec<u8>)>,
+    /// Widths to put in fonts the file has, by font object — see
+    /// [`crate::pdf::subset::missing_widths`].
+    widths: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, f64>>,
+    /// What each font used lacks, read from its program once for the batch.
+    missing: HashMap<Vec<u8>, std::collections::BTreeMap<u32, Option<f64>>>,
 }
 
 struct EmbeddedFace {
@@ -14261,6 +14222,38 @@ impl EmbedBatch {
             "this file already uses the highest object number a PDF can hold",
         ))?);
         Ok(number)
+    }
+
+    /// Have the file's font `name` say how wide each of these codes is, where it
+    /// says 0 and its program says otherwise. The other widths are not touched.
+    fn give_widths(&mut self, file: &crate::pdf::File<'_>, fonts: &crate::pdf::Dict, name: &[u8], encoded: &[u8]) {
+        let Some((object, _)) = fonts.get(name).and_then(|font| font.as_reference()) else { return };
+        if code_width(file, fonts, name) != Some(1) {
+            return;
+        }
+        let missing = self
+            .missing
+            .entry(name.to_vec())
+            .or_insert_with(|| crate::pdf::subset::missing_widths(file, fonts, name));
+        for code in encoded.iter().map(|code| u32::from(*code)) {
+            if let Some(Some(width)) = missing.get(&code) {
+                self.widths.entry(object).or_default().insert(code, *width);
+            }
+        }
+    }
+
+    /// The font objects [`Self::give_widths`] changed, to put in the place of the file's.
+    fn widened(&self, file: &crate::pdf::File<'_>) -> Vec<(u32, Vec<u8>)> {
+        self.widths
+            .iter()
+            .filter_map(|(object, widths)| {
+                let font = file.resolve(&crate::pdf::Object::Reference(*object, 0)).ok()?;
+                let font = crate::pdf::subset::with_widths(file, font.as_dict()?, widths);
+                let mut body = Vec::new();
+                crate::pdf::write_object(&mut body, &crate::pdf::Object::Dict(font));
+                Some((*object, body))
+            })
+            .collect()
     }
 
     /// The page's dictionary, rewritten to name every font embedded so far;
@@ -14331,7 +14324,21 @@ fn assumed_spelling(
         });
     let ink = crate::pdf::subset::drawable_ascii(file, fonts, name)
         .or_else(|| embedded.then(|| (0x20u32..0x7F).collect()));
-    (assumed_codes(file, fonts, name), ink)
+    let codes = assumed_codes(file, fonts, name);
+    // **Nor can it write a letter with no width**, unless its program says what the width
+    // is and the font is an object of its own to write that into (`EmbedBatch::give_widths`):
+    // the next letter would be drawn on top of it.
+    let own_object = fonts.get(name).is_some_and(|font| font.as_reference().is_some());
+    let mut missing = crate::pdf::subset::missing_widths(file, fonts, name);
+    missing.retain(|_, width| width.is_none() || !own_object);
+    let ink = if missing.is_empty() {
+        ink
+    } else {
+        let mut ink = ink.unwrap_or_else(|| codes.keys().copied().collect());
+        ink.retain(|code| !missing.contains_key(code));
+        Some(ink)
+    };
+    (codes, ink)
 }
 
 /// `unicode` read backwards — which code spells each character — **less the

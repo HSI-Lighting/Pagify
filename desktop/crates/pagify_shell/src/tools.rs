@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 use cad_kernel::parser::{Command, ToolKind};
-use cad_kernel::{DObject, Geom, UniformGrid, Vec2};
+use cad_kernel::{DObject, Geom, PolyVertex, Polyline, UniformGrid, Vec2};
 pub use cad_kernel::{SnapHit, SnapKind, SnapSet};
 
 use crate::markup::Layer;
@@ -480,6 +480,32 @@ pub fn scale_selection(layer: &mut Layer, pivot: Vec2, factor: f64) -> Result<us
         }
     }
     Ok(indices.len())
+}
+
+/// `object` stretched about `pivot`, across and up by factors of their own.
+///
+/// **A circle pulled out of round becomes a closed ring of short lines**, and an arc an open
+/// one: a page's stored shapes have no ellipse, and an older Pagify that met a new kind of shape
+/// would keep none of the page's. Ninety-six sides stay within a tenth of a point of the true
+/// curve at a radius of 200.
+/// ponytail: store a real ellipse if anyone needs to fillet or offset one.
+pub fn stretched(object: &DObject, pivot: Vec2, sx: f64, sy: f64) -> DObject {
+    const SIDES: usize = 96;
+    let ring = |centre: Vec2, radius: f64, start: f64, sweep: f64, closed: bool| {
+        let steps = ((sweep.abs() / std::f64::consts::TAU * SIDES as f64).ceil() as usize).max(4);
+        let vertices = (0..if closed { steps } else { steps + 1 })
+            .map(|i| start + sweep * i as f64 / steps as f64)
+            .map(|t| PolyVertex { pos: Vec2::new(centre.x + radius * t.cos(), centre.y + radius * t.sin()), bulge: 0.0 })
+            .collect();
+        Geom::Polyline(Polyline { vertices, closed, widths: Vec::new() })
+    };
+    let round = (sx - sy).abs() < 1e-9;
+    let geom = match &object.geom {
+        Geom::Circle(c) if !round => ring(c.center, c.radius, 0.0, std::f64::consts::TAU, true),
+        Geom::Arc(a) if !round => ring(a.center, a.radius, a.start_angle, a.sweep_angle, false),
+        other => other.clone(),
+    };
+    DObject { geom: geom.scaled_xy(pivot, sx, sy), ..object.clone() }
 }
 
 pub fn mirror_selection(layer: &mut Layer, a: Vec2, b: Vec2, keep_original: bool) -> usize {

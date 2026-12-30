@@ -5332,7 +5332,7 @@ fn the_middle_button_pans_with_edit_object_in_hand() {
     h.state_mut().tab_mut().view_state.zoom = ZoomMode::Factor(4.0);
     h.state_mut().submit("editobject");
     h.run_steps(3);
-    let scrolled = hold_and_move(&mut h, egui::PointerButton::Middle, egui::pos2(1000.0, 500.0), &small_then_large());
+    let scrolled = hold_and_move(&mut h, egui::PointerButton::Middle, egui::pos2(800.0, 500.0), &small_then_large());
     assert_pans_from_the_first_pixel(&scrolled, "middle button, Edit Object");
 }
 
