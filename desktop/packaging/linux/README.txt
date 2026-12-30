@@ -1,7 +1,7 @@
 Pagify for Linux (64-bit Intel and AMD)
 =======================================
 
-Unpack this folder anywhere you like and start `Pagify` in it. The first start puts Pagify in
+Unpack the .tar.gz anywhere you like and start `Pagify` in it. The first start puts Pagify in
 the menu and in the list of programs that open PDFs. Pagify updates itself there.
 
 On Debian, Ubuntu and their relatives the .deb package does the same for everybody on the PC.

@@ -174,7 +174,35 @@ const MARKUP_INK: Color = Color { r: 0xFF, g: 0x5C, b: 0x8A, a: 0xFF };
 /// reads as an annotation somebody added rather than as a name.
 const SIGNATURE_INK: Color = Color { r: 0x14, g: 0x2B, b: 0x63, a: 0xFF };
 
+/// A folder for temporary files that is this person's alone, as Windows has it. `/tmp` is
+/// everybody's: others could read what Pagify puts there, or put a link in its place.
+#[cfg(target_os = "linux")]
+fn own_temporary_folder(cache: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let own = cache.join("pagify").join("tmp");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&own)?;
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700))?;
+    // What a Pagify that did not end well left: `/tmp` is emptied by the system, this is not.
+    const A_WEEK: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+    for old in std::fs::read_dir(&own)?.flatten() {
+        let Ok(is) = old.metadata() else { continue };
+        if is.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age > A_WEEK) {
+            let _ = if is.is_dir() { std::fs::remove_dir_all(old.path()) } else { std::fs::remove_file(old.path()) };
+        }
+    }
+    Ok(own)
+}
+
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let home = || std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache"));
+        let cache = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).or_else(home);
+        if let Some(own) = cache.and_then(|cache| own_temporary_folder(&cache).ok()) {
+            // No other thread is running yet.
+            std::env::set_var("TMPDIR", own);
+        }
+    }
     // `pagify [FILE] [--run "<command>"]…`
     //
     // `--run` exists because §7's claim — anything typeable is scriptable —
@@ -20009,3 +20037,19 @@ mod squeezed_edit_tests;
 
 #[cfg(test)]
 mod three_fixes_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn temporary_files_are_kept_where_nobody_else_looks() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let cache = std::env::temp_dir().join(format!("pagify-own-tmp-{}", std::process::id()));
+    let own = own_temporary_folder(&cache).expect("made");
+    assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+    std::fs::write(own.join("new"), b"x").unwrap();
+    std::fs::create_dir(own.join("old")).unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 3600);
+    std::fs::File::open(own.join("old")).unwrap().set_modified(long_ago).unwrap();
+    assert_eq!(own_temporary_folder(&cache).expect("again"), own);
+    assert!(own.join("new").exists() && !own.join("old").exists());
+    let _ = std::fs::remove_dir_all(&cache);
+}
