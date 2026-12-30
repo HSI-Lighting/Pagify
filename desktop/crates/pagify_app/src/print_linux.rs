@@ -550,30 +550,7 @@ fn send(setup: &PrinterSetup, title: &str, job: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const PPD: &str = r#"*PPD-Adobe: "4.3"
-*OpenUI *PageSize/Media Size: PickOne
-*DefaultPageSize: A4
-*PageSize A4/A4: "<</PageSize[595 842]>>
-  setpagedevice: not an option"
-*End
-*PageSize A3/A3 <E2809C>big<E2809D>: "x"
-*CloseUI: *PageSize
-*OpenUI *PageRegion: PickOne
-*PageRegion A4/A4: "x"
-*PageRegion A3/A3: "x"
-*CloseUI: *PageRegion
-*DefaultImageableArea: A4
-*ImageableArea A4/A4: "10 20 575 812"
-*ImageableArea A3/A3: "10 10 832 1181"
-*PaperDimension A4/A4: "595 842"
-*PaperDimension A3/A3: "842 1191"
-*DefaultResolution: 300x600dpi
-*OpenUI *Duplex/2-Sided Printing: PickOne
-*DefaultDuplex: None
-*Duplex None/Off: "x"
-*Duplex DuplexNoTumble/Long edge: "x"
-*CloseUI: *Duplex
-"#;
+    const PPD: &str = include_str!("../../../tools/fake_cups.ppd");
 
     fn canon(set: &[(&str, &str)]) -> PrinterSetup {
         let set: Vec<(String, String)> = set.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
@@ -614,5 +591,22 @@ mod tests {
             assert!(!pdf.recall(bad));
             assert_eq!(pdf.bytes(), before);
         }
+    }
+
+    /// Needs a printing system with a printer called `Tester`: `tools/fake_cups.py`, which
+    /// says how, and where it leaves the job.
+    #[test]
+    #[ignore = "needs tools/fake_cups.py"]
+    fn a_job_reaches_the_printing_system() {
+        let first = list_printers().unwrap().into_iter().next().unwrap();
+        assert_eq!((first.name.as_str(), first.is_default), ("Tester", true));
+        let mut setup = PrinterSetup::new("Tester").expect("settings");
+        assert_eq!(setup.choices().len(), 2, "the description did not arrive: {:?}", setup.choices());
+        assert!(setup.choose("PageSize", "A3") && setup.choose("Duplex", "DuplexNoTumble"));
+        setup.apply(Orientation::Landscape, 3, false).unwrap();
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rust/pdf_core/fixtures/two-column.pdf");
+        let session = Session::open(&page).expect("open");
+        print(&setup, &session, "Two columns", &[0], &Options::default(), None).expect("the job");
+        assert!(PrinterSetup::new("Nobody").is_err());
     }
 }

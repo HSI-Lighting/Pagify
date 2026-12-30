@@ -1,0 +1,23 @@
+*PPD-Adobe: "4.3"
+*OpenUI *PageSize/Media Size: PickOne
+*DefaultPageSize: A4
+*PageSize A4/A4: "<</PageSize[595 842]>>
+  setpagedevice: not an option"
+*End
+*PageSize A3/A3 <E2809C>big<E2809D>: "x"
+*CloseUI: *PageSize
+*OpenUI *PageRegion: PickOne
+*PageRegion A4/A4: "x"
+*PageRegion A3/A3: "x"
+*CloseUI: *PageRegion
+*DefaultImageableArea: A4
+*ImageableArea A4/A4: "10 20 575 812"
+*ImageableArea A3/A3: "10 10 832 1181"
+*PaperDimension A4/A4: "595 842"
+*PaperDimension A3/A3: "842 1191"
+*DefaultResolution: 300x600dpi
+*OpenUI *Duplex/2-Sided Printing: PickOne
+*DefaultDuplex: None
+*Duplex None/Off: "x"
+*Duplex DuplexNoTumble/Long edge: "x"
+*CloseUI: *Duplex
