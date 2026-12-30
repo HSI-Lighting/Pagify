@@ -5204,7 +5204,7 @@ impl PagifyApp {
                                             match entry.kind {
                                                 pdf_core::document::DrawnKind::Words => "\u{E262}",
                                                 pdf_core::document::DrawnKind::Picture => "\u{E3F4}",
-                                                pdf_core::document::DrawnKind::Shape => "\u{E3C6}",
+                                                pdf_core::document::DrawnKind::Shape | pdf_core::document::DrawnKind::Shading => "\u{E3C6}",
                                                 pdf_core::document::DrawnKind::Group => "\u{E2C7}",
                                             },
                                             entry.label
@@ -6710,6 +6710,14 @@ impl PagifyApp {
         (r.right - r.left).abs() >= page.0 * 0.95 && (r.bottom - r.top).abs() >= page.1 * 0.95
     }
 
+    /// Whether `d` is picked as a shape: a path the page itself draws, or a gradient it
+    /// paints — **to anybody looking, a shaded wire is a shape.** Reported from use: the
+    /// gradients of a datasheet's drawing could not be selected, and a copy left them behind.
+    fn picked_as_a_shape(d: &pdf_core::document::DrawnObject) -> bool {
+        use pdf_core::document::DrawnKind;
+        d.depth == 0 && matches!(d.kind, DrawnKind::Shape | DrawnKind::Shading)
+    }
+
     /// What is under a point, as something that could be picked up.
     ///
     /// **A shape or a group's drawing that covers the page is gone past** (`covers_the_page`):
@@ -6792,20 +6800,43 @@ impl PagifyApp {
             // `(true, area)`, so anything with real geometry to measure
             // against is preferred over the fallback, not merely likely to
             // win it by coincidence of scale.
+            let within = |d: &pdf_core::document::DrawnObject| {
+                (d.rect.left..=d.rect.right).contains(&x) && (d.rect.top..=d.rect.bottom).contains(&y)
+            };
             let rank = |d: &pdf_core::document::DrawnObject| -> (bool, f32) {
+                // A gradient has no path of its own: its box is its outline. Two wires
+                // side by side share an edge, so the one the click is in goes first.
+                if d.kind == pdf_core::document::DrawnKind::Shading {
+                    let r = &d.rect;
+                    let edge = vec![(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom), (r.left, r.top)];
+                    let beside = if within(d) { 0.0 } else { near };
+                    return (false, Self::distance_to_outline((x, y), &[edge]) + beside);
+                }
                 match hits.outline(&doc.session, page, d.object) {
                     Some(outline) => (false, Self::distance_to_outline((x, y), &outline)),
                     None => (true, area(d)),
                 }
             };
+            // **Colour under the pointer beats a line round it.** A design program
+            // draws the edge of a shaded part as a path of its own, always the nearer
+            // of the two, so the shading could not be clicked at all. Only when the
+            // click is not on that line, and only over a shape no smaller than the
+            // gradient: a card on a shaded panel is still the card.
+            let under = |line: &pdf_core::document::DrawnObject| {
+                hits.drawn
+                    .iter()
+                    .filter(|d| {
+                        d.kind == pdf_core::document::DrawnKind::Shading
+                            && Self::picked_as_a_shape(d)
+                            && within(d)
+                            && !background(&d.rect)
+                            && area(d) <= area(line)
+                    })
+                    .min_by(|a, b| area(a).total_cmp(&area(b)))
+            };
             hits.drawn
                 .iter()
-                .filter(|d| {
-                    d.depth == 0
-                        && d.kind == pdf_core::document::DrawnKind::Shape
-                        && holds(&d.rect)
-                        && !background(&d.rect)
-                })
+                .filter(|d| Self::picked_as_a_shape(d) && holds(&d.rect) && !background(&d.rect))
                 // Each ranked once, not once per comparison: an outline is a read.
                 .map(|d| (rank(d), d))
                 .min_by(|((a_precise, a_val), _), ((b_precise, b_val), _)| match (a_precise, b_precise) {
@@ -6813,7 +6844,8 @@ impl PagifyApp {
                     (true, false) => std::cmp::Ordering::Greater,
                     _ => a_val.total_cmp(b_val),
                 })
-                .map(|(_, d)| (d.object, d.rect, "the shape"))
+                .map(|((_, away), d)| if away > near { under(d).unwrap_or(d) } else { d })
+                .map(|d| (d.object, d.rect, "the shape"))
         };
 
         // **Inside a group, if nothing of the page's own is there.** A brochure
@@ -6889,12 +6921,7 @@ impl PagifyApp {
             out.extend(
                 shapes
                     .into_iter()
-                    .filter(|d| {
-                        d.depth == 0
-                            && d.kind == pdf_core::document::DrawnKind::Shape
-                            && touches(&d.rect)
-                            && !background(&d.rect)
-                    })
+                    .filter(|d| Self::picked_as_a_shape(d) && touches(&d.rect) && !background(&d.rect))
                     .map(|d| Selected { kind: SelectedKind::Object, page, object: d.object, rect: d.rect, what: "the shape" }),
             );
         }

@@ -285,3 +285,50 @@ fn no_click_on_the_datasheets_first_page_picks_its_background() {
     }
     assert!(picked > 0, "test assumption: some clicks land on something");
 }
+
+/// **A gradient is picked like the shape it looks like.** Reported from use, on a datasheet's
+/// drawing: the wires and the connector's shading, each a gradient in a clip of its own
+/// (`q … W n q … sh Q Q`), could not be selected. A click takes one, a box round the drawing
+/// takes it with the rest, a copy pastes it, and Delete takes it off.
+#[test]
+fn a_gradient_is_clicked_boxed_copied_and_deleted_like_a_shape() {
+    let gradients = |app: &PagifyApp| {
+        let drawn = app.tab().doc.as_ref().expect("open").session.drawn_objects(0).expect("drawn");
+        drawn.into_iter().filter(|d| d.kind == pdf_core::document::DrawnKind::Shading).collect::<Vec<_>>()
+    };
+    let content = b"0 0 1 rg 300 300 40 40 re f q 100 300 60 40 re W n q /Sh0 sh Q Q 99 299 62 42 re S \
+        q 400 300 60 5 re W n q /Sh0 sh Q Q q 400 295 60 5 re W n q /Sh0 sh Q Q";
+    let shading = b"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 300 0 340] \
+        /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 0] /N 1 >> >>";
+    let bytes = super::g4_edit_error_tests::page_with(content, "/Shading << /Sh0 6 0 R >>", &[shading.to_vec()]);
+    let path = std::env::temp_dir().join(format!("pagify-gradient-{}.pdf", std::process::id()));
+    std::fs::write(&path, bytes).expect("a scratch pdf");
+    let mut app = PagifyApp::new(Some(&path.to_string_lossy()));
+    app.submit("editobject");
+    let gradient = gradients(&app).remove(0);
+
+    let picked = app.thing_at(0, centre(&gradient.rect), true);
+    assert_eq!(picked.map(|(object, ..)| object), Some(gradient.object), "a click takes the line round it");
+    let edge = app.thing_at(0, AppPoint { x: 99.0, y: 472.0 }, true);
+    assert!(edge.is_some_and(|(object, ..)| object != gradient.object), "a click on the line takes the gradient");
+
+    // Two wires side by side: each is the one clicked.
+    for wire in &gradients(&app)[1..] {
+        assert_eq!(app.thing_at(0, centre(&wire.rect), true).map(|(object, ..)| object), Some(wire.object));
+    }
+
+    // Dragged to the right: only what lies wholly inside.
+    app.select_group_in(0, AppPoint { x: 90.0, y: 440.0 }, AppPoint { x: 350.0, y: 500.0 }, false);
+    assert_eq!(app.tab().selection.group.len(), 3, "the box takes the square, the gradient and its line");
+    assert!(app.copy_object_selection());
+    app.paste_object_selection_on(0);
+    app.place_paste_ghost(0, AppPoint { x: 300.0, y: 200.0 });
+    assert_eq!(gradients(&app).len(), 4, "the copy leaves the gradient behind");
+
+    app.select_thing_at(0, centre(&gradient.rect));
+    let selected = app.tab().selection.selected.as_ref().map(|s| s.object).expect("selected");
+    assert!(gradients(&app).iter().any(|d| d.object == selected));
+    app.delete_selection();
+    assert_eq!(gradients(&app).len(), 3, "Delete leaves it on the page");
+    let _ = std::fs::remove_file(path);
+}

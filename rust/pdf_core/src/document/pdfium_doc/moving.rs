@@ -94,7 +94,7 @@ impl PdfiumDocument {
         change_of: &dyn Fn(usize) -> Change,
     ) -> Result<()> {
         use crate::pdf::content;
-        use pdfium_render::prelude::{FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH, FPDF_PAGEOBJ_TEXT};
+        use pdfium_render::prelude::{FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH, FPDF_PAGEOBJ_SHADING, FPDF_PAGEOBJ_TEXT};
 
         let mut objects = objects.to_vec();
         objects.sort_unstable();
@@ -172,7 +172,7 @@ impl PdfiumDocument {
             let change = change_of(object);
             let page_matrix = page_matrix_of(change);
             let planned = match census.get(object).map(|d| d.kind as u32) {
-                Some(FPDF_PAGEOBJ_IMAGE | FPDF_PAGEOBJ_PATH) => {
+                Some(FPDF_PAGEOBJ_IMAGE | FPDF_PAGEOBJ_PATH | FPDF_PAGEOBJ_SHADING) => {
                     self.transform_edits(&facts, page_index, object, page_matrix, &file, &page, &operations, &states, &placed)
                 }
                 Some(FPDF_PAGEOBJ_TEXT) => {

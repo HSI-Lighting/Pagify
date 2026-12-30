@@ -545,10 +545,12 @@ impl PdfiumDocument {
             }
         }
 
-        // **And so does a drawn shape.** Its operators are pure graphics, so
-        // `q`/`Q` around them is legal and reaches nothing else — see
-        // `move_path_in_stream`.
-        if self.path_ordinal(page_index, object)?.is_some() {
+        // **And so does a drawn shape, or a gradient.** Its operators are pure
+        // graphics, so `q`/`Q` around them is legal and reaches nothing else —
+        // see `move_path_in_stream`.
+        if self.path_ordinal(page_index, object)?.is_some()
+            || self.shadings_in_order(page_index)?.binary_search(&object).is_ok()
+        {
             match self.move_path_in_stream(page_index, object, by) {
                 Ok(()) => return Ok(true),
                 Err(PdfError::Unsupported(_)) => {}
@@ -2521,6 +2523,10 @@ impl Document for PdfiumDocument {
                 };
             }
 
+            if let Some(at) = self.shading_operator(page_index, object, &operations)? {
+                break 'span shading_span(&operations, at);
+            }
+
             if let Some(run) = self.text_run_at(page_index, object)? {
                 let height = self.unturned_height(page_index)?;
                 let fonts = self.page_fonts(&file, &page);
@@ -2868,7 +2874,8 @@ impl Document for PdfiumDocument {
                 FPDF_PAGEOBJ_TEXT => DrawnKind::Words,
                 FPDF_PAGEOBJ_IMAGE => DrawnKind::Picture,
                 FPDF_PAGEOBJ_PATH => DrawnKind::Shape,
-                FPDF_PAGEOBJ_FORM | FPDF_PAGEOBJ_SHADING => DrawnKind::Group,
+                FPDF_PAGEOBJ_SHADING => DrawnKind::Shading,
+                FPDF_PAGEOBJ_FORM => DrawnKind::Group,
                 _ => DrawnKind::Group,
             };
 
@@ -2916,7 +2923,7 @@ impl Document for PdfiumDocument {
                     .unwrap_or_else(|| {
                         format!("{:.0} × {:.0} pt", rect.right - rect.left, rect.bottom - rect.top)
                     }),
-                DrawnKind::Shape | DrawnKind::Group => {
+                DrawnKind::Shape | DrawnKind::Shading | DrawnKind::Group => {
                     format!("{:.0} × {:.0} pt", rect.right - rect.left, rect.bottom - rect.top)
                 }
             };
@@ -8936,6 +8943,7 @@ fn font_to_unicode(
             painted: path_operators(operations),
             height: self.unturned_height(page_index)?,
             shapes: self.shapes_in_order(page_index)?,
+            shadings: self.shadings_in_order(page_index)?,
             text_objects: self.text_objects_in_order(page_index).unwrap_or_default(),
         })
     }
@@ -8991,6 +8999,10 @@ fn font_to_unicode(
                 Some((open, close)) => open..close + 1,
                 None => pspan,
             });
+        }
+
+        if let Some(at) = spans.shading_operator(object)? {
+            return Ok(shading_span(operations, at));
         }
 
         if let Some(run) = self.text_run_at(page_index, object)? {
@@ -10060,6 +10072,28 @@ fn font_to_unicode(
             .collect())
     }
 
+    /// The page objects that are gradients, in the order the page paints them.
+    fn shadings_in_order(&self, page_index: usize) -> Result<Vec<usize>> {
+        let page_number = i32::try_from(page_index).map_err(|_| PdfError::PageOutOfRange {
+            index: page_index,
+            count: self.page_count,
+        })?;
+        Ok(objects_of_kind(&*self.read_page(page_number)?, pdfium_render::prelude::FPDF_PAGEOBJ_SHADING as i32)?
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect())
+    }
+
+    /// The operation that paints `object`, if it is a gradient — see [`shading_at`].
+    fn shading_operator(
+        &self,
+        page_index: usize,
+        object: usize,
+        operations: &[crate::pdf::content::Operation],
+    ) -> Result<Option<usize>> {
+        shading_at(&self.shadings_in_order(page_index)?, object, operations)
+    }
+
     /// The page objects that are text, in the order PDFium lists them — which is
     /// the order the content stream draws them, one per show-text operator.
     ///
@@ -10672,6 +10706,13 @@ fn font_to_unicode(
             });
         }
 
+        if let Some(at) = self.shading_operator(page_index, object, operations)? {
+            return Ok(match frame_scope(operations, at..at + 1) {
+                Some((open, close)) => WrapSite { span: open..close + 1, own_scope: true, ctm: states[open].ctm },
+                None => WrapSite { span: at..at + 1, own_scope: false, ctm: states[at].ctm },
+            });
+        }
+
         if let Some(run) = self.text_run_at(page_index, object)? {
             let run = &run;
             let height = self.unturned_height(page_index)?;
@@ -10773,6 +10814,13 @@ fn font_to_unicode(
         placed: &[crate::pdf::content::Placed],
     ) -> Result<Vec<(std::ops::Range<usize>, Vec<u8>)>> {
         let site = self.object_wrap_site(facts, page_index, object, file, page, operations, states, placed)?;
+        // **A gradient is only as big as the clip round it.** One whose clip is
+        // outside its own scope, holding other things too, would slide about
+        // under a clip that stayed where it was.
+        let inside = &operations[site.span.clone()];
+        if inside.iter().any(|op| op.operator == b"sh") && !inside.iter().any(|op| matches!(op.operator.as_slice(), b"W" | b"W*")) {
+            return Err(PdfError::Unsupported("changing a gradient that shares its outline with other things"));
+        }
         let back = inverse(site.ctm).ok_or(PdfError::Unsupported(
             "this is placed by a transform this cannot invert",
         ))?;
@@ -14941,6 +14989,32 @@ fn placeholder_before(operations: &[crate::pdf::content::Operation], open: usize
     same.then_some(start)
 }
 
+/// The `sh` that paints `object`, or `None` when it is not one of the page's
+/// `shadings`: the *n*th gradient PDFium lists is the *n*th `sh` of the stream,
+/// once there are as many of each.
+fn shading_at(
+    shadings: &[usize],
+    object: usize,
+    operations: &[crate::pdf::content::Operation],
+) -> Result<Option<usize>> {
+    let Ok(which) = shadings.binary_search(&object) else { return Ok(None) };
+    let painted: Vec<usize> =
+        operations.iter().enumerate().filter(|(_, op)| op.operator == b"sh").map(|(index, _)| index).collect();
+    if painted.len() != shadings.len() {
+        return Err(PdfError::Unsupported("this page paints its gradients in a way this cannot follow"));
+    }
+    Ok(Some(painted[which]))
+}
+
+/// What to cut out to take the gradient painted at `at` off the page: its own
+/// scope, clip and all, or the operator alone where the scope draws more.
+fn shading_span(operations: &[crate::pdf::content::Operation], at: usize) -> std::ops::Range<usize> {
+    match frame_scope(operations, at..at + 1) {
+        Some((open, close)) => open..close + 1,
+        None => at..at + 1,
+    }
+}
+
 /// Everything that is, to a reader, one placed picture: its placeholder
 /// rectangle, its frame and the picture itself — as a range of operations.
 ///
@@ -17546,11 +17620,18 @@ struct SpanTables<'a> {
     /// object on the page to answer for one, which for the hundreds a large
     /// redaction removes was seconds.
     shapes: Vec<usize>,
+    /// The objects that are gradients, in the order the page paints them.
+    shadings: Vec<usize>,
     /// The page's text objects, in drawing order — see [`PdfiumDocument::text_order`].
     text_objects: Vec<usize>,
 }
 
 impl SpanTables<'_> {
+    /// The operation that paints `object`, if it is a gradient — see [`shading_at`].
+    fn shading_operator(&self, object: usize) -> Result<Option<usize>> {
+        shading_at(&self.shadings, object, self.operations)
+    }
+
     /// `(which shape, how many shapes)`, as [`PdfiumDocument::path_ordinal`].
     fn path_ordinal(&self, object: usize) -> Option<(usize, usize)> {
         self.shapes.binary_search(&object).ok().map(|which| (which, self.shapes.len()))

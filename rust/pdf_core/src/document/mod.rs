@@ -3140,7 +3140,10 @@ pub enum DrawnKind {
     Picture,
     /// A path: a rule, a box, a background panel.
     Shape,
-    /// A form XObject, a shading, or anything else with its own contents.
+    /// A gradient painted by itself (`sh`), cut to shape by the clip round it: how
+    /// a design program writes a shaded wire or a highlight.
+    Shading,
+    /// A form XObject, or anything else with its own contents.
     Group,
 }
 
@@ -3151,6 +3154,7 @@ impl DrawnKind {
             DrawnKind::Words => "words",
             DrawnKind::Picture => "picture",
             DrawnKind::Shape => "shape",
+            DrawnKind::Shading => "gradient",
             DrawnKind::Group => "group",
         }
     }
