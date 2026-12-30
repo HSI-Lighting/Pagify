@@ -16,7 +16,7 @@ mod harness;
 use harness::{serial, skip_without_pdfium};
 
 use pdf_core::document::pdfium_doc::PdfiumDocument;
-use pdf_core::document::Document;
+use pdf_core::document::{Document, DocumentMut};
 use pdf_core::pdf::{subset, File, Object};
 
 /// A stream object holding `data`, which must be ASCII.
@@ -200,4 +200,88 @@ fn a_font_with_an_unsorted_table_directory_can_be_registered_and_cut_down() {
     let mut again = sorted.clone();
     subset::sort_table_directory(&mut again);
     assert_eq!(again, sorted);
+}
+
+/// One page drawing `600mm` in `/F1`: Noto Sans under `/WinAnsiEncoding`, embedded whole or
+/// not at all, with `/Widths` that say 0 for every character the page never drew.
+fn page_with_holes_in_widths(embedded: bool) -> Option<Vec<u8>> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src/main/assets/fonts/NotoSans-Bold.ttf");
+    let program = std::fs::read(path).ok()?;
+    let real = pdf_core::pdf::embed::win_ansi_widths(&program).expect("widths");
+    let widths: Vec<String> = (32u8..=255)
+        .map(|c| if b"60m".contains(&c) { real[c as usize - 32].to_string() } else { "0".into() })
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_string(),
+        stream("BT /F1 20 Tf 20 100 Td (600mm) Tj ET"),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /NotoSans-Bold /Encoding /WinAnsiEncoding \
+             /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor 6 0 R >>",
+            widths.join(" ")
+        ),
+        format!(
+            "<< /Type /FontDescriptor /FontName /NotoSans-Bold /Flags 32 /FontBBox [0 -200 1000 900] \
+             /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 {} >>",
+            if embedded { "/FontFile2 7 0 R" } else { "" }
+        ),
+    ];
+    if embedded {
+        let hex: String = program.iter().map(|b| format!("{b:02x}")).collect();
+        objects.push(format!(
+            "<< /Length {} /Length1 {} /Filter /ASCIIHexDecode >>\nstream\n{hex}>\nendstream",
+            hex.len() + 1,
+            program.len()
+        ));
+    }
+    Some(pdf_of(&objects))
+}
+
+/// **Reported from use: a line pasted with Edit Text clumped together after Apply.** The
+/// certificate's bold Times is embedded with every outline, but its `/Widths` say 0 for the
+/// letters the page never drew, so each `M` and `5` was written with no room of its own and the
+/// next letter was drawn on top of it.
+#[test]
+fn a_letter_the_file_gives_no_width_is_written_with_the_fonts_own() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let Some(bytes) = page_with_holes_in_widths(true) else { return };
+
+    let words = "6M5 mm";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src/main/assets/fonts/NotoSans-Bold.ttf");
+    let real = pdf_core::pdf::embed::win_ansi_widths(&std::fs::read(path).unwrap()).unwrap();
+    let wide: i32 = words.bytes().map(|b| real[b as usize - 32]).sum();
+    let wide = wide as f32 * 20.0 / 1000.0;
+
+    // Written alone, and as one of a batch: two writers, one answer.
+    for batch in [false, true] {
+        let mut doc = open(bytes.clone());
+        let run = doc.text_runs(0).unwrap().into_iter().find(|r| r.text.contains("600")).expect("the run");
+        if batch {
+            doc.set_text_runs_styled(0, &[(run.object, words.into(), Default::default())]).expect("batch");
+        } else {
+            doc.try_set_run_in_stream(0, run.object, words).expect("alone");
+        }
+        assert!(doc.substituted_face().is_none(), "the font draws all of these itself");
+        let after = doc.text_runs(0).unwrap().into_iter().find(|r| r.text.contains("6M5")).expect("the new words");
+        let got = after.rect.right - after.rect.left;
+        assert!((got - wide).abs() < 3.0, "batch {batch}: {words:?} is {got} points wide, and should be about {wide}");
+    }
+}
+
+/// With no font program to ask, how wide the letter is cannot be known, so it is not one this
+/// font can write: another font takes it, or — with none offered — the edit is refused.
+#[test]
+fn a_letter_with_no_width_anywhere_is_refused_not_clumped() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    let Some(bytes) = page_with_holes_in_widths(false) else { return };
+
+    let mut doc = open(bytes);
+    let run = doc.text_runs(0).unwrap().into_iter().find(|r| r.text.contains("600")).expect("the run");
+    doc.try_set_run_in_stream(0, run.object, "6M5").expect_err("`M` and `5` have no width to be written with");
+    doc.try_set_run_in_stream(0, run.object, "660mm").expect("these do");
 }

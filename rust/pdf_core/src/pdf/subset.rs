@@ -37,11 +37,92 @@ pub fn drawable_ascii(file: &File<'_>, fonts: &Dict, name: &[u8]) -> Option<BTre
     let descriptor = descriptor.as_dict()?;
     let differences = differences(file, font);
 
-    let mut drawable = program_ink(file, descriptor, &differences)
+    let mut drawable = program_glyphs(file, descriptor, &differences)
+        .map(|glyphs| glyphs.into_iter().filter(|(_, glyph)| glyph.ink).map(|(code, _)| code).collect())
         .or_else(|| charset_ink(file, descriptor, &differences))?;
     // A space draws nothing, and plenty of subsets list none.
     drawable.insert(0x20);
     Some(drawable)
+}
+
+/// **The codes the file gives no width**, though its `/Widths` is there to say it, and what the
+/// font program says each one's width is, in 1000ths of an em (`None` where that cannot be read).
+///
+/// A producer that embeds a whole font may still write 0 for every character the page did not
+/// draw. Such a code draws, and moves nothing: the letter after it lands on top of it. Measured
+/// on a certificate, where `M` and `5` had outlines and no widths, and a line pasted there with
+/// Edit Text clumped at each of them.
+///
+/// Only a simple font's, in `0x20..=0xFF`; the program is only asked about ASCII.
+pub fn missing_widths(file: &File<'_>, fonts: &Dict, name: &[u8]) -> BTreeMap<u32, Option<f64>> {
+    let missing = || {
+        let font = file.resolve(fonts.get(name)?).ok()?;
+        let font = font.as_dict()?;
+        let descriptor = font.get(b"FontDescriptor").and_then(|d| file.resolve(d).ok());
+        let descriptor = descriptor.as_ref().and_then(Object::as_dict);
+        let (first, widths) = widths(file, font)?;
+        let outside = descriptor.and_then(|d| d.get(b"MissingWidth")?.as_f64()).unwrap_or(0.0);
+        let given = |code: u32| match code.checked_sub(first).and_then(|at| widths.get(at as usize)) {
+            Some(width) => width.as_f64().unwrap_or(0.0),
+            None => outside,
+        };
+        let codes: Vec<u32> = (0x20..=0xFF).filter(|code| given(*code) <= 0.0).collect();
+        if codes.is_empty() {
+            return None;
+        }
+        let glyphs = descriptor
+            .and_then(|d| program_glyphs(file, d, &differences(file, font)))
+            .unwrap_or_default();
+        Some(
+            codes
+                .into_iter()
+                .map(|code| (code, glyphs.get(&code).and_then(|g| g.advance).filter(|w| *w > 0.0)))
+                .collect(),
+        )
+    };
+    missing().unwrap_or_default()
+}
+
+/// `font` with these widths in its `/Widths`, which grows to hold them.
+pub fn with_widths(file: &File<'_>, font: &Dict, add: &BTreeMap<u32, f64>) -> Dict {
+    let mut font = font.clone();
+    let (Some((first, old)), Some(low), Some(high)) =
+        (widths(file, &font), add.keys().next().copied(), add.keys().last().copied())
+    else {
+        return font;
+    };
+    let outside = font
+        .get(b"FontDescriptor")
+        .and_then(|d| file.resolve(d).ok())
+        .and_then(|d| d.as_dict()?.get(b"MissingWidth").cloned())
+        .unwrap_or_else(|| Object::Number(b"0".to_vec()));
+    let (start, end) = (first.min(low), (first + old.len() as u32).max(high + 1));
+    let widths = (start..end)
+        .map(|code| match add.get(&code) {
+            Some(width) => Object::Number(format!("{}", (width * 100.0).round() / 100.0).into_bytes()),
+            None => code.checked_sub(first).and_then(|at| old.get(at as usize)).unwrap_or(&outside).clone(),
+        })
+        .collect();
+    font.set(b"FirstChar", Object::Number(start.to_string().into_bytes()));
+    font.set(b"LastChar", Object::Number((end - 1).to_string().into_bytes()));
+    font.set(b"Widths", Object::Array(widths));
+    font
+}
+
+/// A simple font's `/FirstChar` and `/Widths`, or `None` for a font with none of its own.
+fn widths(file: &File<'_>, font: &Dict) -> Option<(u32, Vec<Object>)> {
+    let Object::Array(widths) = file.resolve(font.get(b"Widths")?).ok()? else { return None };
+    let first = font.get(b"FirstChar").and_then(|f| file.resolve(f).ok()).and_then(|f| f.as_i64()).unwrap_or(0);
+    // A code is a byte; anything past that is a damaged font, and left alone.
+    let first = u32::try_from(first).ok().filter(|first| *first <= 0xFF && widths.len() <= 256)?;
+    Some((first, widths.iter().map(|w| file.resolve(w).unwrap_or_else(|_| w.clone())).collect()))
+}
+
+/// What the font program holds for one code.
+struct Glyph {
+    ink: bool,
+    /// In 1000ths of an em, as `/Widths` counts.
+    advance: Option<f64>,
 }
 
 /// Put a font file's table directory in the order the format requires: sorted by
@@ -82,16 +163,17 @@ pub fn sort_table_directory(font: &mut [u8]) {
 /// OpenType font, or a bare CFF (`/FontFile3 /Type1C`, which is not wrapped in
 /// the container the first two are).
 ///
-/// `Some` of an **empty** set is an answer — a font that is readable and has
+/// A code with no glyph is left out; one whose glyph draws nothing says so.
+/// `Some` with **no ink anywhere** is an answer — a font that is readable and has
 /// no ink for any ASCII character. That is not rare: one page's `ArialMT` was
 /// 4,547 glyphs, a complete `cmap`, and no outline for any of them but the one
 /// symbol it was embedded to draw. `None` is for a program this could not
 /// read, or whose glyphs it could not find by any name or code.
-fn program_ink(
+fn program_glyphs(
     file: &File<'_>,
     descriptor: &Dict,
     differences: &BTreeMap<u32, String>,
-) -> Option<BTreeSet<u32>> {
+) -> Option<BTreeMap<u32, Glyph>> {
     let mut program = [&b"FontFile2"[..], b"FontFile3"].into_iter().find_map(|key| {
         let Object::Stream(dict, range) = file.resolve(descriptor.get(key)?).ok()? else {
             return None;
@@ -102,7 +184,7 @@ fn program_ink(
     // see `sort_table_directory`.
     sort_table_directory(&mut program);
 
-    let mut out = BTreeSet::new();
+    let mut out = BTreeMap::new();
     if let Ok(face) = ttf_parser::Face::parse(&program, 0) {
         let subtables: Vec<ttf_parser::cmap::Subtable<'_>> =
             face.tables().cmap?.subtables.into_iter().collect();
@@ -122,11 +204,17 @@ fn program_ink(
                 .chain(mac.filter_map(|s| s.glyph_index(code)))
                 .find(|g| g.0 != 0)
         };
-        for code in 0x21u32..=0x7E {
+        let per_em = f64::from(face.units_per_em()).max(1.0);
+        for code in 0x20u32..=0x7E {
             let glyph = differences.get(&code).and_then(|n| face.glyph_index_by_name(n)).or_else(|| find(code));
-            if glyph.is_some_and(|glyph| face.glyph_bounding_box(glyph).is_some()) {
-                out.insert(code);
-            }
+            let Some(glyph) = glyph else { continue };
+            out.insert(
+                code,
+                Glyph {
+                    ink: face.glyph_bounding_box(glyph).is_some(),
+                    advance: face.glyph_hor_advance(glyph).map(|units| f64::from(units) * 1000.0 / per_em),
+                },
+            );
         }
         return Some(out);
     }
@@ -139,23 +227,26 @@ fn program_ink(
             fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
             fn close(&mut self) {}
         }
-        let mut found = 0usize;
-        for code in 0x21u32..=0x7E {
+        for code in 0x20u32..=0x7E {
             let names = match differences.get(&code) {
                 Some(name) => vec![name.clone()],
                 None => candidates(code),
             };
             let Some(glyph) = names.iter().find_map(|n| cff.glyph_index_by_name(n)) else { continue };
-            found += 1;
-            // Only a glyph with no ink at all is left out. Any other failure to
-            // draw one is this reader's, not the font's.
-            if !matches!(cff.outline(glyph, &mut Ink), Err(ttf_parser::CFFError::ZeroBBox)) {
-                out.insert(code);
-            }
+            // Only a glyph with no ink at all counts as having none. Any other
+            // failure to draw one is this reader's, not the font's.
+            out.insert(
+                code,
+                Glyph {
+                    ink: !matches!(cff.outline(glyph, &mut Ink), Err(ttf_parser::CFFError::ZeroBBox)),
+                    advance: cff.glyph_width(glyph).map(|w| f64::from(w) * f64::from(cff.matrix().sx) * 1000.0),
+                },
+            );
         }
         // Glyphs named by none of the names an ASCII character goes by: a
         // font this cannot read, and not a font with nothing in it.
-        return (found > 0).then_some(out);
+        // (A space alone says nothing: plenty of those keep its name.)
+        return out.keys().any(|code| *code != 0x20).then_some(out);
     }
     None
 }
