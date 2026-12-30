@@ -741,6 +741,15 @@ impl Hub {
             if let (Some(window), Some(hwnd)) = (self.windows.iter_mut().find(|w| w.vp == id), active_window()) {
                 window.hwnd = Some(hwnd.0 as usize);
             }
+            // Asked of the desktop, so only until it is known: a window keeps its number.
+            #[cfg(target_os = "linux")]
+            if self.windows.iter().any(|w| w.vp == id && w.hwnd.is_none()) {
+                let active = crate::x11::active_window().filter(|a| self.windows.iter().all(|w| w.hwnd != Some(*a)));
+                if let (Some(active), Some(window)) = (active, self.windows.iter_mut().find(|w| w.vp == id)) {
+                    crate::x11::never_called_stuck(active);
+                    window.hwnd = Some(active);
+                }
+            }
         }
     }
 
@@ -763,6 +772,10 @@ impl Hub {
             if set_foreground(hwnd) {
                 return;
             }
+        }
+        #[cfg(target_os = "linux")]
+        if self.windows.iter().find(|w| w.vp == vp).and_then(|w| w.hwnd).is_some_and(crate::x11::raise) {
+            return;
         }
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
     }
@@ -1078,6 +1091,17 @@ impl eframe::App for Hub {
                 first.hwnd = Some(h.hwnd.get() as usize);
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(first) = self.windows.iter_mut().find(|w| w.vp == ViewportId::ROOT && w.hwnd.is_none()) {
+            use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+            first.hwnd = match frame.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Xlib(h)) => Some(h.window as usize),
+                Ok(RawWindowHandle::Xcb(h)) => Some(h.window.get() as usize),
+                _ => None,
+            };
+            first.hwnd.into_iter().for_each(crate::x11::never_called_stuck);
+        }
+        crate::busy_sign::drawn_at(ctx.pixels_per_point() / ctx.zoom_factor());
         // Every window's own chrome answers the maximise button's hit test, so
         // Windows draws its snap layouts there. Asking again is free; the first
         // time each window's handle is known is when it is installed.
@@ -1100,7 +1124,8 @@ impl eframe::App for Hub {
             } else {
                 let mut builder = egui::ViewportBuilder::default()
                     .with_title("Pagify")
-                    .with_decorations(!cfg!(target_os = "windows"))
+                    .with_app_id("pagify")
+                    .with_decorations(!crate::chrome::OWN)
                     .with_inner_size(place.size)
                     .with_min_inner_size([640.0, 480.0]);
                 if let Some(at) = place.at {

@@ -83,6 +83,8 @@ pub fn locate() -> Option<PathBuf> {
 pub fn ensure_bound() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[cfg(target_os = "linux")]
+        pdf_core::document::system_fonts::set_finder(crate::installed_fonts::for_pdfium);
         if let Some(path) = locate() {
             pdf_core::document::pdfium_doc::set_library_path(path.to_string_lossy().into_owned());
         }

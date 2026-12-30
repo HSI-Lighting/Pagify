@@ -280,10 +280,10 @@ pub(super) fn list(values: &[f64]) -> Object {
     Object::Array(values.iter().map(|v| number(*v)).collect())
 }
 
-type Matrix = [f64; 6];
+pub(super) type Matrix = [f64; 6];
 
 /// `first`, then `second`.
-fn then(a: Matrix, b: Matrix) -> Matrix {
+pub(super) fn then(a: Matrix, b: Matrix) -> Matrix {
     [
         a[0] * b[0] + a[1] * b[2],
         a[0] * b[1] + a[1] * b[3],

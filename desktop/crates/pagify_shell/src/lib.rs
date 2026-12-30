@@ -25,6 +25,7 @@ pub mod diagnose;
 pub mod editor;
 pub mod form_find;
 pub mod guides;
+pub mod installed_fonts;
 pub mod line_styles;
 pub mod markup;
 pub mod measure;

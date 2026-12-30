@@ -1,6 +1,6 @@
 //! The print window: settings on the left, the sheet on the right, **Print**.
 //!
-//! Windows-only (gated in `main.rs` like `print_windows`, which it drives).
+//! It drives [`crate::printing`], which is Windows' printers or Linux's.
 //!
 //! **Why this is Pagify's own window and not the OS dialog.** On Windows 11
 //! the OS Print dialog's preview pane is only filled by an app that supplies a
@@ -12,7 +12,7 @@
 //! The state is `PanelsState::print_ask`, taken and put back each frame like
 //! `extract_ask`'s.
 
-use crate::print_windows::{self, Orientation, PrinterInfo, PrinterSetup};
+use crate::printing::{self, Orientation, PrinterInfo, PrinterSetup};
 use crate::{page_to_image, theme, PagifyApp};
 use pagify_shell::print_layout::{self, Fit, Options, Paper, Placement};
 use pdf_core::Rotation;
@@ -59,7 +59,12 @@ pub(crate) struct PrintAsk {
     problem: Option<String>,
     /// The window to parent the driver's dialog to. An integer, not an `HWND`,
     /// so this state stays `Send` like the rest of the tab's.
+    #[cfg_attr(not(windows), allow(dead_code))]
     owner: isize,
+    /// The settings as they are being changed in Pagify's own properties window: a
+    /// printer on Linux has a list of choices and no window.
+    #[cfg(target_os = "linux")]
+    properties: Option<PrinterSetup>,
     pub(crate) shown: Option<Shown>,
 }
 
@@ -135,6 +140,8 @@ impl PrintAsk {
             preview: None,
             problem: None,
             owner,
+            #[cfg(target_os = "linux")]
+            properties: None,
             shown: None,
         };
         ask.choose_printer();
@@ -200,7 +207,7 @@ impl PrintAsk {
     fn refresh_paper(&mut self) {
         self.paper_stale = false;
         let Some(setup) = self.setup.as_mut() else { return };
-        let outcome = setup.apply(self.orientation, self.copies, self.collate).and_then(|()| print_windows::paper(setup));
+        let outcome = setup.apply(self.orientation, self.copies, self.collate).and_then(|()| printing::paper(setup));
         match outcome {
             Ok(paper) => {
                 self.paper = Some(paper);
@@ -214,6 +221,74 @@ impl PrintAsk {
     }
 }
 
+/// The window to put the printer driver's own dialog over.
+#[cfg(target_os = "windows")]
+fn owner_window(frame: &eframe::Frame) -> Result<isize, String> {
+    use raw_window_handle::HasWindowHandle as _;
+    let hwnd = match frame.window_handle().map(|h| h.as_raw()) {
+        Ok(raw_window_handle::RawWindowHandle::Win32(win32)) => {
+            windows::Win32::Foundation::HWND(win32.hwnd.get() as *mut std::ffi::c_void)
+        }
+        Ok(_) => return Err("this window has no HWND to print from.".into()),
+        Err(e) => return Err(format!("couldn't find this window to print from: {e}")),
+    };
+    // `frame` is the first window's. With several windows the one to
+    // print from is the one the person is using — see `hub`.
+    Ok(crate::hub::active_window().unwrap_or(hwnd).0 as isize)
+}
+
+#[cfg(target_os = "linux")]
+fn owner_window(_: &eframe::Frame) -> Result<isize, String> {
+    Ok(0)
+}
+
+/// The printer's choices, a list each. `Some(true)` when they are to be kept.
+#[cfg(target_os = "linux")]
+fn properties_window(ctx: &egui::Context, setup: &mut PrinterSetup) -> Option<bool> {
+    let mut done = None;
+    let high = (ctx.content_rect().height() - 220.0).max(160.0);
+    egui::Modal::new(egui::Id::new("printer-properties")).show(ctx, |ui| {
+        ui.set_width(520.0);
+        ui.heading(format!("{} properties", setup.name));
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().max_height(high).show(ui, |ui| {
+            egui::Grid::new("printer-choices").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                for choice in setup.choices().to_vec() {
+                    ui.label(&choice.label);
+                    let now = setup.chosen(&choice.key).to_owned();
+                    let called = |v: &str| choice.values.iter().find(|c| c.0 == v).map_or(v.to_owned(), |c| c.1.clone());
+                    let mut next = now.clone();
+                    egui::ComboBox::from_id_salt(("printer-choice", &choice.key)).width(280.0).selected_text(called(&now)).show_ui(
+                        ui,
+                        |ui| {
+                            for (value, label) in &choice.values {
+                                ui.selectable_value(&mut next, value.clone(), label);
+                            }
+                        },
+                    );
+                    if next != now {
+                        setup.choose(&choice.key, &next);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                done = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                done = Some(false);
+            }
+        });
+    });
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        done = Some(false);
+    }
+    done
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 {
         ""
@@ -225,29 +300,19 @@ fn plural(n: usize) -> &'static str {
 impl PagifyApp {
     /// Ctrl+P: open the print window on this tab's document.
     pub(crate) fn open_print_window(&mut self, frame: &mut eframe::Frame) {
-        use raw_window_handle::HasWindowHandle as _;
         if self.tab().doc.is_none() {
             self.say_error("nothing open.");
             return;
         }
-        let hwnd = match frame.window_handle().map(|h| h.as_raw()) {
-            Ok(raw_window_handle::RawWindowHandle::Win32(win32)) => {
-                windows::Win32::Foundation::HWND(win32.hwnd.get() as *mut std::ffi::c_void)
-            }
-            Ok(_) => {
-                self.say_error("this window has no HWND to print from.");
-                return;
-            }
+        let owner = match owner_window(frame) {
+            Ok(owner) => owner,
             Err(e) => {
-                self.say_error(format!("couldn't find this window to print from: {e}"));
+                self.say_error(e);
                 return;
             }
         };
-        // `frame` is the first window's. With several windows the one to
-        // print from is the one the person is using — see `hub`.
-        let hwnd = crate::hub::active_window().unwrap_or(hwnd);
 
-        let printers = match print_windows::list_printers() {
+        let printers = match printing::list_printers() {
             Ok(p) if !p.is_empty() => p,
             Ok(_) => {
                 self.say_error("there is no printer installed to print to.");
@@ -258,7 +323,7 @@ impl PagifyApp {
                 return;
             }
         };
-        self.tab_mut().panels.print_ask = Some(PrintAsk::new(printers, hwnd.0 as isize));
+        self.tab_mut().panels.print_ask = Some(PrintAsk::new(printers, owner));
     }
 
     pub(crate) fn draw_print_window(&mut self, ctx: &egui::Context) {
@@ -427,6 +492,20 @@ impl PagifyApp {
             });
         });
 
+        let mut keep = false;
+        #[cfg(target_os = "linux")]
+        if let Some(mut changing) = ask.properties.take() {
+            match properties_window(ctx, &mut changing) {
+                Some(true) => {
+                    ask.setup = Some(changing);
+                    ask.paper_stale = true;
+                    keep = true;
+                }
+                Some(false) => {}
+                None => ask.properties = Some(changing),
+            }
+        }
+
         if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.say_info("nothing was printed.");
             return;
@@ -437,7 +516,11 @@ impl PagifyApp {
         if paper_changed {
             ask.paper_stale = true;
         }
-        let mut keep = false;
+        #[cfg(target_os = "linux")]
+        if properties {
+            ask.properties = ask.setup.clone();
+        }
+        #[cfg(target_os = "windows")]
         if properties {
             let owner = windows::Win32::Foundation::HWND(ask.owner as *mut std::ffi::c_void);
             if let Some(setup) = ask.setup.as_mut() {
@@ -465,7 +548,7 @@ impl PagifyApp {
             let printed = match ask.setup.as_mut() {
                 Some(setup) => setup
                     .apply(ask.orientation, ask.copies, ask.collate)
-                    .and_then(|()| print_windows::print(setup, &session, &title, &pages, &ask.options, None))
+                    .and_then(|()| printing::print(setup, &session, &title, &pages, &ask.options, None))
                     .map(|()| setup.name.clone()),
                 None => Err("no printer is chosen.".to_string()),
             };
@@ -723,24 +806,24 @@ mod tests {
     #[test]
     fn a_job_to_pdf_lands_where_the_layout_says() {
         let Some(printer) =
-            print_windows::list_printers().ok().and_then(|p| p.into_iter().find(|p| p.name == "Microsoft Print to PDF"))
+            printing::list_printers().ok().and_then(|p| p.into_iter().find(|p| p.name == printing::PDF_PRINTER))
         else {
-            eprintln!("skipped: no Microsoft Print to PDF printer on this machine");
+            eprintln!("skipped: no PDF printer on this machine");
             return;
         };
-        let _one_job_at_a_time = print_windows::PDF_PRINTER.lock().unwrap_or_else(|e| e.into_inner());
+        let _one_job_at_a_time = printing::PDF_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let sizes = [(595.0f32, 842.0f32), (842.0, 595.0), (300.0, 900.0)];
         let app = app_with(&sizes, "e2e-in.pdf");
         let session = app.tab().doc.as_ref().expect("open").session.clone();
 
         let mut setup = PrinterSetup::new(&printer.name).expect("settings");
         setup.apply(Orientation::Portrait, 1, false).expect("portrait");
-        let paper = print_windows::paper(&setup).expect("paper");
+        let paper = printing::paper(&setup).expect("paper");
         let options = Options::default();
 
         let out = scratch("e2e-out.pdf");
         let _ = std::fs::remove_file(&out);
-        print_windows::print(&setup, &session, "e2e", &[0, 1, 2], &options, Some(&out)).expect("the job");
+        printing::print(&setup, &session, "e2e", &[0, 1, 2], &options, Some(&out)).expect("the job");
 
         // The spooler finishes the file after `EndDoc` returns.
         let mut last = 0u64;

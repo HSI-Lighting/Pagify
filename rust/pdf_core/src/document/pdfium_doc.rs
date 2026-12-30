@@ -147,7 +147,10 @@ pub fn pdfium() -> Result<&'static Pdfium> {
                 }
                 (None, Err(_)) => Pdfium::bind_to_system_library().map_err(|e| e.to_string())?,
             };
-            Ok(&*Box::leak(Box::new(Pdfium::new(bindings))))
+            let pdfium = &*Box::leak(Box::new(Pdfium::new(bindings)));
+            #[cfg(target_os = "linux")]
+            super::system_fonts::install(pdfium);
+            Ok(pdfium)
         })
         .as_ref()
         .copied()

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 /// The mark, at 512px. Decoded once at startup.
-const BYTES: &[u8] = include_bytes!("../../../assets/pagify-logo.png");
+pub(crate) const BYTES: &[u8] = include_bytes!("../../../assets/pagify-logo.png");
 
 fn decode() -> Option<(Vec<u8>, u32, u32)> {
     let decoded = image::load_from_memory_with_format(BYTES, image::ImageFormat::Png).ok()?;

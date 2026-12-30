@@ -12,6 +12,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod linux_time;
+#[cfg(target_os = "linux")]
+mod x11;
 mod compare;
 mod from_files;
 mod view_tools;
@@ -59,10 +63,10 @@ mod tool_state_gap_tests;
 mod tool_transition_tests;
 #[cfg(test)]
 mod render_queue_tests;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod print_window;
-#[cfg(target_os = "windows")]
-mod print_windows;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod printing;
 mod blank_paper;
 mod combine;
 mod page_export;
@@ -245,15 +249,25 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([1240.0, 860.0])
         .with_min_inner_size([640.0, 480.0])
         .with_title("Pagify")
-        // On Windows Pagify's own top row is the title bar (`chrome`); the
+        .with_app_id("pagify")
+        // On Windows and Linux Pagify's own top row is the title bar (`chrome`); the
         // title still names the window on the taskbar and in Alt+Tab.
-        .with_decorations(!cfg!(target_os = "windows"));
+        .with_decorations(!chrome::OWN);
     if let Some(icon) = logo::icon() {
         viewport = viewport.with_icon(icon);
     }
 
     busy_sign::watch();
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Xwayland on a Wayland desktop: see `x11`.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+        use winit::platform::x11::EventLoopBuilderExtX11 as _;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_x11();
+        }));
+    }
     eframe::run_native(
         "Pagify",
         options,
@@ -634,7 +648,7 @@ struct PanelsState {
     article_title: String,
     exporting: Option<page_export::Exporting>,
     /// The Print window, while it is open on this tab.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     print_ask: Option<print_window::PrintAsk>,
     /// Calibrate's two points, waiting for the real length between them.
     pending_scale: Option<PendingScale>,
@@ -1110,7 +1124,7 @@ impl DocTab {
             view_state: ViewState { page: 0, zoom: ZoomMode::Fit, rotation: Rotation::None, view: None, hover_view: None, viewport_rect: None, anchor_offset: None, last_view: None, scroll_offset: egui::Vec2::ZERO, scroll_pt: 0.0, pan_by: None, scroll_to_pt: None, wheel: 0.0, canvas_pt: egui::vec2(800.0, 600.0), reveal: None, saved_revision: 0, copy_wanted: false, },
             edit: EditState { editing_run: None, new_text_box: None, settling: None },
             next_text_id: 0x0100_0000,
-            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(target_os = "windows")] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, form: Default::default(), view: Default::default(), attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
+            panels: PanelsState { pending_link: None, extract_ask: None, page_ask: None, sign_ask: None, highlight_search: None, word_count: None, kept_tool: None, reflow: None, article_title: String::new(), exporting: None, #[cfg(any(target_os = "windows", target_os = "linux"))] print_ask: None, pending_scale: None, pending_comment: None, bookmark_panel: None, comments: None, form: Default::default(), view: Default::default(), attached: None, find_needle: String::new(), find_hits: Vec::new(), find_at: 0, find_replace: None, spell_scan: None, spelling: None, rotation_draft: None, rotation_key: None, },
             bookmarked_pages: std::collections::HashSet::new(),
             joined_groups: Vec::new(),
             organize: OrganizeState { selection_page: 0, organize_selected: Vec::new(), organize_anchor: None, organize_drag: None },
@@ -1481,7 +1495,7 @@ fn newer_version(current: &str, candidate: &str) -> bool {
 /// not yet synced, empty). Every one of those means the same thing to a
 /// caller: nothing to report.
 fn read_update_manifest(dir: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join("version.txt")).ok()?;
+    let text = std::fs::read_to_string(dir.join(update::VERSION_FILE)).ok()?;
     // A stray leading byte-order mark — Notepad, and older PowerShell's own
     // `-Encoding utf8`, both write one by default — is not whitespace, so
     // `.trim()` alone leaves it sitting in front of the first digit.
@@ -3027,8 +3041,8 @@ impl Saving {
     /// The engine never reads an OS font — it asks this, so its tests stay
     /// hermetic and a face Pagify does not carry is simply reported as missing.
     fn find_face(&self, name: &str) -> Option<Vec<u8>> {
-        if let Some(font) = self.system_fonts.iter().flatten().find(|font| font.name == name) {
-            if let Ok(bytes) = std::fs::read(&font.path) {
+        if let Some(path) = self.system_fonts.as_deref().and_then(|fonts| system_fonts::file_of(fonts, name)) {
+            if let Ok(bytes) = std::fs::read(path) {
                 return Some(bytes);
             }
         }
@@ -3297,21 +3311,41 @@ fn install_fonts(ctx: &egui::Context, run_face: Option<Vec<u8>>, faces: &[(Strin
 }
 
 /// The system fonts behind egui's own, read once for the life of the program.
-/// Segoe UI draws Arabic, Persian, Hebrew and more; Microsoft YaHei Chinese and
-/// Japanese. A font a PC does not have is left out.
+/// On Windows, Segoe UI draws Arabic, Persian, Hebrew and more; Microsoft YaHei Chinese and
+/// Japanese. On Linux DejaVu Sans and Noto CJK, where most distributions put them. A font
+/// a PC does not have is left out.
 ///
-/// `ponytail:` Windows' fonts only, a whole file each (YaHei is 19 MB, kept in memory); on
-/// another system nothing is added. Korean, Indic and Thai need their own (Malgun Gothic,
-/// Nirmala UI, Leelawadee UI) — add them here when a name in one turns up.
+/// `ponytail:` a whole file each (YaHei is 19 MB, kept in memory). Korean, Indic and Thai
+/// need their own (Malgun Gothic, Nirmala UI, Leelawadee UI) — add them here when a name in
+/// one turns up.
 fn system_fallback_fonts() -> &'static [(&'static str, &'static [u8], u32)] {
     static FONTS: std::sync::OnceLock<Vec<(&'static str, &'static [u8], u32)>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
-        let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
-        [("system-segoe-ui", "segoeui.ttf", 0), ("system-yahei", "msyh.ttc", 0)]
-            .into_iter()
-            .filter_map(|(name, file, index)| {
-                let bytes = std::fs::read(dir.join(file)).ok()?;
-                Some((name, &*Box::leak(bytes.into_boxed_slice()), index))
+        let (dir, wanted): (_, &[(&str, &[(&str, u32)])]) = if cfg!(windows) {
+            let windows = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()));
+            (windows.join("Fonts"), &[("system-segoe-ui", &[("segoeui.ttf", 0)]), ("system-yahei", &[("msyh.ttc", 0)])])
+        } else {
+            let arabic: &[(&str, u32)] = &[
+                ("truetype/dejavu/DejaVuSans.ttf", 0),
+                ("dejavu-sans-fonts/DejaVuSans.ttf", 0),
+                ("TTF/DejaVuSans.ttf", 0),
+                ("truetype/noto/NotoSansArabic-Regular.ttf", 0),
+            ];
+            // The third font of the collection is the simplified Chinese one.
+            let chinese: &[(&str, u32)] = &[
+                ("opentype/noto/NotoSansCJK-Regular.ttc", 2),
+                ("google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", 2),
+                ("noto-cjk/NotoSansCJK-Regular.ttc", 2),
+                ("truetype/droid/DroidSansFallbackFull.ttf", 0),
+                ("truetype/wqy/wqy-microhei.ttc", 0),
+            ];
+            ("/usr/share/fonts".into(), &[("system-arabic", arabic), ("system-cjk", chinese)])
+        };
+        wanted
+            .iter()
+            .filter_map(|(name, files)| {
+                let (bytes, index) = files.iter().find_map(|(file, index)| Some((std::fs::read(dir.join(file)).ok()?, *index)))?;
+                Some((*name, &*Box::leak(bytes.into_boxed_slice()), index))
             })
             .collect()
     })
@@ -3725,7 +3759,7 @@ impl PagifyApp {
         self.draw_aside(&ctx);
         self.keep_tool_in_hand();
         self.draw_exporting(&ctx);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         self.draw_print_window(&ctx);
         self.draw_scale_prompt(&ctx);
         self.draw_comment_prompt(&ctx);
@@ -4012,9 +4046,9 @@ impl PagifyApp {
             self.act(Verb::Save);
         }
         if keys.print || std::mem::take(&mut self.ui_state.print_wanted) {
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             self.open_print_window(frame);
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             {
                 let _ = &frame;
                 self.say_info("printing isn't available on this platform yet.");
@@ -4180,10 +4214,10 @@ impl PagifyApp {
         let mut quick: Option<String> = None;
         let mut tick: Option<&'static str> = None;
         let mut more_commands = false;
-        // **On Windows this row is the window's only title bar** (asked for,
+        // **On Windows and Linux this row is the window's only title bar** (asked for,
         // Foxit's single bar): the system's is off, so its buttons go to the
         // right edge at the bar's full height, and empty bar moves the window.
-        let own_chrome = cfg!(target_os = "windows");
+        let own_chrome = chrome::OWN;
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let mut window_command: Option<egui::ViewportCommand> = None;
         let margin = if own_chrome {
@@ -4401,12 +4435,12 @@ impl PagifyApp {
         quick
     }
 
-    /// **The window's edge, on Windows**: with no system frame Pagify
+    /// **The window's edge, on Windows and Linux**: with no system frame Pagify
     /// resizes it — a 5 px band round the window shows the resize cursor and,
     /// pressed, hands the resize to Windows. Drawn last, so its cursor wins
     /// over whatever is under it. Not while maximised or full screen.
     fn resize_band(&self, ctx: &egui::Context) {
-        if !cfg!(target_os = "windows") {
+        if !chrome::OWN {
             return;
         }
         let (whole, at) = ctx.input(|i| {
@@ -18828,7 +18862,7 @@ fn wrap_typed_last_line(
     /// for both so either path can find it by this exact name.
     fn register_system_face(&mut self, name: &str) -> bool {
         let Some(path) =
-            self.faces_state.system_fonts.iter().flatten().find(|f| f.name == name).map(|f| f.path.clone())
+            self.faces_state.system_fonts.as_deref().and_then(|fonts| system_fonts::file_of(fonts, name)).map(ToOwned::to_owned)
         else {
             return false;
         };
@@ -18857,8 +18891,10 @@ fn wrap_typed_last_line(
         if self.faces_state.system_fonts.is_none() {
             self.faces_state.system_fonts = Some(system_fonts::list());
         }
-        for name in ["ArialMT", "Arial"] {
-            if self.register_system_face(name) {
+        // Pagify Sans is as wide as Arial, letter for letter, and comes with it on Linux.
+        for name in ["ArialMT", "Arial", "PagifySans"] {
+            let here = self.faces_state.system_fonts.iter().flatten().any(|f| f.name == name);
+            if here && self.register_system_face(name) {
                 return name.to_string();
             }
         }

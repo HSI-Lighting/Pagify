@@ -232,7 +232,7 @@ fn a_new_boxs_faces_do_not_unbind_the_edit_text_face() {
 #[test]
 fn a_new_box_starts_in_a_named_font() {
     let installed = system_fonts::list();
-    let expected = ["ArialMT", "Arial"]
+    let expected = ["ArialMT", "Arial", "PagifySans"]
         .into_iter()
         .find(|name| installed.iter().any(|f| f.name == *name))
         .unwrap_or("Montserrat-Regular");

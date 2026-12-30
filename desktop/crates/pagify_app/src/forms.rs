@@ -396,7 +396,9 @@ impl PagifyApp {
         let mut faces = vec![self.default_box_face()];
         // ponytail: the fonts Windows brings for the scripts Arial has not; look through
         // all that are installed if somebody writes in one that is not here.
-        for name in ["SegoeUI", "Tahoma", "NirmalaUI", "MicrosoftYaHei", "SimSun", "YuGothic-Regular", "MS-Gothic", "MalgunGothic", "LeelawadeeUI"] {
+        for name in ["SegoeUI", "Tahoma", "NirmalaUI", "MicrosoftYaHei", "SimSun", "YuGothic-Regular", "MS-Gothic", "MalgunGothic", "LeelawadeeUI",
+            // And Linux's.
+            "DejaVuSans", "NotoSansArabic-Regular", "NotoSansDevanagari-Regular", "NotoSansThai-Regular", "DroidSansFallback"] {
             if pdf_core::text::is_registered(name) || self.register_system_face(name) {
                 faces.push(name.into());
             }

@@ -152,7 +152,11 @@ enum Skip {
 /// How `annot` should be flattened, or why not.
 fn plan(file: &File<'_>, annot: &Dict, what: What) -> std::result::Result<Plan, Skip> {
     let Some(Object::Name(kind)) = annot.get(b"Subtype") else { return Err(Skip::Other) };
-    let wanted = if what == What::Fields { kind == b"Widget" } else { MARKS.contains(&kind.as_slice()) };
+    let wanted = match what {
+        What::Fields => kind == b"Widget",
+        What::Printed => kind != b"Popup",
+        _ => MARKS.contains(&kind.as_slice()),
+    };
     if !wanted {
         return Err(Skip::Other);
     }
@@ -328,6 +332,11 @@ pub fn flatten_fields(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(flatten(bytes, What::Fields)?.bytes)
 }
 
+/// Bake everything on the pages that has a look of its own, for [`super::print`].
+pub(super) fn flatten_for_print(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(flatten(&draw_appearances(bytes)?.bytes, What::Printed)?.bytes)
+}
+
 /// What [`flatten`] bakes. Several-way rather than a `pictures_only` flag because
 /// Save now bakes two different sets, and the marks it bakes have to be told
 /// apart from the pictures it bakes.
@@ -341,6 +350,8 @@ enum What {
     PicturesAndMarks,
     /// The fields of a form, and no mark.
     Fields,
+    /// Everything with an appearance: marks, fields and notes, as a printer gets them.
+    Printed,
 }
 
 fn flatten(bytes: &[u8], what: What) -> Result<Flattened> {
@@ -389,7 +400,7 @@ fn flatten(bytes: &[u8], what: What) -> Result<Flattened> {
                     // Save's own mode also takes Pagify's ink and filled shapes.
                     let tagged = what == What::PicturesAndMarks
                         && annot.as_ref().is_some_and(|annot| pagify_mark(annot, &plan));
-                    if !plan.picture && !tagged && !matches!(what, What::Everything | What::Fields) {
+                    if !plan.picture && !tagged && !matches!(what, What::Everything | What::Fields | What::Printed) {
                         left += 1;
                         kept.push(item);
                         continue;

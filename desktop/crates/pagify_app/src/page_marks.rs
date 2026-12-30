@@ -119,8 +119,12 @@ pub(crate) fn today() -> (u16, u16, u16) {
     }
     #[cfg(not(windows))]
     {
-        // ponytail: Greenwich's date, a day off for some hours; ask the system here too.
         let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        #[cfg(target_os = "linux")]
+        if let Some((year, month, day, ..)) = crate::linux_time::local(seconds as i64) {
+            return (day as u16, month as u16, year as u16);
+        }
+        // ponytail: Greenwich's date, a day off for some hours; ask the system on macOS too.
         let (mut days, mut year) = (seconds / 86_400, 1970u16);
         let leap = |y: u16| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
         while days >= 365 + u64::from(leap(year)) {

@@ -161,6 +161,10 @@ pub(crate) fn shown_date(when: i64) -> String {
             return format!("{:04}-{:02}-{:02} {:02}:{:02}", here.wYear, here.wMonth, here.wDay, here.wHour, here.wMinute);
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some((year, month, day, hour, minute)) = crate::linux_time::local(when) {
+        return format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}");
+    }
     let _ = when;
     String::new()
 }

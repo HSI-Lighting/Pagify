@@ -44,10 +44,22 @@ arboard = "3.6"
 # and Windows eframe uses the platform's own and these features do not apply.
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# Opens the system's printing library (CUPS) when somebody prints; a machine without
+# one still runs Pagify. Already in the graph through winit and glow.
+libloading = "0.8"
+# The desktop itself: which window is in use, bringing one forward, and the loading sign
+# (`x11.rs`). winit's own, as are the two below it.
+x11rb = { version = "0.13", features = ["shape"] }
+winit = { version = "0.30", default-features = false }
+raw-window-handle = "0.6"
+# The time zone and the processor time used. In every Linux program already.
+libc = "0.2"
+# Draw the words of the loading sign. The engine's own.
+ttf-parser = "0.25"
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 
 # The native Print dialog and the GDI calls Ctrl+P sends a page's own
-# rendered bitmap through — see `print_windows`. Windows-only: no printing
-# feature exists yet for the other two platforms this builds for.
+# rendered bitmap through — see `print_windows`.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",

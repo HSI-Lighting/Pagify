@@ -164,7 +164,7 @@ impl crate::PagifyApp {
                 }
                 UpdateOutcome::Incomplete { folder } => {
                     ui.label(format!(
-                        "Found {} but it holds no readable version.txt, or no Pagify.exe to install. \
+                        "Found {} but it holds no readable version file, or no Pagify to install. \
                          Dropbox may still be syncing — try again in a minute.",
                         folder.display()
                     ));

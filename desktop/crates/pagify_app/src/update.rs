@@ -29,11 +29,26 @@
 //! downloaded, checked against Pagify's update key and unpacked before it is offered.
 //! Pagify itself still opens no connection: Windows' own `curl.exe` fetches the two
 //! files, and `tar.exe` unpacks the zip (`tools/no_sockets.sh`).
+//!
+//! **On Linux** all of it is the same, with the system's `curl` and `tar`, a feed of its
+//! own, and its build beside Windows' in the published folder under its own names. An
+//! install for everybody (`/opt/pagify`, from the .deb) is changed as an administrator
+//! through `pkexec`. `ponytail:` the package manager goes on naming the version the .deb
+//! had; an apt repository would keep the two together.
 
 use std::path::{Path, PathBuf};
 
 /// The name of the folder a build is published in, wherever it sits.
 const PUBLISHED_NAME: &str = "pagify desktop";
+
+/// What the program's file is called in a build.
+#[cfg(not(target_os = "linux"))]
+const EXE: &str = "Pagify.exe";
+#[cfg(target_os = "linux")]
+const EXE: &str = "Pagify";
+
+/// What says which version a published folder holds. Both systems' builds are in one.
+pub(crate) const VERSION_FILE: &str = if cfg!(target_os = "linux") { "version-linux.txt" } else { "version.txt" };
 
 /// The most directories the shallow search will look at, in all. A Dropbox with
 /// tens of thousands of folders is not read through to find this one.
@@ -105,6 +120,9 @@ pub(crate) struct Places {
     pub home: Option<PathBuf>,
 }
 
+/// What Dropbox calls its folder there; hidden on Linux, in the home.
+const DROPBOX_DATA: &str = if cfg!(windows) { "Dropbox" } else { ".dropbox" };
+
 impl Places {
     /// This PC.
     pub(crate) fn this_pc() -> Places {
@@ -115,16 +133,17 @@ impl Places {
         }
         Places {
             remembered: remembered(),
-            fixed: vec![PathBuf::from(crate::UPDATE_FOLDER)],
-            app_data: ["LOCALAPPDATA", "APPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect(),
-            home: std::env::var_os("USERPROFILE").map(PathBuf::from),
+            // The build script's PC is a Windows one.
+            fixed: if cfg!(windows) { vec![PathBuf::from(crate::UPDATE_FOLDER)] } else { Vec::new() },
+            app_data: ["LOCALAPPDATA", "APPDATA", "HOME"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect(),
+            home: std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from),
         }
     }
 
     /// The Dropbox roots on this PC that exist: its own `info.json` first (personal,
     /// business), then the default place under the home.
     fn dropbox_roots(&self) -> Vec<PathBuf> {
-        let from_info = self.app_data.iter().flat_map(|base| dropbox_roots(&base.join("Dropbox").join("info.json")));
+        let from_info = self.app_data.iter().flat_map(|base| dropbox_roots(&base.join(DROPBOX_DATA).join("info.json")));
         let by_default = self.home.iter().map(|home| home.join("Dropbox"));
         let mut roots: Vec<PathBuf> = from_info.chain(by_default).filter(|r| r.is_dir()).collect();
         dedup_paths(&mut roots);
@@ -144,11 +163,12 @@ impl Places {
     }
 }
 
-/// Windows folders are case-insensitive: the same place spelt twice is one place.
+/// Windows folders are case-insensitive: the same place spelt twice is one place. Not on Linux.
 fn dedup_paths(paths: &mut Vec<PathBuf>) {
     let mut seen: Vec<String> = Vec::new();
     paths.retain(|p| {
-        let key = p.to_string_lossy().to_lowercase();
+        let key = p.to_string_lossy();
+        let key = if cfg!(target_os = "linux") { key.into_owned() } else { key.to_lowercase() };
         let new = !seen.contains(&key);
         seen.push(key);
         new
@@ -221,7 +241,7 @@ fn check(current: &str, folders: &[PathBuf]) -> UpdateOutcome {
     let mut incomplete: Option<&PathBuf> = None;
     for folder in folders.iter().filter(|f| f.is_dir()) {
         match crate::read_update_manifest(folder) {
-            Some(version) if folder.join("Pagify.exe").is_file() => {
+            Some(version) if folder.join(EXE).is_file() => {
                 let folder = folder.clone();
                 return if crate::newer_version(current, &version) {
                     UpdateOutcome::Newer { version, folder }
@@ -271,6 +291,12 @@ pub(crate) struct Release {
 /// (2026-11-06).
 #[cfg(windows)]
 const FEED_URL: &str = "https://raw.githubusercontent.com/HSI-Lighting/release/main/pagify/latest.json";
+/// Its own file: the Windows one is written whole by each publish, with its own version.
+#[cfg(target_os = "linux")]
+const FEED_URL: &str = "https://raw.githubusercontent.com/HSI-Lighting/release/main/pagify/latest-linux.json";
+
+/// The build in a feed that is this system's.
+const PLATFORM: &str = if cfg!(target_os = "linux") { "linux-x86_64" } else { "windows-x86_64" };
 
 /// The public half of Pagify's own update key (`examples/make_update_key.rs`, made
 /// 2026-11-06; the private half is kept on the PC that publishes, in
@@ -286,6 +312,8 @@ const UPDATE_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IE
 #[cfg(windows)]
 const CURL: [&str; 9] =
     ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--ssl-revoke-best-effort"];
+#[cfg(target_os = "linux")]
+const CURL: [&str; 8] = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"];
 
 /// Look in Dropbox ([`look`]) and on GitHub, and take whichever holds the newer build
 /// ([`choose`]). With it, a line for the session log saying what GitHub answered.
@@ -330,31 +358,31 @@ fn choose(
     }
 }
 
-/// The release the feed names for Windows — `None` for a feed without one, or for
+/// The release the feed names for this system — `None` for a feed without one, or for
 /// what is not a feed at all.
 fn read_feed(text: &str) -> Option<Release> {
     let feed: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}')).ok()?;
-    let windows = feed.get("platforms")?.get("windows-x86_64")?;
+    let build = feed.get("platforms")?.get(PLATFORM)?;
     let field = |value: &serde_json::Value, key: &str| value.get(key)?.as_str().map(str::to_string);
-    Some(Release { version: field(&feed, "version")?, url: field(windows, "url")?, signature: field(windows, "signature")? })
+    Some(Release { version: field(&feed, "version")?, url: field(build, "url")?, signature: field(build, "signature")? })
 }
 
 /// What the feed says now. No test reaches GitHub, but the one run by hand.
 fn latest_release() -> Result<Release, String> {
     #[cfg(test)]
     let text = String::from("no network in tests");
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     let text = feed()?;
-    #[cfg(all(not(windows), not(test)))]
-    let text = String::from("builds on GitHub are for Windows");
-    read_feed(&text).ok_or_else(|| format!("not a feed with a Windows build: {}", text.chars().take(80).collect::<String>()))
+    #[cfg(all(target_os = "macos", not(test)))]
+    let text = String::from("builds on GitHub are for Windows and Linux");
+    read_feed(&text).ok_or_else(|| format!("not a feed with a build for this system: {}", text.chars().take(80).collect::<String>()))
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn feed() -> Result<String, String> {
     let mut args: Vec<std::ffi::OsString> = CURL.iter().map(Into::into).collect();
     args.extend(["--max-time", "20", "--max-filesize", "1000000", FEED_URL].map(Into::into));
-    Ok(String::from_utf8_lossy(&windows_tool("curl.exe", &args)?).into_owned())
+    Ok(String::from_utf8_lossy(&system_tool_says(CURL_TOOL, &args)?).into_owned())
 }
 
 /// Fetch `release` into a folder of its own under the temp folder — once: a zip
@@ -452,26 +480,26 @@ fn content_length(headers: &str) -> Option<u64> {
 }
 
 /// Download `release`'s zip into `zip`, saying how far it has got in [`DOWNLOADING`].
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn download(release: &Release, dir: &Path, zip: &Path) -> Result<(), String> {
     use std::io::Read as _;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut head: Vec<std::ffi::OsString> = CURL.iter().map(Into::into).collect();
     head.extend(["--head", "--max-time", "20", release.url.as_str()].map(Into::into));
-    let total = windows_tool("curl.exe", &head).ok().and_then(|out| content_length(&String::from_utf8_lossy(&out)));
+    let total = system_tool_says(CURL_TOOL, &head).ok().and_then(|out| content_length(&String::from_utf8_lossy(&out)));
     let shown = Shown::start(&release.version, total);
 
     let mut args: Vec<std::ffi::OsString> = CURL.iter().map(Into::into).collect();
     args.extend(["--max-time", "900", "--max-filesize", "500000000", "--output"].map(Into::into));
     args.extend([zip.as_os_str().to_owned(), release.url.as_str().into()]);
-    let mut curl = system_tool("curl.exe")
+    let mut curl = system_tool(CURL_TOOL)
         .args(&args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl.exe: {e}"))?;
+        .map_err(|e| format!("{CURL_TOOL}: {e}"))?;
     loop {
-        if let Some(status) = curl.try_wait().map_err(|e| format!("curl.exe: {e}"))? {
+        if let Some(status) = curl.try_wait().map_err(|e| format!("{CURL_TOOL}: {e}"))? {
             if status.success() {
                 return Ok(());
             }
@@ -479,16 +507,16 @@ fn download(release: &Release, dir: &Path, zip: &Path) -> Result<(), String> {
             if let Some(mut stderr) = curl.stderr.take() {
                 let _ = stderr.read_to_string(&mut said);
             }
-            return Err(format!("curl.exe: {}", said.trim()));
+            return Err(format!("{CURL_TOOL}: {}", said.trim()));
         }
         shown.done(std::fs::metadata(zip).map_or(0, |m| m.len()));
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn download(_release: &Release, _dir: &Path, _zip: &Path) -> Result<(), String> {
-    Err("builds on GitHub are for Windows".into())
+    Err("builds on GitHub are for Windows and Linux".into())
 }
 
 /// Unpack `zip` into `dir` if `key` signed it as `release`'s zip. One that does not
@@ -502,22 +530,28 @@ fn unpack_signed(key: &str, release: &Release, zip: &Path, dir: &Path) -> Result
     }
     unpack(zip, dir)?;
     let build = dir.join("Pagify");
-    if build.join("Pagify.exe").is_file() {
+    if build.join(EXE).is_file() {
         Ok(build)
     } else {
-        Err(format!("{} holds no Pagify\\Pagify.exe", zip.display()))
+        Err(format!("{} holds no {}", zip.display(), Path::new("Pagify").join(EXE).display()))
     }
 }
 
 #[cfg(windows)]
 fn unpack(zip: &Path, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    windows_tool("tar.exe", &["-xf".into(), zip.into(), "-C".into(), dir.into()]).map(drop)
+    system_tool_says("tar.exe", &["-xf".into(), zip.into(), "-C".into(), dir.into()]).map(drop)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn unpack(archive: &Path, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    system_tool_says("tar", &["-xzf".into(), archive.into(), "-C".into(), dir.into()]).map(drop)
+}
+
+#[cfg(target_os = "macos")]
 fn unpack(_zip: &Path, _dir: &Path) -> Result<(), String> {
-    Err("builds on GitHub are for Windows".into())
+    Err("builds on GitHub are for Windows and Linux".into())
 }
 
 /// Whether the holder of `key` signed `bytes` as the file `name`. `key` and
@@ -556,16 +590,16 @@ fn unbase64(text: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The zip's name, which its signature names too.
+/// The zip's name (a `.tar.gz` on Linux), which its signature names too.
 fn zip_name(version: &str) -> String {
-    format!("pagify_{version}_windows.zip")
+    if cfg!(target_os = "linux") { format!("pagify_{version}_linux.tar.gz") } else { format!("pagify_{version}_windows.zip") }
 }
 
 /// Run one of Windows' own tools — `curl.exe`, `tar.exe` — from System32, never
 /// whatever of that name is first on the PATH (Git's GNU tar cannot read a zip), and
 /// with no console window. What it printed, or why it failed.
-#[cfg(windows)]
-fn windows_tool(tool: &str, args: &[std::ffi::OsString]) -> Result<Vec<u8>, String> {
+#[cfg(not(target_os = "macos"))]
+fn system_tool_says(tool: &str, args: &[std::ffi::OsString]) -> Result<Vec<u8>, String> {
     let out = system_tool(tool).args(args).output().map_err(|e| format!("{tool}: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -584,6 +618,19 @@ fn system_tool(tool: &str) -> std::process::Command {
     command
 }
 
+#[cfg(windows)]
+const CURL_TOOL: &str = "curl.exe";
+#[cfg(target_os = "linux")]
+const CURL_TOOL: &str = "curl";
+
+/// `tool`, wherever this distribution has it, with nothing to read.
+#[cfg(target_os = "linux")]
+fn system_tool(tool: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(tool);
+    command.stdin(std::process::Stdio::null());
+    command
+}
+
 // ---- Installing ----
 //
 // **Reported from use (2026-11-11), on a PC with no Dropbox: "it opened a command
@@ -599,7 +646,7 @@ fn system_tool(tool: &str) -> std::process::Command {
 pub(crate) const AFTER_UPDATE: &str = "PAGIFY_AFTER_UPDATE";
 
 /// The files an update replaces. (`ocr\` is put there once, by the installer.)
-const BUILD_FILES: [&str; 2] = ["Pagify.exe", "pdfium.dll"];
+const BUILD_FILES: [&str; 2] = [EXE, if cfg!(target_os = "linux") { "libpdfium.so" } else { "pdfium.dll" }];
 
 /// Put the build in `source` over the one in `install_dir`, while this Pagify still
 /// runs from it: each old file is renamed aside (`<name>.old-<pid>`) and the new one
@@ -620,12 +667,18 @@ pub(crate) fn install(source: &Path, install_dir: &Path) -> Result<(), String> {
                 aside.push((moved, old.clone()));
             }
             std::fs::copy(&new, &old).map_err(|e| format!("{} cannot be written: {e}", old.display()))?;
+            // Dropbox does not carry that a file may be run.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", old.display()))?;
+            }
         }
-        let exe = |dir: &Path| std::fs::read(dir.join("Pagify.exe")).ok();
+        let exe = |dir: &Path| std::fs::read(dir.join(EXE)).ok();
         if exe(source) == exe(install_dir) {
             Ok(())
         } else {
-            Err("the new Pagify.exe is not in place".into())
+            Err(format!("the new {EXE} is not in place"))
         }
     };
     let result = put();
@@ -654,7 +707,7 @@ pub(crate) fn forget_leftovers(install_dir: &Path) {
 /// and start Pagify again from it — or, when it could not be put there, say why on
 /// top of every window and start the old one again. Either way a line goes to
 /// `%TEMP%\pagify-update.log`.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn install_and_restart(source: &Path) {
     let Ok(exe) = std::env::current_exe() else { return };
     let Some(dir) = exe.parent() else { return };
@@ -663,7 +716,7 @@ pub(crate) fn install_and_restart(source: &Path) {
 
 /// [`install_and_restart`] for the Pagify installed in `dir`, logging to `log`; the
 /// Pagify it started.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn install_and_restart_in(source: &Path, dir: &Path, log: &Path) -> std::io::Result<std::process::Child> {
     // **Reported from use (2026-11-11): the PC whose update stuck had Pagify installed
     // for all users**, in Program Files, which only an administrator can write — and
@@ -711,6 +764,31 @@ pub(crate) fn install_for_another(source: &Path, dir: &Path, result: &Path) -> i
             let _ = std::fs::write(result, why);
             1
         }
+    }
+}
+
+/// Install the build in `source` into `dir` as an administrator, as on Windows: the desktop
+/// asks for a password, and a copy of this Pagify, run with those rights, does only the
+/// install while this one waits.
+#[cfg(target_os = "linux")]
+fn install_as_administrator(source: &Path, dir: &Path) -> Result<(), String> {
+    // What it writes is the administrator's, and only a folder of this person's lets them take it away.
+    let aside = std::env::temp_dir().join(format!("pagify-install-{}", std::process::id()));
+    std::fs::create_dir_all(&aside).map_err(|e| format!("{}: {e}", aside.display()))?;
+    let result = aside.join("result.txt");
+    let ended = std::process::Command::new("pkexec").arg(dir.join(EXE)).arg(INSTALL_UPDATE).args([source, &result]).status();
+    let said = std::fs::read_to_string(&result).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&aside);
+    match (ended.map(|e| e.code()), said.trim()) {
+        (Ok(Some(0)), _) => Ok(()),
+        (Err(e), _) => Err(format!("this computer could not be asked for an administrator's permission (pkexec: {e})")),
+        // pkexec's own: closed, or not allowed.
+        (Ok(Some(126 | 127)), "") => Err(format!(
+            "Pagify is installed for all users, in {}, and an administrator's permission to change it was not given",
+            dir.display()
+        )),
+        (Ok(code), "") => Err(format!("the install, run as administrator, ended with code {}", code.unwrap_or(-1))),
+        (_, why) => Err(why.to_string()),
     }
 }
 
@@ -766,7 +844,7 @@ fn install_as_administrator(source: &Path, dir: &Path) -> Result<(), String> {
     parameters.push(result.as_os_str());
     parameters.push("\"");
     let (verb, file, parameters) =
-        (wide("runas".as_ref()), wide(dir.join("Pagify.exe").as_os_str()), wide(&parameters));
+        (wide("runas".as_ref()), wide(dir.join(EXE).as_os_str()), wide(&parameters));
     const SEE_MASK_NOCLOSEPROCESS: u32 = 0x40;
     const SEE_MASK_NOASYNC: u32 = 0x100;
     let mut info = ShellExecuteInfo {
@@ -819,15 +897,20 @@ fn install_as_administrator(source: &Path, dir: &Path) -> Result<(), String> {
 /// Pagify, from `dir`, told this process's id: it waits for this one to be gone —
 /// one Pagify runs at a time, and this one holds that until it has closed (see
 /// `wait_for_exit`).
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn restart_command(dir: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new(dir.join("Pagify.exe"));
+    let mut command = std::process::Command::new(dir.join(EXE));
     command.env(AFTER_UPDATE, std::process::id().to_string());
     command
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub(crate) fn install_and_restart(_source: &Path) {}
+
+#[cfg(target_os = "linux")]
+fn say_on_top(text: &str) {
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title("Pagify update").set_description(text).show();
+}
 
 /// A message box above every other window — Pagify's own are closed by now.
 #[cfg(windows)]
@@ -869,7 +952,17 @@ pub(crate) fn wait_for_exit(pid: u32, timeout_ms: u32) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn wait_for_exit(pid: u32, timeout_ms: u32) {
+    // Ended, but not yet noticed by what started it, is ended.
+    let runs = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.rsplit(") ").next().is_some_and(|s| s.starts_with('Z')));
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.into());
+    while runs() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn wait_for_exit(_pid: u32, _timeout_ms: u32) {}
 
 // ---- Remembering where a build was found ----
@@ -930,9 +1023,9 @@ mod tests {
     /// A folder as the build script leaves one, at `dir`, with `version` published in it.
     fn publish(dir: &Path, version: &str, exe: bool) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("version.txt"), version).unwrap();
+        std::fs::write(dir.join(VERSION_FILE), version).unwrap();
         if exe {
-            std::fs::write(dir.join("Pagify.exe"), b"MZ").unwrap();
+            std::fs::write(dir.join(EXE), b"MZ").unwrap();
         }
         dir.to_path_buf()
     }
@@ -941,9 +1034,9 @@ mod tests {
     fn pc_with_dropbox(tag: &str) -> (Places, PathBuf) {
         let base = scratch(&format!("{tag}-data"));
         let root = scratch(&format!("{tag}-dropbox"));
-        std::fs::create_dir_all(base.join("Dropbox")).unwrap();
+        std::fs::create_dir_all(base.join(DROPBOX_DATA)).unwrap();
         let info = serde_json::json!({ "personal": { "path": root.to_string_lossy() } });
-        std::fs::write(base.join("Dropbox").join("info.json"), info.to_string()).unwrap();
+        std::fs::write(base.join(DROPBOX_DATA).join("info.json"), info.to_string()).unwrap();
         (Places { app_data: vec![base], ..Default::default() }, root)
     }
 
@@ -1061,6 +1154,7 @@ mod tests {
         assert!(search_under(&root, &mut budget).is_empty(), "an empty budget still looked");
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_same_place_spelt_two_ways_is_looked_in_once() {
         let mut paths = vec![PathBuf::from(r"D:\Dropbox\YASEEN"), PathBuf::from(r"d:\dropbox\yaseen"), PathBuf::from(r"E:\x")];
@@ -1115,9 +1209,10 @@ mod tests {
 
     #[test]
     fn the_feed_names_the_windows_build() {
-        let feed = r#"{ "version": "0.1.118", "notes": "Pagify 0.1.118", "pub_date": "2026-11-06T09:00:00Z",
+        let feed = &r#"{ "version": "0.1.118", "notes": "Pagify 0.1.118", "pub_date": "2026-11-06T09:00:00Z",
             "platforms": { "windows-x86_64": { "signature": "c2ln",
-                "url": "https://github.com/HSI-Lighting/release/releases/download/pagify-v0.1.118/pagify_0.1.118_windows.zip" } } }"#;
+                "url": "https://github.com/HSI-Lighting/release/releases/download/pagify-v0.1.118/pagify_0.1.118_windows.zip" } } }"#
+            .replace("windows-x86_64", PLATFORM);
         assert_eq!(
             read_feed(feed),
             Some(Release {
@@ -1563,7 +1658,7 @@ mod tests {
         std::fs::write(build.join("pdfium.dll"), b"MZ dll").unwrap();
         let zip = dir.join(zip_name(version));
         let os = |s: &str| std::ffi::OsString::from(s);
-        windows_tool("tar.exe", &[os("-a"), os("-cf"), zip.clone().into(), os("-C"), dir.join("src").into(), os("Pagify")]).unwrap();
+        system_tool_says("tar.exe", &[os("-a"), os("-cf"), zip.clone().into(), os("-C"), dir.join("src").into(), os("Pagify")]).unwrap();
         let (key, sk) = test_key();
         let signature = sign(&sk, &std::fs::read(&zip).unwrap(), &zip_name(version));
         (zip, key, Release { version: version.into(), url: String::new(), signature })
@@ -1589,5 +1684,75 @@ mod tests {
         assert!(unpack_signed(&other_key, &release, &zip, &out).is_err());
         assert!(!zip.exists(), "a zip that failed its check was kept");
         assert!(!out.join("Pagify").exists(), "a zip that failed its check was unpacked");
+    }
+
+    // ---- Linux ----
+
+    /// A build and an install of it, whose Pagify is a program that runs a while.
+    #[cfg(target_os = "linux")]
+    fn linux_builds(tag: &str) -> (PathBuf, PathBuf) {
+        let (source, install) = (scratch(&format!("{tag}-new")), scratch(&format!("{tag}-old")));
+        std::fs::copy("/bin/sleep", install.join(EXE)).unwrap();
+        std::fs::copy("/bin/true", source.join(EXE)).unwrap();
+        std::fs::write(install.join("libpdfium.so"), "old").unwrap();
+        std::fs::write(source.join("libpdfium.so"), "new").unwrap();
+        (source, install)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_on_linux_replaces_a_running_pagify_and_starts_the_new_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (source, install) = linux_builds("linux");
+        // As Dropbox leaves it.
+        std::fs::set_permissions(source.join(EXE), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut running = std::process::Command::new(install.join(EXE)).arg("30").spawn().unwrap();
+        let started = install_and_restart_in(&source, &install, &source.join("log")).unwrap().wait().unwrap();
+        assert!(started.success(), "the new one did not start");
+        assert_eq!(std::fs::read(install.join(EXE)).unwrap(), std::fs::read("/bin/true").unwrap());
+        assert_eq!(std::fs::read(install.join("libpdfium.so")).unwrap(), b"new");
+        assert!(running.try_wait().unwrap().is_none(), "the old one was stopped");
+
+        let pid = running.id();
+        let waited = std::time::Instant::now();
+        wait_for_exit(pid, 200);
+        assert!(waited.elapsed().as_millis() >= 200, "it did not wait for the old one");
+        running.kill().unwrap();
+        // Ended, and not yet asked about.
+        wait_for_exit(pid, 5_000);
+        assert!(waited.elapsed().as_secs() < 4);
+        running.wait().unwrap();
+        forget_leftovers(&install);
+        assert_eq!(std::fs::read_dir(&install).unwrap().count(), 2, "the old files are still there");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_on_linux_that_cannot_be_finished_puts_everything_back() {
+        let (source, install) = linux_builds("linux-half");
+        std::fs::remove_file(source.join("libpdfium.so")).unwrap();
+        let why = super::install(&source, &install).unwrap_err();
+        assert!(why.contains("libpdfium.so"), "{why}");
+        assert_eq!(std::fs::read(install.join(EXE)).unwrap(), std::fs::read("/bin/sleep").unwrap());
+        assert_eq!(std::fs::read_dir(&install).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signed_linux_build_is_unpacked_and_a_changed_one_is_not() {
+        let dir = scratch("linux-signed");
+        std::fs::create_dir_all(dir.join("in/Pagify")).unwrap();
+        std::fs::write(dir.join("in/Pagify").join(EXE), "a build").unwrap();
+        let archive = dir.join(zip_name("9.9.9"));
+        let packed = std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(dir.join("in")).arg("Pagify").status();
+        assert!(packed.unwrap().success());
+        let (key, secret) = test_key();
+        let bytes = std::fs::read(&archive).unwrap();
+        let release = Release { version: "9.9.9".into(), url: String::new(), signature: sign(&secret, &bytes, &zip_name("9.9.9")) };
+        let folder = unpack_signed(&key, &release, &archive, &dir.join("out")).unwrap();
+        assert_eq!(std::fs::read(folder.join(EXE)).unwrap(), b"a build");
+        std::fs::write(&archive, [&bytes[..], b"x"].concat()).unwrap();
+        assert!(unpack_signed(&key, &release, &archive, &dir.join("out2")).is_err());
+        assert!(!archive.exists() && !dir.join("out2").exists());
     }
 }

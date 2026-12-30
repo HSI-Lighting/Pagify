@@ -1,6 +1,6 @@
 //! Fonts installed on this machine, for the text-edit font picker.
 //!
-//! A plain filesystem scan of the Windows font directories plus this crate's
+//! A plain filesystem scan of the font directories plus this crate's
 //! own name-table read (`pdf_core::pdf::embed::face_name`) — the same reader
 //! already trusted for the bundled/`outlinedfont add`-ed fonts, so a system
 //! font and a manually-added one are found and embedded identically once
@@ -19,22 +19,9 @@ pub struct SystemFont {
     pub path: PathBuf,
 }
 
-/// The directories Windows actually keeps fonts in: machine-wide, and the
-/// per-user "installed for me only" one Windows 10+ writes to.
-fn font_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(windir) = std::env::var("WINDIR") {
-        dirs.push(PathBuf::from(windir).join("Fonts"));
-    }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
-    }
-    dirs
-}
-
-/// Every `.ttf`/`.otf` Windows has installed, named by its own PostScript or
-/// full name and deduplicated by that name (the same face often exists in
-/// both directories, or under more than one file).
+/// Every `.ttf`/`.otf` installed, named by its own PostScript or full name and
+/// deduplicated by that name (the same face often exists in more than one
+/// directory, or under more than one file).
 ///
 /// A slow, one-time scan — reads and parses every font file it finds, which
 /// on a few hundred installed fonts is a real, multi-second cost. Call it
@@ -42,27 +29,23 @@ fn font_dirs() -> Vec<PathBuf> {
 pub fn list() -> Vec<SystemFont> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for dir in font_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_font = matches!(
-                path.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_lowercase())
-                    .as_deref(),
-                Some("ttf") | Some("otf")
-            );
-            if !is_font {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let Some(name) = pdf_core::pdf::embed::face_name(&bytes) else { continue };
-            if seen.insert(name.clone()) {
-                found.push(SystemFont { name, path });
-            }
+    for path in pagify_shell::installed_fonts::files() {
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Some(name) = pdf_core::pdf::embed::face_name(&bytes) else { continue };
+        if seen.insert(name.clone()) {
+            found.push(SystemFont { name, path });
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
+}
+
+/// The file of the font `name`. Where Windows' own fonts are not to be had, the one
+/// drawn to the same widths will do.
+pub fn file_of<'a>(fonts: &'a [SystemFont], name: &str) -> Option<&'a std::path::Path> {
+    let itself = fonts.iter().find(|f| f.name == name).map(|f| f.path.as_path());
+    if cfg!(windows) {
+        return itself;
+    }
+    itself.or_else(|| pagify_shell::installed_fonts::like(name, fonts.iter().map(|f| (f.name.as_str(), f.path.as_path()))))
 }

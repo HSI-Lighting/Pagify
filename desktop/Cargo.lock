@@ -3147,6 +3147,8 @@ dependencies = [
  "egui_kittest",
  "flate2",
  "image",
+ "libc",
+ "libloading 0.8.9",
  "minisign",
  "minisign-verify",
  "objc2 0.6.4",
@@ -3157,8 +3159,12 @@ dependencies = [
  "rfd",
  "serde_json",
  "tiff",
+ "tiny-skia",
+ "ttf-parser",
  "windows",
+ "winit",
  "winresource",
+ "x11rb",
  "zeroize",
 ]
 

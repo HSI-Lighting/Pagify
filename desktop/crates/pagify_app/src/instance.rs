@@ -513,7 +513,12 @@ fn raise_window(hwnd: usize) -> LaunchResult {
     LaunchResult { hwnd: raw, minimised, show_window, foreground }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn raise_window(hwnd: usize) -> LaunchResult {
+    LaunchResult { hwnd, minimised: false, show_window: 0, foreground: crate::x11::raise(hwnd).into() }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn raise_window(hwnd: usize) -> LaunchResult {
     LaunchResult { hwnd, minimised: false, show_window: 0, foreground: 0 }
 }
@@ -590,9 +595,13 @@ fn desktop() -> String {
     String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())])
 }
 
+/// The display this process draws on: a person's own, or one of a script's (Xvfb).
 #[cfg(not(windows))]
 fn desktop() -> String {
-    "Default".into()
+    let named = |name| std::env::var(name).ok().filter(|d| !d.is_empty());
+    let Some(display) = named("DISPLAY").or_else(|| named("WAYLAND_DISPLAY")) else { return "Default".into() };
+    // Its screens are one desktop.
+    display.split_once('.').map_or(display.as_str(), |(display, _)| display).to_owned()
 }
 
 /// [`start`], one running Pagify to a desktop. **Reported from use, 2026-12-24: a
@@ -1239,11 +1248,11 @@ mod tests {
     #[test]
     fn the_first_launch_is_the_running_instance_and_the_next_hands_over_to_it() {
         let dir = scratch("start");
-        let first = start(&dir, &Request::default(), Duration::from_millis(100));
+        let first = start_on("Default", &dir, &Request::default(), Duration::from_millis(100));
         assert!(matches!(first, Start::Primary(_)));
 
         let answerer = answer_after(&dir.join("inbox"), Duration::from_millis(100));
-        let second = start(&dir, &asking_for(&["b.pdf"]), Duration::from_secs(5));
+        let second = start_on("Default", &dir, &asking_for(&["b.pdf"]), Duration::from_secs(5));
         assert!(matches!(second, Start::Forwarded), "a second launch opened a window of its own");
         let handed = answerer.join().unwrap();
         assert_eq!(handed.len(), 1);
@@ -1266,7 +1275,6 @@ mod tests {
         let answerer = answer_after(&dir.join("inbox-plot_5fhidden"), Duration::from_millis(50));
         assert!(matches!(start_on("plot_hidden", &dir, &Request::default(), Duration::from_secs(5)), Start::Forwarded));
         answerer.join().unwrap();
-        #[cfg(windows)]
         assert!(!desktop().is_empty());
         drop((hidden, seen));
         let _ = fs::remove_dir_all(&dir);
@@ -1278,7 +1286,7 @@ mod tests {
         let hung = take_lock(&dir.join("instance.lock"));
         assert!(matches!(hung, Lock::Held(_)));
         let started = Instant::now();
-        let outcome = start(&dir, &asking_for(&["b.pdf"]), Duration::from_millis(300));
+        let outcome = start_on("Default", &dir, &asking_for(&["b.pdf"]), Duration::from_millis(300));
         assert!(matches!(outcome, Start::Independent), "a launch beside a silent instance was locked out");
         assert!(started.elapsed() >= Duration::from_millis(300));
         assert!(!has_request(&dir.join("inbox")), "the request was left behind");
@@ -1299,11 +1307,11 @@ mod tests {
     #[test]
     fn a_launch_straight_after_the_running_instance_ends_becomes_the_running_instance() {
         let dir = scratch("relaunch");
-        let old = start(&dir, &Request::default(), Duration::from_millis(100));
+        let old = start_on("Default", &dir, &Request::default(), Duration::from_millis(100));
         assert!(matches!(old, Start::Primary(_)));
         drop(old);
         for _ in 0..5 {
-            let next = start(&dir, &Request::default(), Duration::from_millis(100));
+            let next = start_on("Default", &dir, &Request::default(), Duration::from_millis(100));
             assert!(matches!(next, Start::Primary(_)), "the relaunched Pagify found the old lock still held");
         }
         let _ = fs::remove_dir_all(&dir);

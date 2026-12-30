@@ -289,7 +289,7 @@ fn the_title_bar_shows_the_build_number_at_the_far_right() {
         found[0]
     };
     let at_the_far_right = |h: &Harness<'static, PagifyApp>, version: egui::Rect| {
-        let edge = if cfg!(target_os = "windows") { find(h, "Minimise").left() } else { 1400.0 };
+        let edge = if crate::chrome::OWN { find(h, "Minimise").left() } else { 1400.0 };
         assert!(version.right() <= edge && edge - version.right() < 40.0, "the build number is not at the far right: {version:?}");
     };
 
@@ -412,7 +412,7 @@ fn drag_collecting(h: &mut Harness<'static, PagifyApp>, from: egui::Pos2, to: eg
 
 /// The system's close button is gone; Pagify's sends what it sent, so the
 /// same close request reaches the same code.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn the_close_button_asks_to_close_the_window() {
     let mut h = harness("two-column.pdf");
@@ -432,7 +432,7 @@ fn closing_with_unsaved_work_asks_first() {
     assert!(h.state().tab().closing.is_some(), "the window closed over unsaved work without asking");
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn maximise_then_restore() {
     let mut h = harness("two-column.pdf");
@@ -448,7 +448,7 @@ fn maximise_then_restore() {
     assert!(window_commands(&h).contains(&egui::ViewportCommand::Maximized(false)), "{:?}", window_commands(&h));
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn minimise() {
     let mut h = harness("two-column.pdf");
@@ -458,7 +458,7 @@ fn minimise() {
 }
 
 /// Empty bar moves the window — handed to Windows, so snapping still works.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn a_drag_on_empty_bar_moves_the_window() {
     let mut h = harness("two-column.pdf");
@@ -471,7 +471,7 @@ fn a_drag_on_empty_bar_moves_the_window() {
 }
 
 /// A tab still carries the tab, not the window.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn a_drag_on_a_tab_does_not() {
     let mut h = harness("two-column.pdf");
@@ -482,7 +482,7 @@ fn a_drag_on_a_tab_does_not() {
 
 /// No system frame, so Pagify resizes: a press on the edge hands it to
 /// Windows — but not while maximised, when there is no edge to pull.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn a_press_on_the_right_edge_resizes() {
     let press_right_edge = |h: &mut Harness<'static, PagifyApp>| {
@@ -585,7 +585,7 @@ fn the_title_bar_reads_left_to_right_and_sits_on_one_line() {
         first.left() - menu.right()
     );
     // Then, on Windows, the window's own buttons, Close at the very edge.
-    let edge = if cfg!(target_os = "windows") {
+    let edge = if crate::chrome::OWN {
         let minimise = title_bar("Minimise");
         let maximise = title_bar("Maximise");
         let close = title_bar("Close window");

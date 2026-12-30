@@ -140,6 +140,13 @@ fn write(to: &Path, bytes: Vec<u8>) -> Result<(), String> {
 /// `from` as a PDF at `to`, by the Office program it belongs to.
 fn office_pdf(from: &Path, to: &Path) -> Result<(), String> {
     let (_, program, script) = OFFICE.iter().find(|(kinds, ..)| is(from, kinds)).ok_or_else(|| format!("{} is not a file this can turn into a PDF.", name_of(from)))?;
+    #[cfg(target_os = "linux")]
+    {
+        let _ = script;
+        return libre_office_pdf(from, to, program);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
     let mut command = std::process::Command::new("powershell");
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference = 'Stop'; {script}")])
@@ -153,6 +160,21 @@ fn office_pdf(from: &Path, to: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    let (worked, why) = finish(command, program, from)?;
+    if worked && to.exists() {
+        return Ok(());
+    }
+    Err(if why.contains("80040154") || why.contains("REGDB") {
+        format!("{} needs Microsoft {program}, which is not on this computer.", name_of(from))
+    } else {
+        format!("{program} could not open {}. It may have a password or be damaged.", name_of(from))
+    })
+    }
+}
+
+/// Run `command` to its end, or stop it when it takes too long over `from`. Whether it
+/// worked, and what it said.
+fn finish(mut command: std::process::Command, program: &str, from: &Path) -> Result<(bool, String), String> {
     let mut child = command.spawn().map_err(|e| format!("{program} could not be asked: {e}"))?;
     let started = std::time::Instant::now();
     let done = loop {
@@ -166,17 +188,51 @@ fn office_pdf(from: &Path, to: &Path) -> Result<(), String> {
             None => std::thread::sleep(std::time::Duration::from_millis(100)),
         }
     };
-    if done.success() && to.exists() {
-        return Ok(());
-    }
     let mut why = Vec::new();
     let _ = child.stderr.take().map(|mut e| std::io::Read::read_to_end(&mut e, &mut why));
-    let why = String::from_utf8_lossy(&why);
-    Err(if why.contains("80040154") || why.contains("REGDB") {
-        format!("{} needs Microsoft {program}, which is not on this computer.", name_of(from))
-    } else {
-        format!("{program} could not open {}. It may have a password or be damaged.", name_of(from))
-    })
+    Ok((done.success(), String::from_utf8_lossy(&why).into_owned()))
+}
+
+/// LibreOffice, where a distribution, its own installer or a snap puts it.
+#[cfg(target_os = "linux")]
+fn libre_office() -> Option<PathBuf> {
+    let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
+    let own = std::fs::read_dir("/opt").into_iter().flatten().flatten().map(|e| e.path().join("program"));
+    let dirs: Vec<PathBuf> = on_path.chain(["/usr/bin".into(), "/snap/bin".into()]).chain(own).collect();
+    ["soffice", "libreoffice"].iter().flat_map(|name| dirs.iter().map(move |d| d.join(name))).find(|p| p.is_file())
+}
+
+/// There is no Microsoft Office on Linux: LibreOffice reads its files. In a folder and with
+/// settings of its own, so that one the person has open is left alone, and macros stay off.
+#[cfg(target_os = "linux")]
+fn libre_office_pdf(from: &Path, to: &Path, kind: &str) -> Result<(), String> {
+    let Some(office) = libre_office() else {
+        return Err(format!("{} is a {kind} file, and needs LibreOffice, which is not on this computer.", name_of(from)));
+    };
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    // Under the home and not hidden: a snap sees no other temporary folder.
+    let parent = std::env::var_os("HOME").filter(|_| office.starts_with("/snap")).map_or_else(std::env::temp_dir, PathBuf::from);
+    let aside = parent.join(format!("pagify-office-{}-{since:x}", std::process::id()));
+    std::fs::create_dir_all(&aside).map_err(|e| format!("{}: {e}", aside.display()))?;
+    let mut settings = std::ffi::OsString::from("-env:UserInstallation=file://");
+    settings.push(aside.join("settings"));
+    let mut command = std::process::Command::new(office);
+    command
+        .arg(settings)
+        .args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"])
+        .arg(&aside)
+        .arg(from)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        // Not read until it ends, so not a pipe that could fill.
+        .stderr(std::process::Stdio::null());
+    let done = finish(command, "LibreOffice", from).and_then(|_| {
+        let made = aside.join(Path::new(from.file_name().unwrap_or_default()).with_extension("pdf"));
+        // It ends well even over a file it could not read; there is no PDF then.
+        std::fs::copy(&made, to).map(drop).map_err(|_| format!("LibreOffice could not open {}. It may have a password or be damaged.", name_of(from)))
+    });
+    let _ = std::fs::remove_dir_all(&aside);
+    done
 }
 
 impl PagifyApp {

@@ -8,6 +8,8 @@
 //! module nobody had written.
 
 pub mod sensitive;
+#[cfg(target_os = "linux")]
+pub mod system_fonts;
 pub mod sensitivity;
 pub mod blank;
 pub mod classify;

@@ -1,6 +1,9 @@
-//! Pagify's own window chrome on Windows, where the system title bar is off
+//! Pagify's own window chrome on Windows and Linux, where the system title bar is off
 //! (`with_decorations(false)`) and Pagify's top row is the only title bar: the
 //! minimise, maximise and close buttons, and the edge that resizes the window.
+
+/// Whether Pagify draws the title bar. macOS keeps its own.
+pub(crate) const OWN: bool = cfg!(any(windows, target_os = "linux"));
 
 /// How far in from the window's edge a press resizes it.
 pub(crate) const BAND: f32 = 5.0;

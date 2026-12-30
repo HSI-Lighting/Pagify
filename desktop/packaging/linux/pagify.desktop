@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pagify
+Comment=Read, edit, sign and print PDF documents
+Exec=pagify %F
+Icon=pagify
+Terminal=false
+StartupWMClass=pagify
+Categories=Office;Viewer;
+MimeType=application/pdf;

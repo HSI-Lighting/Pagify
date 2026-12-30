@@ -40,6 +40,13 @@ pub(crate) fn is_program(name: &str) -> bool {
             return true;
         }
     }
+    // What a Linux desktop runs, or offers to install.
+    if cfg!(target_os = "linux")
+        && ["desktop", "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "bin", "out", "elf", "appimage", "deb", "rpm", "snap", "flatpak", "flatpakref", "flatpakrepo", "pl", "rb", "php", "tcl", "so", "ko"]
+            .contains(&ending.as_str())
+    {
+        return true;
+    }
     // What Windows does not count: scripts, and discs that open as folders.
     ["exe", "com", "scr", "bat", "cmd", "msi", "ps1", "vbs", "js", "jse", "wsf", "hta", "lnk", "url", "reg", "jar", "py", "pyw", "iso", "img", "vhd", "vhdx", "dll", "cpl", "chm", "library-ms", "search-ms", "settingcontent-ms", "appref-ms", "application"]
         .contains(&ending.as_str())
@@ -165,5 +172,15 @@ fn open_with_its_program(path: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn open_with_its_program(path: &Path) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(opener).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    let none = || "This computer has no program that opens it. Save it instead.".to_owned();
+    let mut asked = std::process::Command::new(opener).arg(path).spawn().map_err(|_| none())?;
+    // It says so at once when there is none. Some stay until the program they start is closed.
+    for _ in 0..20 {
+        if let Ok(Some(done)) = asked.try_wait() {
+            return if done.success() { Ok(()) } else { Err(none()) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::spawn(move || asked.wait());
+    Ok(())
 }

@@ -49,6 +49,7 @@ pub mod measure;
 pub(crate) mod resize;
 pub(crate) mod turn;
 pub mod page_marks;
+pub mod print;
 pub mod review;
 pub mod secure_plus;
 pub mod sheets;

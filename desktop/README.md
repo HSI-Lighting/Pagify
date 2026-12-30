@@ -182,7 +182,7 @@ which need a window.**
 | 9 | Measurement | two-point page-scale calibration, distance and area, always shown with their unit |
 | 10 | Pagify's tabs | extract, import, delete, insert, reorder, highlight, note |
 | 11 | Automate | record command lines, save, replay, stopping at the first failure |
-| 12 | Packaging | macOS bundle + nested-first codesign + notarize, Windows, Linux AppImage, and a slice fetcher |
+| 12 | Packaging | macOS bundle + nested-first codesign + notarize, Windows, Linux .deb and folder, and a slice fetcher |
 
 ### The window
 

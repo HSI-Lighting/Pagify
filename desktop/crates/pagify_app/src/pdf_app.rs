@@ -56,8 +56,67 @@ pub(crate) fn register() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub(crate) fn register() {}
+
+/// On Linux an installed Pagify is listed by its package. One run from a folder of its own
+/// lists itself for this person: its entry in the menu, which says it opens PDFs, and its
+/// icon.
+#[cfg(target_os = "linux")]
+pub(crate) fn register() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let from = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let Some(data) = from("XDG_DATA_HOME").or_else(|| Some(from("HOME")?.join(".local/share"))) else { return };
+    if !["/opt", "/usr"].iter().any(|own| exe.starts_with(own)) && !cfg!(debug_assertions) && list_in(&data, &exe) {
+        let _ = std::process::Command::new("update-desktop-database").arg(data.join("applications")).status();
+    }
+}
+
+/// Pagify's menu entry, starting `exe`.
+#[cfg(target_os = "linux")]
+fn menu_entry(exe: &Path) -> String {
+    // Quoted as the desktop entry rules have it, `%` doubled.
+    let quoted: String = exe.to_string_lossy().chars().fold(String::new(), |s, c| match c {
+        '"' | '`' | '$' | '\\' => s + "\\\\" + &c.to_string(),
+        '%' => s + "%%",
+        c => s + &c.to_string(),
+    });
+    include_str!("../../../packaging/linux/pagify.desktop").replace("Exec=pagify", &format!("Exec=\"{quoted}\"")).replace("\r\n", "\n")
+}
+
+/// Write what is not already so under `data`. Whether anything was not.
+#[cfg(target_os = "linux")]
+fn list_in(data: &Path, exe: &Path) -> bool {
+    let files: [(&str, Vec<u8>); 2] = [
+        ("applications/pagify.desktop", menu_entry(exe).into_bytes()),
+        ("icons/hicolor/512x512/apps/pagify.png", crate::logo::BYTES.to_vec()),
+    ];
+    files.iter().fold(false, |changed, (name, bytes)| {
+        let at = data.join(name);
+        if std::fs::read(&at).is_ok_and(|now| now == *bytes) {
+            return changed;
+        }
+        changed | (at.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && std::fs::write(&at, bytes).is_ok())
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn a_pagify_in_a_folder_of_its_own_lists_itself_once() {
+        let data = std::env::temp_dir().join(format!("pagify-listed-{}", std::process::id()));
+        let exe = Path::new("/home/some one/100% $new/Pagify");
+        assert!(list_in(&data, exe));
+        assert!(!list_in(&data, exe), "written again though it was so");
+        let entry = std::fs::read_to_string(data.join("applications/pagify.desktop")).unwrap();
+        assert!(entry.contains("Exec=\"/home/some one/100%% \\\\$new/Pagify\" %F\n"), "{entry}");
+        assert!(entry.contains("MimeType=application/pdf;"));
+        assert!(list_in(&data, Path::new("/moved/Pagify")));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+}
 
 /// Write each entry, under `prefix` (only a test sets one), that is not already so.
 /// Whether any was not. One that cannot be written is left: a Pagify that cannot

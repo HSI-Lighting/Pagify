@@ -239,22 +239,14 @@ fn interpreter_settings() -> InterpreterSettings {
     }
 }
 
-/// The TrueType and OpenType files Windows has installed, by PostScript name; read once.
-fn installed_fonts() -> &'static HashMap<String, PathBuf> {
+/// The TrueType and OpenType files installed, by PostScript name; read once.
+pub(crate) fn installed_fonts() -> &'static HashMap<String, PathBuf> {
     static FOUND: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
     FOUND.get_or_init(|| {
-        let dirs = [("WINDIR", "Fonts"), ("LOCALAPPDATA", "Microsoft/Windows/Fonts")];
         let mut found = HashMap::new();
-        for (root, dir) in dirs {
-            let Some(root) = std::env::var_os(root) else { continue };
-            for entry in std::fs::read_dir(Path::new(&root).join(dir)).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let kind = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-                if matches!(kind.as_deref(), Some("ttf" | "otf")) {
-                    if let Some(name) = std::fs::File::open(&path).ok().and_then(post_script_name) {
-                        found.entry(name).or_insert(path);
-                    }
-                }
+        for path in crate::installed_fonts::files() {
+            if let Some(name) = std::fs::File::open(&path).ok().and_then(post_script_name) {
+                found.entry(name).or_insert(path);
             }
         }
         found

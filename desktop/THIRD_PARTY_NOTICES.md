@@ -58,3 +58,21 @@ PT Sans is licensed under the SIL Open Font License, Version 1.1, with the
 Reserved Font Names "PT Sans" and "ParaType". The licence text is
 `third_party/fonts/PTSans-OFL.txt`. The font is bundled unmodified; it may not
 be sold on its own, and a modified version may not use the reserved names.
+
+## Liberation, Carlito and Caladea
+
+`third_party/fonts-linux` holds fonts that are as wide, letter for letter, as ones Windows
+and Office have and a Linux PC usually does not: Liberation Sans, Serif and Mono (Arial,
+Times New Roman and Courier New), Carlito (Calibri) and Caladea (Cambria). The Linux build
+brings them beside the program, unmodified, and uses them where a document names the
+others. The Windows and macOS builds do not have them.
+
+Liberation 2.1.5 (Google Corporation and Red Hat, Inc.) and Carlito (tyPoland Lukasz
+Dziedzic, Reserved Font Name "Carlito") are licensed under the SIL Open Font License,
+Version 1.1; the texts are `Liberation-OFL.txt` and `Carlito-OFL.txt` there. Caladea
+(Huerta Tipografia) is licensed under the Apache License, Version 2.0, whose text is
+`Caladea-Apache-2.0.txt` there.
+
+Pagify Sans, in the same folder, is made from Liberation Sans and the Arabic letters of Noto
+Sans Arabic 2.005 (Copyright 2015-2020 Google LLC, SIL Open Font License, Version 1.1) by
+`tools/make_pagify_sans.py`, and is under that same licence: `Liberation-OFL.txt`.
