@@ -307,7 +307,10 @@ fn canvas_zoom(h: &egui_kittest::Harness<'static, PagifyApp>) -> f32 {
 
 /// The box typed in, with its page-without-the-words under it and its look remembered.
 fn typed_and_settled() -> egui_kittest::Harness<'static, PagifyApp> {
-    let mut app = opened(open_page("inplace-settling", &LINES, ""));
+    // A file each: several tests start here, at the same time.
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut app = opened(open_page(&format!("inplace-settling-{n}"), &LINES, ""));
     type_a_letter(&mut app);
     let mut h = async_from(app);
     assert!(wait_until(&mut h, |app| textless(app).is_some()), "the picture never arrived");
