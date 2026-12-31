@@ -876,11 +876,7 @@ impl crate::PagifyApp {
     /// What `validate` does: run the validation pass and report what it found.
     /// Moved out of `act_security` whole — it is a document walk, not an arm.
     fn act_validate(&mut self) {
-                let Some(doc) = &self.tab_mut().doc else {
-                    self.say_error("nothing open.");
-                    return;
-                };
-                match doc.session.validate_signatures() {
+                match self.check_signatures() {
                     Ok(found) if found.is_empty() => {
                         // Not a failure, and not phrased as one.
                         self.say_info("this document carries no signatures.");
@@ -896,7 +892,7 @@ impl crate::PagifyApp {
                             self.say_error(line);
                         }
                     }
-                    Err(e) => self.say_error(e.to_string()),
+                    Err(e) => self.say_error(e),
                 }
     }
 

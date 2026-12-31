@@ -347,11 +347,9 @@ fn signing_and_validating_through_the_document_agree() {
 /// a mark — leaves the cached "exact bytes just signed" no longer matching
 /// the live document, but nothing cleared it: `validate_signatures` kept
 /// reporting the old, already-superseded snapshot as if it were still
-/// current. It must fall back to the file on disk instead — stale relative
-/// to the unsaved edit too, but at least a real file, not one that matches
-/// neither the disk nor the document in memory.
+/// current.
 #[test]
-fn an_edit_after_signing_makes_validation_read_the_disk_not_the_stale_snapshot() {
+fn an_edit_after_signing_stops_validation_reading_the_stale_snapshot() {
     let Some(_) = skip_without_pdfium() else { return };
     let _lock = serial();
 
@@ -375,13 +373,8 @@ fn an_edit_after_signing_makes_validation_read_the_disk_not_the_stale_snapshot()
     // signing snapshot cannot possibly reflect.
     doc.remove_hidden_data().expect("sanitise");
 
-    // The file on disk is still the original, unsigned fixture, so an
-    // honest read of it must not still say `Unaltered` — whether that comes
-    // back as no signatures at all, or (as it does for this particular
-    // fixture, which this crate's own byte-level reader cannot parse from
-    // its on-disk cross-reference *stream* — a separate, pre-existing
-    // limitation, not this fix) as a refusal to read it at all. Either is
-    // honest; continuing to report the stale pre-edit signature is not.
+    // No signatures, or a refusal to check: either is honest; continuing to
+    // report the stale pre-edit signature is not.
     let after = doc.validate_signatures();
     let still_says_unaltered = matches!(
         &after,
@@ -389,7 +382,7 @@ fn an_edit_after_signing_makes_validation_read_the_disk_not_the_stale_snapshot()
     );
     assert!(
         !still_says_unaltered,
-        "validation kept reporting the stale pre-edit signature instead of the file on disk: {after:?}"
+        "validation kept reporting the stale pre-edit signature: {after:?}"
     );
 }
 
@@ -1002,4 +995,127 @@ fn signing_keeps_the_fields_a_form_already_has() {
 
     let twice = sign::sign(&File::parse(&once).unwrap(), &identity, &sign::Reason::default()).expect("sign again");
     assert!(twice.windows(12).any(|w| w == b"(Signature2)"), "two fields of one name");
+}
+
+// ---------------------------------------------------------------------------
+// Certifying a hostile file, and checking a document that has moved on from
+// the bytes it was signed in.
+// ---------------------------------------------------------------------------
+
+/// Forty levels of page tree, each naming the next one twice: a file of a few
+/// kilobytes with a million million paths through it.
+fn doubling_page_tree() -> Vec<u8> {
+    const LEVELS: usize = 40;
+    let page = LEVELS + 2;
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    let mut put = |body: String| {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes());
+    };
+    put("<< /Type /Catalog /Pages 2 0 R >>".into());
+    for level in 2..page {
+        let next = level + 1;
+        put(format!("<< /Type /Pages /Kids [{next} 0 R {next} 0 R] /Count 1 >>"));
+    }
+    put(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 100 100] >>", page - 1));
+    let table = out.len();
+    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", page + 1);
+    for at in offsets {
+        tail.push_str(&format!("{at:010} 00000 n \n"));
+    }
+    tail.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n", page + 1));
+    out.extend_from_slice(tail.as_bytes());
+    out
+}
+
+/// **Found by audit.** Looking for the first page followed every path through
+/// the page tree, so certifying this file never came back.
+#[test]
+fn certifying_a_page_tree_that_doubles_at_every_level_comes_back() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let bytes = doubling_page_tree();
+        let file = File::parse(&bytes).expect("parse");
+        let signed = sign::sign(&file, &identity(), &sign::Reason::default()).expect("sign");
+        let _ = done.send(verdicts_in(&signed));
+    });
+    let verdicts = finished
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("certifying did not come back");
+    assert_eq!(verdicts, vec![Verdict::Unaltered]);
+}
+
+fn highlight(doc: &mut PdfiumDocument) {
+    use pdf_core::document::{Annotation, Color, DocumentMut, Rect};
+    doc.add_annotation(
+        0,
+        &Annotation::Highlight {
+            rects: vec![Rect { left: 10.0, top: 10.0, right: 60.0, bottom: 22.0 }],
+            color: Color { r: 255, g: 255, b: 0, a: 255 },
+        },
+    )
+    .expect("highlight");
+}
+
+/// **Found by audit.** A mark made since the file was opened is not in the file,
+/// so the file's verdict is not this document's. Saved, there is an answer again,
+/// and it is not "unaltered".
+#[test]
+fn an_unsaved_mark_on_a_signed_file_is_not_given_the_files_verdict() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    use pdf_core::document::DocumentMut;
+
+    let mut doc = open_document("sm2-signed.pdf");
+    assert_eq!(doc.validate_signatures().expect("an untouched document is its file").len(), 1);
+    highlight(&mut doc);
+    let told = doc.validate_signatures().expect_err("the file's verdict was given for a changed document");
+    assert!(told.to_string().contains("unsaved changes"), "{told}");
+
+    doc.save_incremental(&mut Vec::new()).expect("save");
+    let found = doc.validate_signatures().expect("saved, the bytes are known again");
+    assert!(matches!(found.as_slice(), [one] if one.verdict != Verdict::Unaltered), "{found:?}");
+}
+
+/// The same between signing and the first save, where the signed bytes are
+/// still waiting to be written and do not hold the mark either.
+#[test]
+fn a_mark_made_after_certifying_is_not_given_the_signed_bytes_verdict() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    use pdf_core::document::DocumentMut;
+
+    let mut doc = open_document("two-column.pdf");
+    assert!(certify(&mut doc));
+    assert_eq!(doc.validate_signatures().expect("just signed")[0].verdict, Verdict::Unaltered);
+    highlight(&mut doc);
+    assert!(doc.validate_signatures().is_err(), "the signed bytes do not hold the mark");
+}
+
+/// A full copy may have gone anywhere, and it is not the file this was opened
+/// from: that file's signature says nothing about it.
+#[test]
+fn a_full_copy_is_not_given_the_verdict_of_the_file_it_came_from() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    use pdf_core::document::DocumentMut;
+
+    let mut doc = open_document("sm2-signed.pdf");
+    highlight(&mut doc);
+    doc.save_full_copy(&mut Vec::new()).expect("copy");
+    assert!(!doc.is_dirty());
+    assert!(doc.validate_signatures().is_err(), "the original's verdict was given for a rewritten document");
+}
+
+/// Nothing signed is still an answer, saved or not.
+#[test]
+fn an_unsaved_mark_on_an_unsigned_document_still_says_there_are_no_signatures() {
+    let Some(_) = skip_without_pdfium() else { return };
+    let _lock = serial();
+    use pdf_core::document::DocumentMut;
+
+    let mut doc = open_document("text-lines.pdf");
+    highlight(&mut doc);
+    assert!(doc.validate_signatures().expect("no signatures").is_empty());
 }

@@ -907,7 +907,13 @@ fn write_byte_range(bytes: &mut [u8], array_at: std::ops::Range<usize>, range: &
 
 /// Which object number the first page is.
 fn page_number(file: &File<'_>, index: usize) -> Result<u32> {
-    fn walk(file: &File<'_>, node: &Object, out: &mut Vec<u32>, depth: usize) {
+    fn walk(
+        file: &File<'_>,
+        node: &Object,
+        out: &mut Vec<u32>,
+        seen: &mut std::collections::HashSet<u32>,
+        depth: usize,
+    ) {
         if depth > 64 {
             return;
         }
@@ -916,6 +922,12 @@ fn page_number(file: &File<'_>, index: usize) -> Result<u32> {
         let Ok(Object::Array(items)) = file.resolve(kids) else { return };
         for kid in items {
             let Object::Reference(number, _) = kid else { continue };
+            // A tree that names the same child twice at every level doubles the
+            // work at every level, which the depth cap alone does not stop.
+            // Found by audit.
+            if !seen.insert(number) {
+                continue;
+            }
             let Ok(resolved) = file.object(number) else { continue };
             let is_page = resolved
                 .as_dict()
@@ -925,7 +937,7 @@ fn page_number(file: &File<'_>, index: usize) -> Result<u32> {
             if is_page {
                 out.push(number);
             } else {
-                walk(file, &resolved, out, depth + 1);
+                walk(file, &resolved, out, seen, depth + 1);
             }
         }
     }
@@ -941,7 +953,7 @@ fn page_number(file: &File<'_>, index: usize) -> Result<u32> {
             .ok_or_else(|| PdfError::InvalidArgument("the file has no page tree".into()))?,
     )?;
     let mut numbers = Vec::new();
-    walk(file, &pages, &mut numbers, 0);
+    walk(file, &pages, &mut numbers, &mut Default::default(), 0);
     numbers
         .into_iter()
         .nth(index)
