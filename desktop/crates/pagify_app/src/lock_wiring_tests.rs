@@ -5153,6 +5153,39 @@ fn validating_a_signed_document_separates_unchanged_from_who_signed_it() {
     assert!(!told.contains("✓"), "{told}");
 }
 
+/// **A mark still on the screen only is not in the signed file.** Both places
+/// that speak of the signature say it cannot be checked until a save, and a
+/// save makes it an answer again. Found by audit.
+#[test]
+fn a_signature_is_not_vouched_for_while_marks_are_unsaved() {
+    let mut app = app("sm2-signed.pdf");
+    assert!(app.document_status().join("\n").contains("unchanged since it was signed"), "{:?}", app.document_status());
+    app.submit("l 10,10 100,100");
+    assert!(app.unsaved().is_some(), "test assumption: that is an unsaved mark");
+
+    app.submit("validate");
+    assert!(said(&app).contains("unsaved changes"), "{}", said(&app));
+    assert!(!said(&app).contains("unchanged since"), "{}", said(&app));
+    let status = app.document_status().join("\n");
+    assert!(status.contains("could not be checked") && !status.contains("unchanged since"), "{status}");
+
+    let out = std::env::temp_dir().join(format!("pagify-signed-marked-{}.pdf", std::process::id()));
+    app.submit(&format!("saveas {}", out.display()));
+    let status = app.document_status().join("\n");
+    let _ = std::fs::remove_file(&out);
+    assert!(!status.contains("unsaved changes") && !status.contains("signed: no"), "{status}");
+    assert!(!status.contains("unchanged since"), "{status}");
+}
+
+/// Nothing signed is still the answer with a mark waiting.
+#[test]
+fn an_unsigned_document_with_unsaved_marks_still_has_no_signatures() {
+    let mut app = app("two-column.pdf");
+    app.submit("l 10,10 100,100");
+    app.submit("validate");
+    assert!(said(&app).contains("no signatures"), "{}", said(&app));
+}
+
 /// A certificate that is not there is said so before a password is asked
 /// for.
 #[test]

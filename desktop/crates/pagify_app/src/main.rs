@@ -6297,6 +6297,19 @@ impl PagifyApp {
         ))
     }
 
+    /// The document's signatures, checked — or why they cannot be.
+    ///
+    /// Marks live in this program until a save, so the engine cannot know that
+    /// its file is not what is on the screen; this does. Found by audit.
+    fn check_signatures(&self) -> Result<Vec<pdf_core::pdf::validate::Signature>, String> {
+        let Some(doc) = &self.tab().doc else { return Err("nothing open.".into()) };
+        let found = doc.session.validate_signatures().map_err(|e| e.to_string())?;
+        if !found.is_empty() && self.tab().markup.revision() != self.tab().view_state.saved_revision {
+            return Err("the signature can't be checked while there are unsaved changes; save first, then check".into());
+        }
+        Ok(found)
+    }
+
     /// Everything this document's protections amount to, in a few lines.
     ///
     /// **What it deliberately does not do is go looking.** A hidden-data survey
@@ -6343,7 +6356,7 @@ impl PagifyApp {
         }
 
         // -- signatures, and whether they still hold --------------------------
-        match session.validate_signatures() {
+        match self.check_signatures() {
             Ok(found) if found.is_empty() => lines.push("signed: no".into()),
             Ok(found) => {
                 for signature in &found {

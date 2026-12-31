@@ -290,6 +290,10 @@ pub struct PdfiumDocument {
     /// show. Its content is still good to append to, but only through PDFium's
     /// incremental save, which carries them; the bytes alone would lose them.
     marks_pending: bool,
+    /// Whether the document has been written out whole, by PDFium, since it was
+    /// opened. The file at `source` may then be a different one, so its
+    /// signatures are not this document's.
+    copied_whole: bool,
     /// Whether the file had to be mended to be opened at all — see
     /// [`repair_misplaced_xref_type`]. The document in memory is sound; the file
     /// it came from is not, until this is saved over it.
@@ -1068,6 +1072,7 @@ impl PdfiumDocument {
             exact_content: true,
             turns: Default::default(),
             marks_pending: false,
+            copied_whole: false,
             repaired_on_open: false,
             typing_fonts: Vec::new(),
             substituted: None,
@@ -5987,29 +5992,27 @@ impl DocumentMut for PdfiumDocument {
         // different one — which reads as a signature covering a fraction of
         // the file, rather than as the correctly signed document it is.
         //
-        // `self.written` is trusted only while `exact_content` says nothing
-        // inside PDFium has changed since it was captured. An annotation or
-        // an edit leaves it holding a file that is no longer this document —
-        // reporting against it describes bytes nobody can see or save
-        // anymore. The file on disk, when there is one, is whatever was last
-        // genuinely saved: stale relative to an unsaved edit too, but at
-        // least a real file that still exists, rather than a snapshot that
-        // now matches neither the disk nor the document in memory. Found by
-        // audit.
-        let bytes = if let Some(exact) = self.written.as_ref().filter(|_| self.exact_content) {
-            exact.clone()
-        } else if let DocumentSource::Path(path) = &self.source {
-            std::fs::read(path)?
-        } else if let Some(exact) = &self.written {
-            // No path to fall back to — a document opened from bytes rather
-            // than a file. Stale is still better than nothing to check.
-            exact.clone()
-        } else {
-            // No file to read and no bytes kept — say that rather than check
-            // something else and present the answer as being about this.
-            return Err(PdfError::Unsupported(
-                "checking signatures on a document that has never been written",
-            ));
+        // So only bytes known to be this document as it stands are checked:
+        // ones just made by signing and not saved yet, the ones the last save
+        // kept, or the file it was opened from. After any other change those
+        // are an older revision, and a verdict on one read as a verdict on
+        // what is on the screen. Found by audit.
+        let waiting = self.exact_pending && !self.marks_pending;
+        let bytes = match (&self.written, &self.source) {
+            (Some(exact), _) if waiting || !self.dirty => exact.clone(),
+            (None, DocumentSource::Path(path)) if !self.dirty && !self.copied_whole => std::fs::read(path)?,
+            // Nothing signed is an answer whatever has changed.
+            _ if PdfiumDocument::signature_count(self) == 0 => return Ok(Vec::new()),
+            _ if self.dirty => {
+                return Err(PdfError::InvalidArgument(
+                    "the signature can't be checked while there are unsaved changes; save first, then check".into(),
+                ));
+            }
+            _ => {
+                return Err(PdfError::InvalidArgument(
+                    "the signature can't be checked in this copy; open the saved file, then check".into(),
+                ));
+            }
         };
         let file = crate::pdf::File::parse(&bytes)?;
         crate::pdf::validate::check(&file, &bytes)
@@ -7585,6 +7588,7 @@ impl DocumentMut for PdfiumDocument {
         };
         dest.write_all(&bytes)?;
         self.dirty = false;
+        self.copied_whole = true;
         // Whatever was kept describes a file that no longer exists. Dropped
         // rather than left to be reported as this document's bytes — a stale
         // copy would have validation vouch for the wrong file.
@@ -7653,6 +7657,7 @@ impl DocumentMut for PdfiumDocument {
         };
         dest.write_all(&bytes)?;
         self.dirty = false;
+        self.copied_whole = true;
         self.written = None;
         Ok(crate::document::SaveFixupReport {
             pictures: pictures.pictures,
